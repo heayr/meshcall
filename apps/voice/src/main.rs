@@ -14,7 +14,7 @@
 //! bootstrap.txt в config dir запоминает узлы между запусками.
 //! --no-lan — только DHT (для тестов); --dht-port — свой порт (дефолт 4434).
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use cpal::Stream;
 use mc_audio::{OpusDecoder, FRAME_SAMPLES};
 use mc_net::{
@@ -207,6 +207,10 @@ struct Mesh {
     vouch: Arc<Mutex<Option<FounderVouch>>>,
     /// Дедуп чата: peer -> уже виденные id сообщений.
     seen_msgs: Arc<Mutex<HashMap<PeerId, HashSet<u64>>>>,
+    /// QUIC endpoint (клон): ручные dial-ы по ссылке-приглашению.
+    endpoint: Endpoint,
+    /// Мой CA-сертификат (hex): вшиваем в ссылки-приглашения — пинит пира.
+    cert_hex: String,
 }
 
 impl Mesh {
@@ -419,6 +423,19 @@ fn save_vouch(v: &FounderVouch) {
 
 fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hex_decode(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    for pair in s.as_bytes().chunks(2) {
+        let hi = (pair[0] as char).to_digit(16)?;
+        let lo = (pair[1] as char).to_digit(16)?;
+        out.push((hi * 16 + lo) as u8);
+    }
+    Some(out)
 }
 
 /// Все файлы идентичности из config dir — для recovery-экспорта.
@@ -660,6 +677,8 @@ async fn setup(args: Args) -> Result<Mesh> {
         conns: Arc::new(Mutex::new(HashMap::new())),
         addr_peer: Arc::new(Mutex::new(HashMap::new())),
         greeted: Arc::new(Mutex::new(HashSet::new())),
+        endpoint: endpoint.clone(),
+        cert_hex: cert_hex.clone(),
         out_tx,
         mute,
         my_id,
@@ -1066,8 +1085,16 @@ struct App {
     qr_open: bool,
     /// Данные QR текущего чата (живут тут — widget borrows them)
     qr_data: Option<qr_code::Data>,
+    /// Ссылка-приглашение текущего чата (текст под QR, копируется)
+    invite: Option<String>,
     /// код группы в поле ввода (создать/войти)
     group_code: String,
+    /// ссылка-приглашение в поле «Подключить» (сайдбар)
+    connect_draft: String,
+    /// мой публичный адрес (host:port) для ссылок-приглашений; None — только LAN
+    my_addr: Option<String>,
+    /// черновик «Мой адрес» в настройках
+    my_addr_draft: String,
     /// мы основатель (creator.key есть) — ✅ на своих строках
     my_founder: bool,
     input: String,
@@ -1120,8 +1147,20 @@ enum Message {
     ToggleMenu,
     /// Удалить своё сообщение (<60с): индекс строки в текущем чате.
     DeleteLine(usize),
-    /// Показ/скрытие QR-панели в текущем чате.
+    /// Показ/скрытие QR-панели (QR + ссылка-приглашение) в текущем чате.
     ToggleQr,
+    /// Скопировать ссылку-приглашение текущего чата.
+    CopyInvite,
+    /// Черновик поля «Подключить по ссылке» (сайдбар).
+    ConnectChanged(String),
+    /// Подключиться по вставленной ссылке-приглашению.
+    ConnectInvite,
+    /// Итог ручного подключения (async dial).
+    ConnectDone(Result<InviteKind, String>),
+    /// Черновик «Мой адрес» (настройки).
+    MyAddrChanged(String),
+    /// Сохранить «Мой адрес» — подставляется в ссылки-приглашения.
+    MyAddrSave,
     /// Основатель выдаёт ✅ выбранному пиру.
     VouchPeer(PeerId),
     OpenChat(usize),
@@ -1137,15 +1176,119 @@ enum Message {
     ScaleSet(f32),
 }
 
-/// QR-контент чата: группа — по коду, личка — по моему id (сканируют,
-/// чтобы начать со мной переписку). У лобби QR нет.
-fn qr_for_chat(id: &ChatId, my_id: PeerId) -> Option<qr_code::Data> {
-    let payload = match id {
+/// Ссылка-приглашение чата: `meshcall:peer:<id>[@host:port][?cert=<hex>]`
+/// или `meshcall:group:<code>[@host:port][?cert=<hex>]`. Адрес и сертификат
+/// опциональны: без адреса пир ищется только в LAN (broadcast/DHT), сертификат
+/// пинит пира при прямом dial-е. У лобби приглашений нет.
+fn invite_payload(
+    id: &ChatId,
+    my_id: PeerId,
+    my_addr: Option<&str>,
+    cert_hex: &str,
+) -> Option<String> {
+    let mut payload = match id {
         ChatId::Lobby => return None,
         ChatId::Group(code) => format!("meshcall:group:{code}"),
         ChatId::Dm(_) => format!("meshcall:peer:{}", my_id.to_hex()),
     };
-    qr_code::Data::new(payload).ok()
+    if let Some(addr) = my_addr {
+        payload.push_str(&format!("@{addr}"));
+    }
+    payload.push_str(&format!("?cert={cert_hex}"));
+    Some(payload)
+}
+
+/// Что за приглашение: личный пир или группа.
+#[derive(Clone)]
+enum InviteKind {
+    Peer(PeerId),
+    Group(String),
+}
+
+/// Разобранная ссылка-приглашение.
+struct ParsedInvite {
+    kind: InviteKind,
+    addr: Option<SocketAddr>,
+    cert_der: Option<Vec<u8>>,
+}
+
+/// Разбор ссылки-приглашения (см. invite_payload про формат).
+fn parse_invite(s: &str) -> Result<ParsedInvite> {
+    let s = s.trim();
+    let rest = s
+        .strip_prefix("meshcall:")
+        .context("это не ссылка meshcall — должна начинаться с «meshcall:»")?;
+    let (base, query) = match rest.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (rest, None),
+    };
+    let (core, addr_str) = match base.split_once('@') {
+        Some((c, a)) => (c, Some(a)),
+        None => (base, None),
+    };
+
+    let mut cert_der = None;
+    if let Some(q) = query {
+        if let Some(cert) = q.strip_prefix("cert=") {
+            cert_der =
+                Some(hex_decode(cert).context("сертификат в ссылке повреждён (не hex)")?);
+        }
+    }
+
+    let addr = match addr_str {
+        Some(a) => Some(
+            a.parse::<SocketAddr>()
+                .with_context(|| format!("адрес «{a}» неверный — нужен host:port"))?,
+        ),
+        None => None,
+    };
+
+    let kind = if let Some(pid) = core.strip_prefix("peer:") {
+        InviteKind::Peer(PeerId::from_hex(pid).context("peer-id в ссылке неверный")?)
+    } else if let Some(code) = core.strip_prefix("group:") {
+        if code.is_empty() {
+            bail!("пустой код группы в ссылке");
+        }
+        InviteKind::Group(code.to_string())
+    } else {
+        bail!("в ссылке нет ни «peer:», ни «group:»");
+    };
+    Ok(ParsedInvite {
+        kind,
+        addr,
+        cert_der,
+    })
+}
+
+/// Ручное подключение по ссылке: DNS + dial с таймаутом 10с + hello.
+/// Cert из ссылки — якорь доверия (наш CA пира), без него dial не пройти.
+async fn connect_manual(mesh: Mesh, inv: ParsedInvite) -> Result<InviteKind> {
+    let addr = inv
+        .addr
+        .context("в ссылке нет адреса — такой пир ищется только в LAN")?;
+    let cert_der = inv
+        .cert_der
+        .context("в ссылке нет сертификата — не с чем свериться")?;
+
+    // Адрес может быть доменом, не только IP — резолвим.
+    let target = tokio::net::lookup_host(&addr)
+        .await
+        .with_context(|| format!("«{addr}» не резолвится"))?
+        .next()
+        .context("«{addr}» не резолвится")?;
+
+    let conn = tokio::time::timeout(std::time::Duration::from_secs(10), dial(&mesh.endpoint, target, &cert_der))
+        .await
+        .context("пир не ответил за 10 секунд (порт закрыт или фильтруется)")?
+        .with_context(|| format!("не вышло на связи с {target}"))?;
+
+    let conn = Arc::new(conn);
+    let hello = mesh.hello_bytes();
+    let _ = conn.send_datagram(bytes::Bytes::from(hello));
+    // hello-хендлер сам привяжет addr->peer_id и поднимет PeerJoined.
+    spawn_reader(mesh.clone(), conn);
+
+    Ok(inv.kind)
 }
 
 impl App {
@@ -1192,7 +1335,11 @@ impl App {
             menu_open: false,
             qr_open: false,
             qr_data: None,
+            invite: None,
             group_code: String::new(),
+            connect_draft: String::new(),
+            my_addr: read_saved_device("myaddr.txt"),
+            my_addr_draft: read_saved_device("myaddr.txt").unwrap_or_default(),
             my_founder,
             input: String::new(),
             muted: false,
@@ -1376,10 +1523,98 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             if app.qr_open {
                 app.qr_open = false;
                 app.qr_data = None;
-            } else if let Some(data) = qr_for_chat(&app.chats[app.active_chat].id, app.my_id) {
-                app.qr_data = Some(data);
-                app.qr_open = true;
+                app.invite = None;
+            } else if let Some(payload) = invite_payload(
+                &app.chats[app.active_chat].id,
+                app.my_id,
+                app.my_addr.as_deref(),
+                &app.mesh.cert_hex,
+            ) {
+                if let Ok(data) = qr_code::Data::new(payload.clone()) {
+                    app.invite = Some(payload);
+                    app.qr_data = Some(data);
+                    app.qr_open = true;
+                }
             }
+            iced::Task::none()
+        }
+        Message::CopyInvite => match app.invite.clone() {
+            Some(link) => iced::clipboard::write(link),
+            None => iced::Task::none(),
+        },
+        Message::ConnectChanged(s) => {
+            app.connect_draft = s;
+            iced::Task::none()
+        }
+        Message::ConnectInvite => {
+            let draft = app.connect_draft.trim().to_string();
+            if draft.is_empty() {
+                iced::Task::none()
+            } else {
+                let mesh = app.mesh.clone();
+                iced::Task::perform(
+                    async move {
+                        match parse_invite(&draft) {
+                            Ok(inv) => {
+                                connect_manual(mesh, inv).await.map_err(|e| format!("{e:#}"))
+                            }
+                            Err(e) => Err(format!("{e:#}")),
+                        }
+                    },
+                    Message::ConnectDone,
+                )
+            }
+        }
+        Message::ConnectDone(res) => {
+            match res {
+                Ok(InviteKind::Peer(pid)) => {
+                    app.connect_draft.clear();
+                    let idx = app.ensure_chat(ChatId::Lobby);
+                    app.chats[idx].lines.push(ChatLine {
+                        who: "система".into(),
+                        ts: now_hhmm(),
+                        system: true,
+                        text: format!(
+                            "✅ подключено к {} — пир появится в списке участников",
+                            short_id(pid)
+                        ),
+                        mine: false,
+                        sent_at: None,
+                        msg_id: None,
+                    });
+                }
+                Ok(InviteKind::Group(code)) => {
+                    app.connect_draft.clear();
+                    app.open_chat(ChatId::Group(code));
+                    app.screen = Screen::Chat;
+                    app.qr_open = false;
+                    app.qr_data = None;
+                    app.invite = None;
+                }
+                Err(e) => {
+                    let idx = app.ensure_chat(ChatId::Lobby);
+                    app.chats[idx].lines.push(ChatLine {
+                        who: "система".into(),
+                        ts: now_hhmm(),
+                        system: true,
+                        text: format!("подключение не вышло: {e}"),
+                        mine: false,
+                        sent_at: None,
+                        msg_id: None,
+                    });
+                }
+            }
+            trim_chat(app);
+            iced::Task::none()
+        }
+        Message::MyAddrChanged(s) => {
+            app.my_addr_draft = s;
+            iced::Task::none()
+        }
+        Message::MyAddrSave => {
+            let a = app.my_addr_draft.trim().to_string();
+            app.my_addr = if a.is_empty() { None } else { Some(a.clone()) };
+            save_device("myaddr.txt", Some(&a));
             iced::Task::none()
         }
         Message::DeleteLine(idx) => {
@@ -1435,6 +1670,7 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                 app.menu_open = false;
                 app.qr_open = false;
                 app.qr_data = None;
+                app.invite = None;
             }
             iced::Task::none()
         }
@@ -1443,6 +1679,7 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             app.screen = Screen::Chat;
             app.qr_open = false;
             app.qr_data = None;
+            app.invite = None;
             iced::Task::none()
         }
         Message::CreateGroup => {
@@ -1453,6 +1690,7 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             app.screen = Screen::Chat;
             app.qr_open = false;
             app.qr_data = None;
+            app.invite = None;
             iced::Task::none()
         }
         Message::GroupCodeChanged(s) => {
@@ -1466,6 +1704,7 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                 app.screen = Screen::Chat;
                 app.qr_open = false;
                 app.qr_data = None;
+                app.invite = None;
             }
             iced::Task::none()
         }
@@ -2098,6 +2337,29 @@ fn ghost_button(label: &str, msg: Message, s: f32) -> Element<'static, Message> 
         .into()
 }
 
+/// Кнопка для белой QR-панели: тёмный текст, светлый фон.
+fn copy_link_button(label: &str, s: f32) -> Element<'static, Message> {
+    button(text(label.to_string()).size(px(12.0, s)).color(Color::from_rgb(0.15, 0.15, 0.20)))
+        .padding(8.0 * s)
+        .style(move |_theme: &Theme, status: button::Status| button::Style {
+            background: Some(Background::Color(
+                if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                    Color::from_rgb(0.88, 0.88, 0.92)
+                } else {
+                    Color::from_rgb(0.97, 0.97, 0.98)
+                },
+            )),
+            text_color: Color::from_rgb(0.15, 0.15, 0.20),
+            border: Border::default()
+                .rounded(8.0 * s)
+                .color(Color::from_rgb(0.70, 0.70, 0.76))
+                .width(px(1.0, s)),
+            ..Default::default()
+        })
+        .on_press(Message::CopyInvite)
+        .into()
+}
+
 fn subtle_rule(s: f32) -> Element<'static, Message> {
     rule::horizontal(px(1.0, s))
         .style(move |_theme| rule::Style {
@@ -2216,9 +2478,9 @@ fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
     let qr_btn = if app.chats[app.active_chat].id.has_qr() {
         ghost_button(
             if app.qr_open {
-                "Скрыть QR"
+                "Скрыть"
             } else {
-                "QR"
+                "Приглашение"
             },
             Message::ToggleQr,
             s,
@@ -2295,40 +2557,59 @@ fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
         .height(Fill)
         .anchor_bottom();
 
-    // QR-панель: код чата на белом фоне, чтобы телефон отсканировал.
-    let qr_panel: Option<Element<'_, Message>> = match (&app.qr_data, app.qr_open) {
-        (Some(data), true) => Some(
-            container(
-                column![
-                    qr_code(data)
-                        .cell_size(px(4.0, s))
-                        .style(|_: &Theme| qr_code::Style {
-                            cell: Color::BLACK,
-                            background: Color::WHITE,
-                        }),
-                    text(if app.chats[app.active_chat].id.has_qr() {
-                        "Отсканируй код — чат откроется у участника".to_string()
-                    } else {
-                        String::new()
+    // QR-панель: код + ссылка-приглашение на белом фоне, чтобы телефон
+    // отсканировал или человек скопировал ссылку.
+    let qr_panel: Option<Element<'_, Message>> =
+        match (&app.qr_data, app.qr_open, app.invite.clone()) {
+            (Some(data), true, Some(link)) => {
+                // Длинная ссылка (с сертификатом) — QR плотнее:меньшим клетки.
+                let cell = if link.len() > 300 { 2.0 } else { 4.0 };
+                // Полный link не влезает в панель — показываем превью,
+                // копируется всегда полный link (кнопка ниже).
+                let preview = if link.len() > 110 {
+                    format!("{}…", &link[..110])
+                } else {
+                    link.clone()
+                };
+                let caption = if app.chats[app.active_chat].id.has_qr() {
+                    "QR или ссылка-приглашение — отправь собеседнику:".to_string()
+                } else {
+                    String::new()
+                };
+                Some(
+                    container(
+                        column![
+                            qr_code(data)
+                                .cell_size(px(cell, s))
+                                .style(|_: &Theme| qr_code::Style {
+                                    cell: Color::BLACK,
+                                    background: Color::WHITE,
+                                }),
+                            text(caption)
+                                .size(px(11.0, s))
+                                .color(Color::from_rgb(0.35, 0.35, 0.40)),
+                            text(preview)
+                                .size(px(11.0, s))
+                                .color(Color::from_rgb(0.25, 0.25, 0.30))
+                                .width(Fill),
+                            copy_link_button("Копировать ссылку", s),
+                        ]
+                        .spacing(px(6.0, s))
+                        .align_x(Alignment::Center)
+                        .width(Fill),
+                    )
+                    .padding(12.0 * s)
+                    .width(Fill)
+                    .style(move |_theme: &Theme| container::Style {
+                        background: Some(Background::Color(Color::WHITE)),
+                        border: Border::default().rounded(10.0 * s),
+                        ..Default::default()
                     })
-                    .size(px(11.0, s))
-                    .color(Color::from_rgb(0.35, 0.35, 0.40)),
-                ]
-                .spacing(px(6.0, s))
-                .align_x(Alignment::Center)
-                .width(Fill),
-            )
-            .padding(12.0 * s)
-            .width(Fill)
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(Color::WHITE)),
-                border: Border::default().rounded(10.0 * s),
-                ..Default::default()
-            })
-            .into(),
-        ),
-        _ => None,
-    };
+                    .into(),
+                )
+            }
+            _ => None,
+        };
 
     let input_row = row![
         text_input("Написать сообщение…", &app.input)
@@ -2490,6 +2771,38 @@ fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
         column![name_row, id_row, founder_row].spacing(px(8.0, s)).width(Fill).into(),
     );
 
+    // Приглашения: мой адрес для ссылок-приглашений
+    let addr_row = row![
+        text_input("Мой адрес (host:port)…", &app.my_addr_draft)
+            .on_input(Message::MyAddrChanged)
+            .on_submit(Message::MyAddrSave)
+            .width(Fill),
+        primary_button(
+            "Сохранить",
+            if app.my_addr_draft.trim().is_empty() {
+                None
+            } else {
+                Some(Message::MyAddrSave)
+            },
+            s,
+        ),
+    ]
+    .spacing(px(8.0, s))
+    .align_y(Alignment::Center);
+    let invites = section(
+        "Приглашения",
+        s,
+        column![
+            addr_row,
+            text("Публичный адрес (IP или домен + порт QUIC, например 1.2.3.4:443) подставится в QR и ссылки-приглашения — по ним тебя найдут вне LAN. Без адреса работа только в локальной сети.")
+                .size(px(12.0, s))
+                .color(C_MUTED),
+        ]
+        .spacing(px(8.0, s))
+        .width(Fill)
+        .into(),
+    );
+
     // Аудио
     let mic_pick = row![
         text("Микрофон").size(px(13.0, s)).color(C_MUTED),
@@ -2640,7 +2953,7 @@ fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
         column![rec_row1, rec_row2].spacing(px(8.0, s)).width(Fill).into(),
     );
 
-    let mut sections: Vec<Element<Message>> = vec![profile, audio];
+    let mut sections: Vec<Element<Message>> = vec![profile, invites, audio];
     if let Some(v) = vouch {
         sections.push(v);
     }
@@ -2720,6 +3033,15 @@ fn sidebar(app: &App, s: f32) -> Element<'_, Message> {
     ]
     .spacing(px(6.0, s))
     .align_y(Alignment::Center);
+    let connect_row = row![
+        text_input("Ссылка приглашения (meshcall:…)", &app.connect_draft)
+            .on_input(Message::ConnectChanged)
+            .on_submit(Message::ConnectInvite)
+            .width(Fill),
+        ghost_button("Подключить", Message::ConnectInvite, s),
+    ]
+    .spacing(px(6.0, s))
+    .align_y(Alignment::Center);
 
     let mic_row = row![
         text("Микрофон").size(px(12.0, s)).color(C_MUTED),
@@ -2740,6 +3062,7 @@ fn sidebar(app: &App, s: f32) -> Element<'_, Message> {
             Column::from_vec(vec![
                 ghost_button("+ Создать группу", Message::CreateGroup, s),
                 group_row.into(),
+                connect_row.into(),
             ])
             .spacing(px(6.0, s))
             .width(Fill),
@@ -2841,4 +3164,53 @@ fn main() -> Result<()> {
         run_gui(mesh)?; // iced::Error: std::error -> anyhow
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invite_group_roundtrip() {
+        let id = PeerId::random();
+        let cert = vec![0xabu8; 32];
+        let payload =
+            invite_payload(&ChatId::Group("abcd".to_string()), id, Some("1.2.3.4:443"), &hex_encode(&cert))
+                .unwrap();
+        let inv = parse_invite(&payload).unwrap();
+        match inv.kind {
+            InviteKind::Group(code) => assert_eq!(code, "abcd"),
+            _ => panic!("ожидалась группа"),
+        }
+        assert_eq!(inv.addr.unwrap().to_string(), "1.2.3.4:443");
+        assert_eq!(inv.cert_der.unwrap(), cert);
+    }
+
+    #[test]
+    fn invite_peer_without_addr() {
+        let id = PeerId::random();
+        let payload =
+            invite_payload(&ChatId::Dm(PeerId::random()), id, None, &hex_encode(&[1, 2, 3]))
+                .unwrap();
+        let inv = parse_invite(&payload).unwrap();
+        match inv.kind {
+            InviteKind::Peer(pid) => assert_eq!(pid, id),
+            _ => panic!("ожидался пир"),
+        }
+        assert!(inv.addr.is_none());
+        assert_eq!(inv.cert_der.unwrap(), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn lobby_has_no_invite() {
+        assert!(invite_payload(&ChatId::Lobby, PeerId::random(), None, "ab").is_none());
+    }
+
+    #[test]
+    fn invite_bad_links_rejected() {
+        assert!(parse_invite("https://example.com").is_err());
+        assert!(parse_invite("meshcall:peer:zzzz").is_err());
+        assert!(parse_invite("meshcall:group:").is_err());
+        assert!(parse_invite("meshcall:peer:aa@not:port").is_err());
+    }
 }
