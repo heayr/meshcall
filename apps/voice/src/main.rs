@@ -40,7 +40,7 @@ use tokio_stream::wrappers::BroadcastStream;
 
 const DEFAULT_PORT: u16 = 4433;
 const CHAT_HISTORY_MAX: usize = 300;
-/// Группа по умолчанию (личное пространство): чат «Общий» видят все.
+/// Старая массовая группа «Общий»: такие сообщения тихо дропаем — чата больше нет.
 const LOBBY_GROUP: &str = "lobby";
 /// Уникальный id каждого сообщения — дедуп при рассылке.
 static MSG_ID: AtomicU64 = AtomicU64::new(1);
@@ -964,16 +964,14 @@ fn spawn_reader(mesh: Mesh, conn: Arc<Connection>) {
 
 // ─────────────── CLI-режим (--cli) ───────────────
 
-async fn run_cli(mesh: Mesh) -> Result<()> {
+async fn run_cli() -> Result<()> {
     let mut rx = EVENTS.get().unwrap().subscribe();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     loop {
         tokio::select! {
             line = lines.next_line() => {
                 match line {
-                    Ok(Some(text)) if !text.trim().is_empty() => {
-                        mesh.send_chat(&ChatTag::Group(LOBBY_GROUP.to_string()), &text);
-                    }
+                    // Массовой рассылки больше нет — stdin CLI игнорируем.
                     Ok(Some(_)) => {}
                     Ok(None) | Err(_) => break,
                 }
@@ -1041,26 +1039,28 @@ enum Screen {
     Settings,
 }
 
-/// Идентификатор чата: общий lobby, личка или группа по коду.
+/// Идентификатор чата: личка по пиру или группа по коду.
+/// «Система» — локальный лог событий (подключения, баны), в сеть не уходит.
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum ChatId {
-    Lobby,
+    System,
     Dm(PeerId),
     Group(String),
 }
 
 impl ChatId {
-    fn tag(&self) -> ChatTag {
+    /// Сетевой тег для отправки. У «Системы» тега нет — сообщения не уходят.
+    fn tag(&self) -> Option<ChatTag> {
         match self {
-            ChatId::Lobby => ChatTag::Group(LOBBY_GROUP.to_string()),
-            ChatId::Dm(p) => ChatTag::Personal(*p),
-            ChatId::Group(g) => ChatTag::Group(g.clone()),
+            ChatId::System => None,
+            ChatId::Dm(p) => Some(ChatTag::Personal(*p)),
+            ChatId::Group(g) => Some(ChatTag::Group(g.clone())),
         }
     }
 
-    /// У лички и групп есть QR-приглашение, у лобби — нет.
+    /// У лички и групп есть QR-приглашение, у системного лога — нет.
     fn has_qr(&self) -> bool {
-        !matches!(self, ChatId::Lobby)
+        !matches!(self, ChatId::System)
     }
 }
 
@@ -1076,7 +1076,7 @@ struct App {
     name_draft: String,
     my_id: PeerId,
     peers: HashMap<PeerId, PeerState>,
-    /// Отдельные чаты: «Общий», личка по пирам, группы по коду.
+    /// Отдельные чаты: системный лог, личка по пирам, группы по коду.
     chats: Vec<ChatMeta>,
     active_chat: usize,
     /// раскрыто подменю «⋯» в шапке чата
@@ -1187,7 +1187,7 @@ fn invite_payload(
     cert_hex: &str,
 ) -> Option<String> {
     let mut payload = match id {
-        ChatId::Lobby => return None,
+        ChatId::System => return None,
         ChatId::Group(code) => format!("meshcall:group:{code}"),
         ChatId::Dm(_) => format!("meshcall:peer:{}", my_id.to_hex()),
     };
@@ -1327,7 +1327,7 @@ impl App {
             mesh,
             peers: HashMap::new(),
             chats: vec![ChatMeta {
-                id: ChatId::Lobby,
+                id: ChatId::System,
                 lines: Vec::new(),
                 unread: 0,
             }],
@@ -1386,7 +1386,7 @@ impl App {
 
     fn chat_title(&self, id: &ChatId) -> String {
         match id {
-            ChatId::Lobby => "Общий".into(),
+            ChatId::System => "Система".into(),
             ChatId::Dm(p) => self
                 .peers
                 .get(p)
@@ -1398,13 +1398,7 @@ impl App {
                     }
                 })
                 .unwrap_or_else(|| format!("@{}", short_id(*p))),
-            ChatId::Group(g) => {
-                if g == LOBBY_GROUP {
-                    "Общий".into()
-                } else {
-                    format!("группа {}", g)
-                }
-            }
+            ChatId::Group(g) => format!("группа {}", g),
         }
     }
 }
@@ -1470,8 +1464,7 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     });
                     trim_chat(app);
                     app.input.clear();
-                } else {
-                    let tag = app.chats[app.active_chat].id.tag();
+                } else if let Some(tag) = app.chats[app.active_chat].id.tag() {
                     let msg_id = app.mesh.send_chat(&tag, &text);
                     let who = if app.my_founder {
                         format!("✅ {}", app.my_name)
@@ -1569,7 +1562,7 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             match res {
                 Ok(InviteKind::Peer(pid)) => {
                     app.connect_draft.clear();
-                    let idx = app.ensure_chat(ChatId::Lobby);
+                    let idx = app.ensure_chat(ChatId::System);
                     app.chats[idx].lines.push(ChatLine {
                         who: "система".into(),
                         ts: now_hhmm(),
@@ -1592,7 +1585,7 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     app.invite = None;
                 }
                 Err(e) => {
-                    let idx = app.ensure_chat(ChatId::Lobby);
+                    let idx = app.ensure_chat(ChatId::System);
                     app.chats[idx].lines.push(ChatLine {
                         who: "система".into(),
                         ts: now_hhmm(),
@@ -1622,8 +1615,9 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             if let Some(line) = app.chats[app.active_chat].lines.get(idx) {
                 if line.mine {
                     if let Some(id) = line.msg_id {
-                        let tag = app.chats[app.active_chat].id.tag();
-                        app.mesh.send_delete(&tag, id);
+                        if let Some(tag) = app.chats[app.active_chat].id.tag() {
+                            app.mesh.send_delete(&tag, id);
+                        }
                     }
                     app.chats[app.active_chat].lines.remove(idx);
                 }
@@ -1637,7 +1631,7 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                 .map(|p| p.name.clone())
                 .unwrap_or_else(|| short_id(peer_id));
             if app.mesh.send_vouch(peer_id) {
-                let idx = app.ensure_chat(ChatId::Lobby);
+                let idx = app.ensure_chat(ChatId::System);
                 app.chats[idx].lines.push(ChatLine {
                     who: "система".into(),
                     ts: now_hhmm(),
@@ -1649,7 +1643,7 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                 });
                 trim_chat_at(app, idx);
             } else {
-                let idx = app.ensure_chat(ChatId::Lobby);
+                let idx = app.ensure_chat(ChatId::System);
                 app.chats[idx].lines.push(ChatLine {
                     who: "система".into(),
                     ts: now_hhmm(),
@@ -1973,7 +1967,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         ChatTag::Personal(p) if *p == app.my_id => {
                             app.ensure_chat(ChatId::Dm(from))
                         }
-                        ChatTag::Group(g) if g == LOBBY_GROUP => app.ensure_chat(ChatId::Lobby),
+                        // Старая массовая «Общая» — молча дропаем.
+                        ChatTag::Group(g) if g == LOBBY_GROUP => return iced::Task::none(),
                         ChatTag::Group(g) => {
                             match app
                                 .chats
@@ -2075,9 +2070,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         ChatTag::Personal(p) if *p == app.my_id => {
                             Some(app.ensure_chat(ChatId::Dm(from)))
                         }
-                        ChatTag::Group(g) if g == LOBBY_GROUP => {
-                            Some(app.ensure_chat(ChatId::Lobby))
-                        }
+                        // Старая массовая «Общая» — дропаем.
+                        ChatTag::Group(g) if g == LOBBY_GROUP => None,
                         ChatTag::Group(g) => app
                             .chats
                             .iter()
@@ -2095,7 +2089,7 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     // Программный бан: имперсонация госоргана или запрещённый
                     // контент в имени — разрываем соединение, пира не показываем.
                     if let Some(reason) = name_blocked(&name) {
-                        let idx = app.ensure_chat(ChatId::Lobby);
+                        let idx = app.ensure_chat(ChatId::System);
                         ban_peer(app, peer_id, &name, &reason, idx);
                         return iced::Task::none();
                     }
@@ -2474,7 +2468,7 @@ fn chat_line(line: &ChatLine, idx: usize, s: f32) -> Element<'static, Message> {
 
 fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
     let title = app.chat_title(&app.chats[app.active_chat].id);
-    // QR-приглашение есть у лички и групп; у лобби смысла нет.
+    // QR-приглашение есть у лички и групп; у системного лога смысла нет.
     let qr_btn = if app.chats[app.active_chat].id.has_qr() {
         ghost_button(
             if app.qr_open {
@@ -2637,7 +2631,16 @@ fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
     if let Some(q) = qr_panel {
         body = body.push(q);
     }
-    body = body.push(input_row);
+    // Системный лог — только чтение, поля ввода нет.
+    if app.chats[app.active_chat].id.has_qr() {
+        body = body.push(input_row);
+    } else {
+        body = body.push(
+            text("системный лог — только чтение")
+                .size(px(11.0, s))
+                .color(C_MUTED),
+        );
+    }
 
     container(body.padding(14.0 * s).width(Fill).height(Fill)).into()
 }
@@ -3015,7 +3018,7 @@ fn sidebar(app: &App, s: f32) -> Element<'_, Message> {
             .width(Fill)
             .height(Fill);
 
-    // Список чатов: общий, лички, группы + создание/вход в группу.
+    // Список чатов: системный лог, лички, группы + создание/вход в группу.
     let chat_rows: Vec<Element<'static, Message>> = app
         .chats
         .iter()
@@ -3159,7 +3162,7 @@ fn main() -> Result<()> {
     let mesh = rt.block_on(setup(args))?;
 
     if cli_mode {
-        rt.block_on(run_cli(mesh))?;
+        rt.block_on(run_cli())?;
     } else {
         run_gui(mesh)?; // iced::Error: std::error -> anyhow
     }
@@ -3202,8 +3205,8 @@ mod tests {
     }
 
     #[test]
-    fn lobby_has_no_invite() {
-        assert!(invite_payload(&ChatId::Lobby, PeerId::random(), None, "ab").is_none());
+    fn system_has_no_invite() {
+        assert!(invite_payload(&ChatId::System, PeerId::random(), None, "ab").is_none());
     }
 
     #[test]
