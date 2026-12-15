@@ -837,6 +837,8 @@ struct App {
     recover_code: String,
     /// забаненные за имперсонацию госорганов — не спамим чат повторами
     banned: HashSet<PeerId>,
+    /// в настройках чата разрешена нецензурная лексика (мат не прячется и не блокируется)
+    allow_profanity: bool,
 }
 
 #[derive(Clone)]
@@ -856,6 +858,7 @@ enum Message {
     ImportRecovery,
     CopyName,
     CopyPeerId,
+    ToggleProfanity,
 }
 
 impl App {
@@ -903,6 +906,7 @@ impl App {
             recover_pass: String::new(),
             recover_code: String::new(),
             banned: HashSet::new(),
+            allow_profanity: read_saved_device("profanity.txt").is_some_and(|s| s == "1"),
         }
     }
 }
@@ -916,6 +920,11 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
         Message::Send => {
             let text = app.input.trim().to_string();
             if !text.is_empty() {
+                let prof_hit = if app.allow_profanity {
+                    None
+                } else {
+                    profanity::check(&text)
+                };
                 if let Some(hit) = illicit::check(&text) {
                     // Сообщение с запрещённым контентом не уходит в сеть.
                     app.chat.push(ChatLine {
@@ -929,8 +938,9 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     });
                     trim_chat(app);
                     app.input.clear();
-                } else if let Some(token) = profanity::check(&text) {
-                    // Мат и оскорбления в собственных сообщениях тоже не уходят.
+                } else if let Some(token) = prof_hit {
+                    // Мат и оскорбления в собственных сообщениях тоже не уходят
+                    // (если не разрешены в настройках).
                     app.chat.push(ChatLine {
                         who: "система".into(),
                         text: format!(
@@ -960,6 +970,24 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             if app.muted {
                 app.mic_level = 0.0;
             }
+            iced::Task::none()
+        }
+        Message::ToggleProfanity => {
+            app.allow_profanity = !app.allow_profanity;
+            save_device(
+                "profanity.txt",
+                Some(if app.allow_profanity { "1" } else { "0" }),
+            );
+            app.chat.push(ChatLine {
+                who: "система".into(),
+                text: if app.allow_profanity {
+                    "нецензурная лексика в чате разрешена".into()
+                } else {
+                    "нецензурная лексика в чате скрыта".into()
+                },
+                mine: false,
+            });
+            trim_chat(app);
             iced::Task::none()
         }
         Message::MicDevice(name) => {
@@ -1162,18 +1190,21 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         trim_chat(app);
                         return iced::Task::none();
                     }
-                    // Мат/оскорбления во входящих — прячем сообщение, пир остаётся.
-                    if let Some(token) = profanity::check(&text) {
-                        app.chat.push(ChatLine {
-                            who: "система".into(),
-                            text: format!(
-                                "сообщение скрыто: нецензурная лексика (совпадение: «{}»)",
-                                token
-                            ),
-                            mine: false,
-                        });
-                        trim_chat(app);
-                        return iced::Task::none();
+                    // Мат/оскорбления во входящих — прячем сообщение, пир остаётся
+                    // (если не разрешены в настройках).
+                    if !app.allow_profanity {
+                        if let Some(token) = profanity::check(&text) {
+                            app.chat.push(ChatLine {
+                                who: "система".into(),
+                                text: format!(
+                                    "сообщение скрыто: нецензурная лексика (совпадение: «{}»)",
+                                    token
+                                ),
+                                mine: false,
+                            });
+                            trim_chat(app);
+                            return iced::Task::none();
+                        }
                     }
                     let who = app
                         .peers
@@ -1446,6 +1477,19 @@ fn view(app: &App) -> Element<'_, Message> {
     ]
     .spacing(6);
 
+    // ── настройки: опции чата ──
+    let prof_row = row![
+        button(if app.allow_profanity { "[✓]" } else { "[ ]" })
+            .on_press(Message::ToggleProfanity),
+        text("нецензурная лексика в чате").size(13),
+        text(if app.allow_profanity { "разрешена" } else { "скрыта" })
+            .size(12)
+            .color(gray),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let settings = column![text("Настройки").size(13).color(gray), prof_row].spacing(6);
+
     // ── recovery: экспорт/импорт идентичности ──
     let pass_input = text_input("козырёк восстановления…", &app.recover_pass)
         .on_input(Message::RecoverPassChanged)
@@ -1488,6 +1532,7 @@ fn view(app: &App) -> Element<'_, Message> {
         mic_pick,
         spk_pick,
         profile,
+        settings,
         recover_row,
         recover_code_row,
     ]
