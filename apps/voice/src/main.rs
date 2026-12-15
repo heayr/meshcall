@@ -22,7 +22,7 @@ use mc_net::{
     IdentityCerts,
 };
 use mc_protocol::{decode, encode, PeerId};
-use mc_protocol::govban;
+use mc_protocol::{govban, illicit};
 use mc_protocol::Message as Wire; // GUI свой Message — не конфликтует
 use quinn::{Connection, Endpoint};
 
@@ -370,13 +370,31 @@ fn parse_args() -> Args {
         .iter()
         .position(|a| a == "--name")
         .and_then(|i| args.get(i + 1).cloned());
-    // нет --name: берём сохранённое имя из config dir (GUI его туда пишет)
+    // нет --name: берём сохранённое имя из config dir (GUI его туда пишет).
+    // Имя под запретом фильтра не принимается ни от CLI, ни из файла.
     let name = match explicit_name {
-        Some(n) => {
-            save_device("name.txt", Some(&n)); // CLI-имя тоже запоминается
-            n
+        Some(n) => match name_blocked(&n) {
+            Some(reason) => {
+                eprintln!("имя «{n}» запрещено фильтром ({reason}) — использую сохранённое имя");
+                read_saved_device("name.txt").unwrap_or_else(|| "anonymous".into())
+            }
+            None => {
+                save_device("name.txt", Some(&n)); // CLI-имя тоже запоминается
+                n
+            }
+        },
+        None => {
+            let saved = read_saved_device("name.txt").unwrap_or_else(|| "anonymous".into());
+            match name_blocked(&saved) {
+                Some(reason) => {
+                    eprintln!(
+                        "сохранённое имя «{saved}» запрещено фильтром ({reason}) — начинаю как anonymous"
+                    );
+                    "anonymous".into()
+                }
+                None => saved,
+            }
         }
-        None => read_saved_device("name.txt").unwrap_or_else(|| "anonymous".into()),
     };
     let port: u16 = args
         .iter()
@@ -898,14 +916,29 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
         Message::Send => {
             let text = app.input.trim().to_string();
             if !text.is_empty() {
-                app.mesh.send_chat(&text);
-                app.chat.push(ChatLine {
-                    who: app.my_name.clone(),
-                    text,
-                    mine: true,
-                });
-                app.input.clear();
-                trim_chat(app);
+                if let Some(hit) = illicit::check(&text) {
+                    // Сообщение с запрещённым контентом не уходит в сеть.
+                    app.chat.push(ChatLine {
+                        who: "система".into(),
+                        text: format!(
+                            "сообщение заблокировано фильтром: {} (совпадение: «{}»)",
+                            illicit_category_name(hit.category),
+                            hit.token
+                        ),
+                        mine: false,
+                    });
+                    trim_chat(app);
+                    app.input.clear();
+                } else {
+                    app.mesh.send_chat(&text);
+                    app.chat.push(ChatLine {
+                        who: app.my_name.clone(),
+                        text,
+                        mine: true,
+                    });
+                    app.input.clear();
+                    trim_chat(app);
+                }
             }
             iced::Task::none()
         }
@@ -965,6 +998,15 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                 app.chat.push(ChatLine {
                     who: "система".into(),
                     text: "имя не может быть пустым".into(),
+                    mine: false,
+                });
+                trim_chat(app);
+            } else if let Some(reason) = name_blocked(&name) {
+                // Своё имя проходит тот же фильтр, что и чужие: с таким именем
+                // другие клиенты всё равно отключатся при подключении.
+                app.chat.push(ChatLine {
+                    who: "система".into(),
+                    text: format!("нельзя поставить такое имя: {reason}"),
                     mine: false,
                 });
                 trim_chat(app);
@@ -1072,6 +1114,42 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
         Message::MeshEvent(ev) => {
             match ev {
                 MeshEvent::Chat { from, text } => {
+                    // Входящие сообщения — через тот же контент-фильтр.
+                    if let Some(hit) = illicit::check(&text) {
+                        match hit.category {
+                            // Откровенный контент — прячем сообщение, пир остаётся.
+                            illicit::IllicitCategory::Explicit => {
+                                app.chat.push(ChatLine {
+                                    who: "система".into(),
+                                    text: format!(
+                                        "сообщение скрыто: откровенный контент (совпадение: «{}»)",
+                                        hit.token
+                                    ),
+                                    mine: false,
+                                });
+                            }
+                            // Эксплуатация / товары — жёсткий бан: разрываем соединение.
+                            _ => {
+                                let name = app
+                                    .peers
+                                    .get(&from)
+                                    .map(|p| p.name.clone())
+                                    .unwrap_or_else(|| short_id(from));
+                                ban_peer(
+                                    app,
+                                    from,
+                                    &name,
+                                    &format!(
+                                        "{} (совпадение: «{}»)",
+                                        illicit_category_name(hit.category),
+                                        hit.token
+                                    ),
+                                );
+                            }
+                        }
+                        trim_chat(app);
+                        return iced::Task::none();
+                    }
                     let who = app
                         .peers
                         .get(&from)
@@ -1085,32 +1163,10 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     trim_chat(app);
                 }
                 MeshEvent::PeerJoined { peer_id, name } => {
-                    // Блокировка имперсонации госорганов: разрываем соединение,
-                    // пира не показываем в списке участников.
-                    if let Some(token) = govban::is_gov_impersonation(&name) {
-                        let first_time = app.banned.insert(peer_id);
-                        if first_time {
-                            app.chat.push(ChatLine {
-                                who: "система".into(),
-                                text: format!(
-                                    "заблокирован аккаунт «{name}»: имперсонация госоргана (совпадение: «{token}»)"
-                                ),
-                                mine: false,
-                            });
-                            trim_chat(app);
-                        }
-                        let conns: Vec<Arc<Connection>> = app
-                            .mesh
-                            .conns
-                            .lock()
-                            .unwrap()
-                            .get(&peer_id)
-                            .cloned()
-                            .unwrap_or_default();
-                        for conn in &conns {
-                            let _ = conn.close(1u32.into(), b"gov impersonation");
-                            drop_conn(&app.mesh, peer_id, conn);
-                        }
+                    // Программный бан: имперсонация госоргана или запрещённый
+                    // контент в имени — разрываем соединение, пира не показываем.
+                    if let Some(reason) = name_blocked(&name) {
+                        ban_peer(app, peer_id, &name, &reason);
                         return iced::Task::none();
                     }
                     app.peers.insert(peer_id, PeerState { name, last_spoke: None });
@@ -1137,6 +1193,57 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
 fn trim_chat(app: &mut App) {
     if app.chat.len() > CHAT_HISTORY_MAX {
         app.chat.drain(..app.chat.len() - CHAT_HISTORY_MAX);
+    }
+}
+
+/// Программный бан пира: метим забаненным, рвём соединения, пишем в чат.
+/// Возвращает true, если бан первый (чтобы не спамить чат при переподключениях).
+fn ban_peer(app: &mut App, peer_id: PeerId, name: &str, reason: &str) -> bool {
+    let first_time = app.banned.insert(peer_id);
+    if first_time {
+        app.chat.push(ChatLine {
+            who: "система".into(),
+            text: format!("заблокирован аккаунт «{name}»: {reason}"),
+            mine: false,
+        });
+        trim_chat(app);
+    }
+    let conns: Vec<Arc<Connection>> = app
+        .mesh
+        .conns
+        .lock()
+        .unwrap()
+        .get(&peer_id)
+        .cloned()
+        .unwrap_or_default();
+    for conn in &conns {
+        let _ = conn.close(1u32.into(), b"policy violation");
+        drop_conn(&app.mesh, peer_id, conn);
+    }
+    first_time
+}
+
+/// Своё имя под запретом (имперсонация госоргана или запрещённый контент)?
+/// Возвращает причину. Другие клиенты такое имя всё равно отключат.
+fn name_blocked(name: &str) -> Option<String> {
+    if let Some(token) = govban::is_gov_impersonation(name) {
+        return Some(format!("имперсонация госоргана (совпадение: «{token}»)"));
+    }
+    if let Some(hit) = illicit::check(name) {
+        return Some(format!(
+            "{} (совпадение: «{}»)",
+            illicit_category_name(hit.category),
+            hit.token
+        ));
+    }
+    None
+}
+
+fn illicit_category_name(c: illicit::IllicitCategory) -> &'static str {
+    match c {
+        illicit::IllicitCategory::Exploitation => "эксплуатация (детский контент / торговля людьми)",
+        illicit::IllicitCategory::Goods => "незаконные товары (наркотики / оружие)",
+        illicit::IllicitCategory::Explicit => "откровенный контент",
     }
 }
 

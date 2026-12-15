@@ -270,7 +270,7 @@ fn confusable(c: char) -> char {
 
 /// Транслит кириллицы → латиница (ГОСТ-подобная, но «х»→«x» для ловли подделок).
 /// Латиница и цифры проходят как есть.
-fn translit(s: &str) -> String {
+pub fn translit(s: &str) -> String {
     let mut out = String::new();
     for c in s.to_lowercase().chars() {
         match c {
@@ -315,7 +315,7 @@ fn translit(s: &str) -> String {
 }
 
 /// Цифры → похожие буквы (для транслит-пути, чтобы «г0suslugi» ловился).
-fn fold_digits(s: &str) -> String {
+pub fn fold_digits(s: &str) -> String {
     s.chars()
         .map(|c| match c {
             '0' => 'o',

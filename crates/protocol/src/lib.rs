@@ -1,6 +1,7 @@
 //! Протокол meshcall: идентификаторы, сообщения, кодирование.
 
 pub mod govban;
+pub mod illicit;
 
 use anyhow::{Result, bail};
 use rand::Rng;
