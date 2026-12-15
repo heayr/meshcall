@@ -946,7 +946,7 @@ async fn setup(args: Args) -> Result<Mesh> {
                                     payload: pkt,
                                 });
                                 let bytes = bytes::Bytes::from(msg);
-                                // Звонок: голос только собеседнику; иначе — общая комната.
+                                // Голос только в звонке: без активного звонка кадры дропаем.
                                 let call = *mesh_d.call.lock().unwrap();
                                 if let Some(peer) = call {
                                     tracing::debug!("voice: {} байт -> звонок {}", pkt_len, short_id(peer));
@@ -955,14 +955,8 @@ async fn setup(args: Args) -> Result<Mesh> {
                                             let _ = conn.send_datagram(bytes.clone());
                                         }
                                     }
-                                } else {
-                                    tracing::debug!("voice: {} байт -> пирам", pkt_len);
-                                    for list in mesh_d.conns.lock().unwrap().values() {
-                                        for conn in list {
-                                            let _ = conn.send_datagram(bytes.clone());
-                                        }
-                                    }
                                 }
+                                // нет звонка — молча дропаем, никто ничего не слышит
                             }
                             None => break, // capture умер — голоса не будет, выходим
                         }
@@ -1120,10 +1114,10 @@ fn spawn_reader(mesh: Mesh, conn: Arc<Connection>) {
                         emit(MeshEvent::RingEnd { from });
                     }
                     Ok(Wire::VoiceFrame { from, payload, .. }) => {
-                        // Во время звонка играем только голос собеседника.
+                        // Играем только голос собеседника в активном звонке.
                         let call = *mesh.call.lock().unwrap();
-                        if call.is_some() && call != Some(from) {
-                            continue; // чужой голос во время звонка — молча дропаем
+                        if call != Some(from) {
+                            continue; // нет звонка или чужой голос — молча дропаем
                         }
                         tracing::debug!("voice: принял {} байт от {}", payload.len(), short_id(from));
                         if let Ok(n) = decoder.decode(&payload, &mut buf) {
@@ -1575,7 +1569,7 @@ fn parse_invite(s: &str) -> Result<ParsedInvite> {
         InviteKind::Peer(PeerId::from_hex(pid).context("peer-id в ссылке неверный")?)
     } else if let Some(code) = core.strip_prefix("group:") {
         if code.is_empty() {
-            bail!("пустой код группы в ссылке");
+            bail!("пустой код чата в ссылке");
         }
         InviteKind::Group(code.to_string())
     } else {
@@ -1779,7 +1773,7 @@ impl App {
                     }
                 })
                 .unwrap_or_else(|| format!("@{}", short_id(*p))),
-            ChatId::Group(g) => format!("группа {}", g),
+            ChatId::Group(g) => format!("чат {}", g),
         }
     }
 }
@@ -3934,7 +3928,7 @@ fn sidebar(app: &App, s: f32) -> Element<'_, Message> {
         .width(Fill)
         .height(Fill);
     let group_row = row![
-        text_input("Код группы…", &app.group_code)
+        text_input("Код чата…", &app.group_code)
             .on_input(Message::GroupCodeChanged)
             .width(Fill),
         ghost_button("Войти", Message::JoinGroup, s),
@@ -3969,7 +3963,7 @@ fn sidebar(app: &App, s: f32) -> Element<'_, Message> {
             text("Чаты").size(px(12.0, s)).color(C_MUTED),
             chat_list,
             Column::from_vec(vec![
-                ghost_button("+ Создать группу", Message::CreateGroup, s),
+                ghost_button("+ Создать чат", Message::CreateGroup, s),
                 group_row.into(),
                 connect_row.into(),
             ])
