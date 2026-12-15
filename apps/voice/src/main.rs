@@ -22,6 +22,7 @@ use mc_net::{
     IdentityCerts,
 };
 use mc_protocol::{decode, encode, PeerId};
+use mc_protocol::identity::IdentityKey;
 use mc_protocol::{govban, illicit, links, profanity};
 use mc_protocol::Message as Wire; // GUI свой Message — не конфликтует
 use quinn::{Connection, Endpoint};
@@ -245,25 +246,45 @@ fn config_dir() -> Result<PathBuf> {
     Ok(base.join("meshcall"))
 }
 
-/// Постоянная идентичность: peer.id + CA (ca.crt/ca.key) + leaf (node.crt/node.key).
-/// Старый формат (без ca.*) детектится автоматически и перегенерируется.
-fn load_identity() -> Result<(PeerId, IdentityCerts)> {
+/// Постоянная идентичность: ed25519-ключ (id.key) + peer.id (=sha256(pubkey))
+/// + CA (ca.crt/ca.key) + leaf (node.crt/node.key).
+///
+/// Миграция с фазы 2 (случайный peer.id): если id.key нет — генерим новый ключ,
+/// peer.id перезаписывается на sha256(pubkey). CA-сертификаты остаются (они не
+/// привязаны к peer_id), перегенерируются только если отсутствуют.
+fn load_identity() -> Result<(PeerId, IdentityCerts, IdentityKey)> {
     let dir = config_dir()?;
     let id_path = dir.join("peer.id");
+    let id_key_path = dir.join("id.key");
     let ca_cert_path = dir.join("ca.crt");
     let ca_key_path = dir.join("ca.key");
     let node_cert_path = dir.join("node.crt");
     let node_key_path = dir.join("node.key");
 
-    if id_path.exists()
-        && ca_cert_path.exists()
+    // ed25519-ключ: существующий или свежий (миграция/первый запуск).
+    let identity_key = match std::fs::read(&id_key_path) {
+        Ok(bytes) if bytes.len() == 32 => {
+            let mut arr = [0u8; 32];
+            arr.copy_from_slice(&bytes);
+            IdentityKey::from_bytes(&arr)
+        }
+        _ => {
+            let key = IdentityKey::generate();
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(&id_key_path, key.to_bytes())
+                .with_context(|| format!("запись {}", id_key_path.display()))?;
+            key
+        }
+    };
+    let id = identity_key.peer_id();
+    // peer.id всегда синхронен с ключом (иначе ID и подпись разъехались бы).
+    std::fs::write(&id_path, id.to_hex())?;
+
+    if ca_cert_path.exists()
         && ca_key_path.exists()
         && node_cert_path.exists()
         && node_key_path.exists()
     {
-        let id_hex = std::fs::read_to_string(&id_path)?.trim().to_string();
-        let id = PeerId::from_hex(&id_hex)
-            .ok_or_else(|| anyhow::anyhow!("битый peer.id в {}", id_path.display()))?;
         return Ok((
             id,
             IdentityCerts {
@@ -272,18 +293,17 @@ fn load_identity() -> Result<(PeerId, IdentityCerts)> {
                 leaf_cert_der: std::fs::read(&node_cert_path)?,
                 leaf_key_der: std::fs::read(&node_key_path)?,
             },
+            identity_key,
         ));
     }
 
     let certs = gen_identity()?;
-    let id = PeerId::random();
     std::fs::create_dir_all(&dir)?;
-    std::fs::write(&id_path, id.to_hex())?;
     std::fs::write(&ca_cert_path, &certs.ca_cert_der)?;
     std::fs::write(&ca_key_path, &certs.ca_key_der)?;
     std::fs::write(&node_cert_path, &certs.leaf_cert_der)?;
     std::fs::write(&node_key_path, &certs.leaf_key_der)?;
-    Ok((id, certs))
+    Ok((id, certs, identity_key))
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -294,7 +314,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 fn identity_files() -> Result<Vec<(String, Vec<u8>)>> {
     let dir = config_dir()?;
     let mut files = Vec::new();
-    for name in ["peer.id", "ca.crt", "ca.key", "node.crt", "node.key"] {
+    for name in ["peer.id", "id.key", "ca.crt", "ca.key", "node.crt", "node.key"] {
         files.push((name.to_string(), std::fs::read(dir.join(name))?));
     }
     Ok(files)
@@ -461,7 +481,7 @@ fn parse_args() -> Args {
 // ─────────────── сеть: вся сетевая машина живёт здесь ───────────────
 
 async fn setup(args: Args) -> Result<Mesh> {
-    let (my_id, certs) = load_identity()?;
+    let (my_id, certs, identity_key) = load_identity()?;
     // в discovery передаётся CA-сертификат (якорь доверия), не leaf
     let cert_hex = hex_encode(&certs.ca_cert_der);
     tracing::info!("я: {} [{my_id}], QUIC-порт {}", args.name, args.port);
@@ -591,6 +611,7 @@ async fn setup(args: Args) -> Result<Mesh> {
         }
         let opts = mc_net::dht::DhtOptions {
             my_id,
+            identity_key,
             quic_port: args.port,
             ca_cert_der: certs.ca_cert_der.clone(),
             dht_port: args.dht_port,
@@ -804,9 +825,10 @@ async fn run_cli(mesh: Mesh) -> Result<()> {
 // ─────────────── GUI (iced 0.14) ───────────────
 
 use iced::widget::{
-    button, column, pick_list, progress_bar, row, scrollable, text, text_input, toggler,
+    button, column, container, pick_list, progress_bar, row, rule, scrollable, slider, space,
+    text, text_input, toggler, Column,
 };
-use iced::{Alignment, Color, Element, Fill, Padding, Size, Theme};
+use iced::{Alignment, Background, Border, Color, Element, Fill, Pixels, Size, Theme};
 
 struct PeerState {
     name: String,
@@ -815,8 +837,30 @@ struct PeerState {
 
 struct ChatLine {
     who: String,
+    ts: String,
+    system: bool,
     text: String,
     mine: bool,
+}
+
+/// Текущее время как "HH:MM" (локальное).
+fn now_hhmm() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as libc::time_t)
+        .unwrap_or(0);
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe {
+        libc::localtime_r(&secs, &mut tm);
+    }
+    format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Screen {
+    Chat,
+    Settings,
 }
 
 struct App {
@@ -841,6 +885,17 @@ struct App {
     allow_profanity: bool,
     /// отправка ссылок разрешена юзером (по умолчанию запрещена)
     allow_links: bool,
+    screen: Screen,
+    /// масштаб интерфейса 0.75..=2.0 (Ctrl+= / Ctrl+- / Ctrl+0)
+    ui_scale: f32,
+}
+
+/// Масштаб интерфейса: читается из ui_scale.txt, clamp 0.75..=2.0.
+fn load_ui_scale() -> f32 {
+    read_saved_device("ui_scale.txt")
+        .and_then(|s| s.parse::<f32>().ok())
+        .map(|v| v.clamp(0.75, 2.0))
+        .unwrap_or(1.0)
 }
 
 #[derive(Clone)]
@@ -862,6 +917,11 @@ enum Message {
     CopyPeerId,
     ToggleProfanity,
     ToggleLinks,
+    SwitchScreen(Screen),
+    ScaleUp,
+    ScaleDown,
+    ScaleReset,
+    ScaleSet(f32),
 }
 
 impl App {
@@ -911,6 +971,8 @@ impl App {
             banned: HashSet::new(),
             allow_profanity: read_saved_device("profanity.txt").is_some_and(|s| s == "1"),
             allow_links: read_saved_device("links.txt").is_some_and(|s| s == "1"),
+            screen: Screen::Chat,
+            ui_scale: load_ui_scale(),
         }
     }
 }
@@ -933,6 +995,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     // Сообщение с запрещённым контентом не уходит в сеть.
                     app.chat.push(ChatLine {
                         who: "система".into(),
+                        ts: now_hhmm(),
+                        system: true,
                         text: format!(
                             "сообщение заблокировано фильтром: {} (совпадение: «{}»)",
                             illicit_category_name(hit.category),
@@ -947,6 +1011,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     // (если не разрешены в настройках).
                     app.chat.push(ChatLine {
                         who: "система".into(),
+                        ts: now_hhmm(),
+                        system: true,
                         text: format!(
                             "сообщение заблокировано фильтром: нецензурная лексика (совпадение: «{}»)",
                             token
@@ -959,6 +1025,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     // Ссылки без разрешения юзера не уходят в сеть.
                     app.chat.push(ChatLine {
                         who: "система".into(),
+                        ts: now_hhmm(),
+                        system: true,
                         text: "сообщение заблокировано: ссылка без разрешения юзера (разрешите отправку ссылок в настройках)".into(),
                         mine: false,
                     });
@@ -968,6 +1036,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     app.mesh.send_chat(&text);
                     app.chat.push(ChatLine {
                         who: app.my_name.clone(),
+                        ts: now_hhmm(),
+                        system: false,
                         text,
                         mine: true,
                     });
@@ -993,6 +1063,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             );
             app.chat.push(ChatLine {
                 who: "система".into(),
+                ts: now_hhmm(),
+                system: true,
                 text: if app.allow_profanity {
                     "нецензурная лексика в чате разрешена".into()
                 } else {
@@ -1008,6 +1080,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             save_device("links.txt", Some(if app.allow_links { "1" } else { "0" }));
             app.chat.push(ChatLine {
                 who: "система".into(),
+                ts: now_hhmm(),
+                system: true,
                 text: if app.allow_links {
                     "отправка ссылок в чате разрешена".into()
                 } else {
@@ -1016,6 +1090,30 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                 mine: false,
             });
             trim_chat(app);
+            iced::Task::none()
+        }
+        Message::SwitchScreen(screen) => {
+            app.screen = screen;
+            iced::Task::none()
+        }
+        Message::ScaleUp => {
+            app.ui_scale = (app.ui_scale + 0.05).clamp(0.75, 2.0);
+            save_device("ui_scale.txt", Some(&format!("{:.2}", app.ui_scale)));
+            iced::Task::none()
+        }
+        Message::ScaleDown => {
+            app.ui_scale = (app.ui_scale - 0.05).clamp(0.75, 2.0);
+            save_device("ui_scale.txt", Some(&format!("{:.2}", app.ui_scale)));
+            iced::Task::none()
+        }
+        Message::ScaleReset => {
+            app.ui_scale = 1.0;
+            save_device("ui_scale.txt", Some("1.00"));
+            iced::Task::none()
+        }
+        Message::ScaleSet(v) => {
+            app.ui_scale = v.clamp(0.75, 2.0);
+            save_device("ui_scale.txt", Some(&format!("{:.2}", app.ui_scale)));
             iced::Task::none()
         }
         Message::MicDevice(name) => {
@@ -1028,6 +1126,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         tracing::warn!("смена микрофона: {e}");
                         app.chat.push(ChatLine {
                             who: "система".into(),
+                            ts: now_hhmm(),
+                            system: true,
                             text: format!("микрофон не переключился: {e}"),
                             mine: false,
                         });
@@ -1047,6 +1147,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         tracing::warn!("смена динамиков: {e}");
                         app.chat.push(ChatLine {
                             who: "система".into(),
+                            ts: now_hhmm(),
+                            system: true,
                             text: format!("динамики не переключились: {e}"),
                             mine: false,
                         });
@@ -1065,6 +1167,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             if name.is_empty() {
                 app.chat.push(ChatLine {
                     who: "система".into(),
+                    ts: now_hhmm(),
+                    system: true,
                     text: "имя не может быть пустым".into(),
                     mine: false,
                 });
@@ -1074,6 +1178,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                 // другие клиенты всё равно отключатся при подключении.
                 app.chat.push(ChatLine {
                     who: "система".into(),
+                    ts: now_hhmm(),
+                    system: true,
                     text: format!("нельзя поставить такое имя: {reason}"),
                     mine: false,
                 });
@@ -1084,6 +1190,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                 app.my_name = name.clone();
                 app.chat.push(ChatLine {
                     who: "система".into(),
+                    ts: now_hhmm(),
+                    system: true,
                     text: format!("имя сохранено: @{name} (новое имя увидят новые соединения)"),
                     mine: false,
                 });
@@ -1112,6 +1220,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     app.recover_code = code;
                     app.chat.push(ChatLine {
                         who: "система".into(),
+                        ts: now_hhmm(),
+                        system: true,
                         text: "recovery-код готов — сохрани его вместе с козырьком в надёжном месте".into(),
                         mine: false,
                     });
@@ -1120,6 +1230,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                 Err(e) => {
                     app.chat.push(ChatLine {
                         who: "система".into(),
+                        ts: now_hhmm(),
+                        system: true,
                         text: format!("экспорт не удался: {e}"),
                         mine: false,
                     });
@@ -1134,6 +1246,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     Ok(()) => {
                         app.chat.push(ChatLine {
                             who: "система".into(),
+                            ts: now_hhmm(),
+                            system: true,
                             text: "идентичность восстановлена — Перезапусти приложение, чтобы она применилась".into(),
                             mine: false,
                         });
@@ -1142,6 +1256,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     Err(e) => {
                         app.chat.push(ChatLine {
                             who: "система".into(),
+                            ts: now_hhmm(),
+                            system: true,
                             text: format!("запись файлов не удалась: {e}"),
                             mine: false,
                         });
@@ -1151,6 +1267,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                 Err(e) => {
                     app.chat.push(ChatLine {
                         who: "система".into(),
+                        ts: now_hhmm(),
+                        system: true,
                         text: format!("импорт не удался: {e}"),
                         mine: false,
                     });
@@ -1189,6 +1307,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                             illicit::IllicitCategory::Explicit => {
                                 app.chat.push(ChatLine {
                                     who: "система".into(),
+                                    ts: now_hhmm(),
+                                    system: true,
                                     text: format!(
                                         "сообщение скрыто: откровенный контент (совпадение: «{}»)",
                                         hit.token
@@ -1224,6 +1344,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         if let Some(token) = profanity::check(&text) {
                             app.chat.push(ChatLine {
                                 who: "система".into(),
+                                ts: now_hhmm(),
+                                system: true,
                                 text: format!(
                                     "сообщение скрыто: нецензурная лексика (совпадение: «{}»)",
                                     token
@@ -1241,6 +1363,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         .unwrap_or_else(|| short_id(from));
                     app.chat.push(ChatLine {
                         who,
+                        ts: now_hhmm(),
+                        system: false,
                         text,
                         mine: false,
                     });
@@ -1287,6 +1411,8 @@ fn ban_peer(app: &mut App, peer_id: PeerId, name: &str, reason: &str) -> bool {
     if first_time {
         app.chat.push(ChatLine {
             who: "система".into(),
+            ts: now_hhmm(),
+            system: true,
             text: format!("заблокирован аккаунт «{name}»: {reason}"),
             mine: false,
         });
@@ -1344,104 +1470,318 @@ fn subscription(_app: &App) -> iced::Subscription<Message> {
                 .map(Message::MeshEvent)
         }),
         iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick),
+        {
+            use iced::keyboard::{Event as KeyboardEvent, Key, Modifiers};
+            iced::keyboard::listen().filter_map(|event| {
+                if let KeyboardEvent::KeyPressed { key, modifiers, .. } = event {
+                    if modifiers.contains(Modifiers::CTRL) {
+                        if let Key::Character(c) = key {
+                            match c.as_str() {
+                                "+" | "=" => return Some(Message::ScaleUp),
+                                "-" | "_" => return Some(Message::ScaleDown),
+                                "0" => return Some(Message::ScaleReset),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                None
+            })
+        },
     ])
 }
 
-fn view(app: &App) -> Element<'_, Message> {
-    let gray = Color::from_rgb(0.55, 0.55, 0.6);
+// ─────────────── палитра ───────────────
 
-    // ── шапка ──
-    let header = column![
-        text(format!("@{} #{}", app.my_name, short_id(app.my_id))).size(20),
-        text("P2P mesh, без серверов").size(12).color(gray),
-    ]
-    .spacing(2);
+const C_BG: Color = Color::from_rgb(0.10, 0.11, 0.13);
+const C_PANEL: Color = Color::from_rgb(0.12, 0.13, 0.16);
+const C_CARD: Color = Color::from_rgb(0.13, 0.14, 0.17);
+const C_PROFILE: Color = Color::from_rgb(0.15, 0.16, 0.20);
+const C_MINE: Color = Color::from_rgb(0.17, 0.28, 0.45);
+const C_THEIRS: Color = Color::from_rgb(0.20, 0.21, 0.25);
+const C_TEXT: Color = Color::from_rgb(0.85, 0.87, 0.88);
+const C_MUTED: Color = Color::from_rgb(0.55, 0.55, 0.60);
+const C_HEAD: Color = Color::from_rgb(0.68, 0.72, 0.80);
+const C_PRIMARY: Color = Color::from_rgb(0.33, 0.52, 0.93);
+const C_BORDER: Color = Color::from_rgb(0.22, 0.24, 0.29);
+const C_SUCCESS: Color = Color::from_rgb(0.35, 0.80, 0.50);
+const C_WARNING: Color = Color::from_rgb(0.95, 0.75, 0.40);
+const C_DANGER: Color = Color::from_rgb(0.90, 0.40, 0.40);
 
-    // ── пир-лист ──
-    let mut peers: Vec<(&PeerId, &PeerState)> = app.peers.iter().collect();
-    peers.sort_by(|a, b| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()));
-    let peer_rows: Vec<Element<'_, Message>> = if peers.is_empty() {
-        vec![text("Никого нет — ждём пиров…").size(13).color(gray).into()]
-    } else {
-        peers
-            .iter()
-            .map(|(_, ps)| {
-                let speaking = ps.last_spoke.is_some();
-                row![
-                    text(if speaking { "●" } else { "○" }).color(if speaking {
-                        Color::from_rgb(0.35, 0.85, 0.5)
+fn px(v: f32, s: f32) -> Pixels {
+    Pixels(v * s)
+}
+
+// ─────────────── кнопки и секции ───────────────
+
+fn nav_button(label: &str, active: bool, msg: Message, s: f32) -> Element<'static, Message> {
+    button(text(label.to_string()).size(px(14.0, s)))
+        .width(Fill)
+        .padding(10.0 * s)
+        .style(move |_theme, status: button::Status| {
+            let (bg, fg) = match status {
+                button::Status::Hovered => (Some(Background::Color(C_CARD)), C_TEXT),
+                button::Status::Pressed => (Some(Background::Color(C_CARD)), C_TEXT),
+                button::Status::Disabled => (None, C_MUTED),
+                button::Status::Active => {
+                    if active {
+                        (Some(Background::Color(C_MINE)), C_TEXT)
                     } else {
-                        gray
-                    }),
-                    text(ps.name.clone()).width(Fill),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center)
-                .into()
-            })
-            .collect()
-    };
-    let peer_list = column![
-        text("Участники").size(13).color(gray),
-        column(peer_rows).spacing(6),
-    ]
-    .spacing(6);
-
-    // ── чат: новые сверху ──
-    let chat_lines: Vec<Element<'_, Message>> = app
-        .chat
-        .iter()
-        .rev()
-        .map(|line| {
-            let who_color = if line.mine {
-                Color::from_rgb(0.45, 0.65, 0.95)
-            } else {
-                Color::from_rgb(0.95, 0.7, 0.4)
+                        (None, C_MUTED)
+                    }
+                }
             };
-            let body_color = if line.mine {
-                Color::from_rgb(0.85, 0.87, 0.9)
-            } else {
-                Color::from_rgb(0.75, 0.77, 0.8)
-            };
-            row![
-                text(format!("{}:", line.who)).size(13).color(who_color),
-                text(line.text.clone()).size(13).color(body_color),
-            ]
-            .spacing(6)
-            .into()
+            button::Style {
+                background: bg,
+                text_color: fg,
+                border: Border::default().rounded(8.0 * s),
+                ..Default::default()
+            }
         })
-        .collect();
-    let chat = scrollable(column(chat_lines).spacing(4)).height(320);
+        .on_press(msg)
+        .into()
+}
 
-    // ── ввод ──
+fn primary_button(label: &str, msg: Option<Message>, s: f32) -> Element<'static, Message> {
+    button(text(label.to_string()).size(px(13.0, s)).color(C_TEXT))
+        .padding(8.0 * s)
+        .style(move |_theme, status: button::Status| {
+            let (background, text_color) = match status {
+                button::Status::Disabled => (
+                    Some(Background::Color(Color::from_rgb(0.22, 0.24, 0.29))),
+                    C_MUTED,
+                ),
+                button::Status::Hovered => (
+                    Some(Background::Color(Color::from_rgb(0.40, 0.58, 0.96))),
+                    C_TEXT,
+                ),
+                button::Status::Pressed => (
+                    Some(Background::Color(Color::from_rgb(0.28, 0.45, 0.80))),
+                    C_TEXT,
+                ),
+                button::Status::Active => (Some(Background::Color(C_PRIMARY)), C_TEXT),
+            };
+            button::Style {
+                background,
+                text_color,
+                border: Border::default().rounded(8.0 * s),
+                ..Default::default()
+            }
+        })
+        .on_press_maybe(msg)
+        .into()
+}
+
+fn ghost_button(label: &str, msg: Message, s: f32) -> Element<'static, Message> {
+    button(text(label.to_string()).size(px(13.0, s)).color(C_TEXT))
+        .padding(8.0 * s)
+        .style(move |_theme, status: button::Status| {
+            let background = match status {
+                button::Status::Hovered => Some(Background::Color(C_CARD)),
+                button::Status::Pressed => Some(Background::Color(C_CARD)),
+                _ => None,
+            };
+            button::Style {
+                background,
+                text_color: C_TEXT,
+                border: Border::default().rounded(8.0 * s).color(C_BORDER).width(px(1.0, s)),
+                ..Default::default()
+            }
+        })
+        .on_press(msg)
+        .into()
+}
+
+fn subtle_rule(s: f32) -> Element<'static, Message> {
+    rule::horizontal(px(1.0, s))
+        .style(move |_theme| rule::Style {
+            color: C_BORDER,
+            radius: iced::border::Radius::default(),
+            fill_mode: rule::FillMode::Full,
+            snap: false,
+        })
+        .into()
+}
+
+fn section<'a>(title: &str, s: f32, body: Element<'a, Message>) -> Element<'a, Message> {
+    container(
+        column![text(title.to_string()).size(px(15.0, s)).color(C_TEXT), subtle_rule(s), body]
+            .spacing(px(10.0, s))
+            .width(Fill),
+    )
+    .padding(14.0 * s)
+    .width(Fill)
+    .style(move |_theme| container::Style {
+        background: Some(Background::Color(C_CARD)),
+        border: Border::default().rounded(12.0 * s).color(C_BORDER),
+        ..Default::default()
+    })
+    .into()
+}
+
+// ─────────────── чат ───────────────
+
+fn chat_line(line: &ChatLine, s: f32) -> Element<'static, Message> {
+    if line.system {
+        return row![
+            space::horizontal(),
+            text(format!("· {} ·", line.text)).size(px(12.0, s)).color(C_MUTED),
+            space::horizontal(),
+        ]
+        .spacing(px(6.0, s))
+        .width(Fill)
+        .align_y(Alignment::Center)
+        .into();
+    }
+
+    let who = line.who.clone();
+    let ts = line.ts.clone();
+    let body = line.text.clone();
+    let mine = line.mine;
+
+    let bubble: Element<'static, Message> = container(
+        Column::from_vec(vec![
+            text(format!("{} · {}", who, ts))
+                .size(px(11.0, s))
+                .color(C_HEAD)
+                .into(),
+            // Без width(Fill): колонка shrink — берёт полную ширину текста,
+            // контейнер обрезать по max_width и переносить длинное сообщение.
+            text(body).size(px(14.0, s)).color(C_TEXT).into(),
+        ])
+        .spacing(px(2.0, s)),
+    )
+    .padding(9.0 * s)
+    .max_width(px(460.0, s))
+    .style(move |_theme: &Theme| container::Style {
+        background: Some(Background::Color(if mine { C_MINE } else { C_THEIRS })),
+        border: Border::default().rounded(12.0 * s).color(C_BORDER),
+        ..Default::default()
+    })
+    .into();
+
+    if mine {
+        row![space::horizontal(), bubble]
+            .spacing(px(6.0, s))
+            .width(Fill)
+            .align_y(Alignment::End)
+            .into()
+    } else {
+        row![bubble, space::horizontal()]
+            .spacing(px(6.0, s))
+            .width(Fill)
+            .align_y(Alignment::End)
+            .into()
+    }
+}
+
+fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
+    let lines: Vec<Element<'static, Message>> =
+        app.chat.iter().map(|line| chat_line(line, s)).collect();
+    let chat = scrollable(Column::from_vec(lines).spacing(px(6.0, s)).width(Fill))
+        .width(Fill)
+        .height(Fill)
+        .anchor_bottom();
+
     let input_row = row![
-        text_input("Сообщение…", &app.input)
+        text_input("Написать сообщение…", &app.input)
             .on_input(Message::InputChanged)
             .on_submit(Message::Send)
             .width(Fill),
-        button("➤").on_press_maybe(
+        primary_button(
+            "Отправить",
             if app.input.trim().is_empty() {
                 None
             } else {
                 Some(Message::Send)
             },
+            s,
         ),
     ]
-    .spacing(8)
+    .spacing(px(8.0, s))
     .align_y(Alignment::Center);
 
-    // ── микрофон + выбор устройств ──
-    let mic_row = row![
-        toggler(!app.muted)
-            .label("микрофон")
-            .on_toggle(|_| Message::ToggleMic),
-        progress_bar(0.0..=1.0, (app.mic_level * 5.0).clamp(0.0, 1.0)).length(160),
+    container(column![chat, input_row].spacing(px(10.0, s)).width(Fill).height(Fill))
+        .padding(14.0 * s)
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
+// ─────────────── пир-строка ───────────────
+
+fn peer_row(ps: &PeerState, s: f32) -> Element<'static, Message> {
+    let speaking = ps.last_spoke.is_some();
+    let name = ps.name.clone();
+    container(
+        row![
+            text(if speaking { "●" } else { "○" })
+                .size(px(12.0, s))
+                .color(if speaking { C_SUCCESS } else { C_MUTED }),
+            text(name).size(px(13.0, s)).color(C_TEXT).width(Fill),
+        ]
+        .spacing(px(8.0, s))
+        .width(Fill)
+        .align_y(Alignment::Center),
+    )
+    .padding(7.0 * s)
+    .width(Fill)
+    .style(move |_theme| container::Style {
+        background: Some(Background::Color(C_CARD)),
+        border: Border::default().rounded(8.0 * s).color(C_BORDER),
+        ..Default::default()
+    })
+    .into()
+}
+
+// ─────────────── настройки ───────────────
+
+fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
+    // Профиль
+    let name_row = row![
+        text_input("Твой ник…", &app.name_draft)
+            .on_input(Message::NameChanged)
+            .on_submit(Message::SaveName)
+            .width(Fill),
+        primary_button(
+            "Сохранить",
+            if app.name_draft.trim().is_empty() {
+                None
+            } else {
+                Some(Message::SaveName)
+            },
+            s,
+        ),
+        ghost_button("Копировать ник", Message::CopyName, s),
     ]
-    .spacing(12)
+    .spacing(px(8.0, s))
     .align_y(Alignment::Center);
 
+    let peerid = app.my_id.to_hex();
+    let id_row = row![
+        text(format!(
+            "#{} · {}…{}",
+            short_id(app.my_id),
+            &peerid[..8],
+            &peerid[peerid.len() - 8..]
+        ))
+        .size(px(12.0, s))
+        .color(C_MUTED)
+        .width(Fill),
+        ghost_button("Копировать ID", Message::CopyPeerId, s),
+    ]
+    .spacing(px(8.0, s))
+    .align_y(Alignment::Center);
+
+    let profile = section(
+        "Профиль",
+        s,
+        column![name_row, id_row].spacing(px(8.0, s)).width(Fill).into(),
+    );
+
+    // Аудио
     let mic_pick = row![
-        text("микрофон:").size(13).color(gray),
+        text("Микрофон").size(px(13.0, s)).color(C_MUTED),
         pick_list(
             app.mic_devices.clone(),
             Some(app.mic_selected.clone()),
@@ -1449,11 +1789,10 @@ fn view(app: &App) -> Element<'_, Message> {
         )
         .width(Fill),
     ]
-    .spacing(8)
+    .spacing(px(8.0, s))
     .align_y(Alignment::Center);
-
     let spk_pick = row![
-        text("динамики:").size(13).color(gray),
+        text("Динамики").size(px(13.0, s)).color(C_MUTED),
         pick_list(
             app.spk_devices.clone(),
             Some(app.spk_selected.clone()),
@@ -1461,127 +1800,234 @@ fn view(app: &App) -> Element<'_, Message> {
         )
         .width(Fill),
     ]
-    .spacing(8)
+    .spacing(px(8.0, s))
     .align_y(Alignment::Center);
+    let audio = section(
+        "Аудио",
+        s,
+        column![mic_pick, spk_pick].spacing(px(8.0, s)).width(Fill).into(),
+    );
 
-    // ── профиль: ник + полный PeerId с копированием ──
-    let name_row = row![
-        text("ник:").size(13).color(gray),
-        text_input("твой ник…", &app.name_draft)
-            .on_input(Message::NameChanged)
-            .on_submit(Message::SaveName)
-            .width(Fill),
-        button("Сохранить")
-            .on_press_maybe(if app.name_draft.trim().is_empty() {
-                None
-            } else {
-                Some(Message::SaveName)
-            }),
-        button("📋 ник").on_press(Message::CopyName),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-
-    let peerid = app.my_id.to_hex();
-    let peerid_row = row![
-        text("ID:").size(13).color(gray),
-        text(format!(
-            "{}…{}",
-            &peerid[..8],
-            &peerid[peerid.len() - 8..]
-        ))
-        .size(12)
-        .color(gray)
-        .width(Fill),
-        button("📋 ID").on_press(Message::CopyPeerId),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-
-    let profile = column![
-        text("Профиль").size(13).color(gray),
-        name_row,
-        peerid_row,
-    ]
-    .spacing(6);
-
-    // ── настройки: опции чата ──
+    // Чат-фильтры
     let prof_row = row![
-        button(if app.allow_profanity { "[✓]" } else { "[ ]" })
-            .on_press(Message::ToggleProfanity),
-        text("нецензурная лексика в чате").size(13),
-        text(if app.allow_profanity { "разрешена" } else { "скрыта" })
-            .size(12)
-            .color(gray),
+        toggler(app.allow_profanity).on_toggle(|_| Message::ToggleProfanity),
+        column![
+            text("Нецензурная лексика").size(px(14.0, s)).color(C_TEXT),
+            text(if app.allow_profanity {
+                "Показывается в чате"
+            } else {
+                "Скрыта фильтром"
+            })
+            .size(px(12.0, s))
+            .color(C_MUTED),
+        ]
+        .spacing(px(2.0, s)),
     ]
-    .spacing(8)
+    .spacing(px(12.0, s))
     .align_y(Alignment::Center);
     let links_row = row![
-        button(if app.allow_links { "[✓]" } else { "[ ]" })
-            .on_press(Message::ToggleLinks),
-        text("отправка ссылок в чате").size(13),
-        text(if app.allow_links { "разрешена" } else { "заблокирована" })
-            .size(12)
-            .color(gray),
+        toggler(app.allow_links).on_toggle(|_| Message::ToggleLinks),
+        column![
+            text("Ссылки в чате").size(px(14.0, s)).color(C_TEXT),
+            text(if app.allow_links {
+                "Разрешены"
+            } else {
+                "Заблокированы"
+            })
+            .size(px(12.0, s))
+            .color(C_MUTED),
+        ]
+        .spacing(px(2.0, s)),
     ]
-    .spacing(8)
+    .spacing(px(12.0, s))
     .align_y(Alignment::Center);
-    let settings = column![
-        text("Настройки").size(13).color(gray),
-        prof_row,
-        links_row,
-    ]
-    .spacing(6);
+    let filters = section(
+        "Чат — фильтры",
+        s,
+        column![
+            prof_row,
+            links_row,
+            text("Фильтр запрещённого контента включён всегда и не отключается.")
+                .size(px(12.0, s))
+                .color(C_MUTED),
+        ]
+        .spacing(px(10.0, s))
+        .width(Fill)
+        .into(),
+    );
 
-    // ── recovery: экспорт/импорт идентичности ──
-    let pass_input = text_input("козырёк восстановления…", &app.recover_pass)
-        .on_input(Message::RecoverPassChanged)
-        .secure(true)
-        .width(Fill);
-    let code_input = text_input("mc1:… (код восстановления)", &app.recover_code)
-        .on_input(Message::RecoverCodeChanged)
-        .width(Fill);
-    let export_btn = button("Экспорт").on_press_maybe(
-        if app.recover_pass.trim().is_empty() {
-            None
-        } else {
-            Some(Message::ExportRecovery)
-        },
-    );
-    let import_btn = button("Импорт").on_press_maybe(
-        if app.recover_code.trim().is_empty() || app.recover_pass.trim().is_empty() {
-            None
-        } else {
-            Some(Message::ImportRecovery)
-        },
-    );
-    let recover_row = row![
-        text("recovery:").size(13).color(gray),
-        pass_input,
-        export_btn,
-        import_btn,
+    // Масштаб
+    let scale_row = row![
+        ghost_button("−", Message::ScaleDown, s),
+        slider(0.75f32..=2.0, app.ui_scale, Message::ScaleSet)
+            .width(Fill)
+            .step(0.05_f32),
+        ghost_button("+", Message::ScaleUp, s),
+        ghost_button("Сброс", Message::ScaleReset, s),
+        text(format!("{}%", (app.ui_scale * 100.0).round() as i32))
+            .size(px(13.0, s))
+            .color(C_MUTED),
     ]
-    .spacing(8)
+    .spacing(px(10.0, s))
     .align_y(Alignment::Center);
-    let recover_code_row = row![code_input];
+    let scale = section(
+        "Масштаб интерфейса",
+        s,
+        column![
+            scale_row,
+            text("Горячие клавиши: Ctrl + · Ctrl − · Ctrl 0")
+                .size(px(12.0, s))
+                .color(C_MUTED),
+        ]
+        .spacing(px(8.0, s))
+        .width(Fill)
+        .into(),
+    );
 
-    column![
-        header,
-        iced::widget::rule::horizontal(1.0),
-        peer_list,
-        chat,
-        input_row,
-        mic_row,
-        mic_pick,
-        spk_pick,
-        profile,
-        settings,
-        recover_row,
-        recover_code_row,
+    // Резервная копия
+    let rec_row1 = row![
+        text_input("Козырёк восстановления…", &app.recover_pass)
+            .on_input(Message::RecoverPassChanged)
+            .secure(true)
+            .width(Fill),
+        primary_button(
+            "Экспорт",
+            if app.recover_pass.trim().is_empty() {
+                None
+            } else {
+                Some(Message::ExportRecovery)
+            },
+            s,
+        ),
+        primary_button(
+            "Импорт",
+            if app.recover_code.trim().is_empty() || app.recover_pass.trim().is_empty() {
+                None
+            } else {
+                Some(Message::ImportRecovery)
+            },
+            s,
+        ),
     ]
-    .padding(Padding::new(16.0))
-    .spacing(14)
+    .spacing(px(8.0, s))
+    .align_y(Alignment::Center);
+    let rec_row2 = row![
+        text_input("mc1:… (код восстановления)", &app.recover_code)
+            .on_input(Message::RecoverCodeChanged)
+            .width(Fill),
+    ]
+    .spacing(px(8.0, s));
+    let recovery = section(
+        "Резервная копия",
+        s,
+        column![rec_row1, rec_row2].spacing(px(8.0, s)).width(Fill).into(),
+    );
+
+    let body = Column::from_vec(vec![profile, audio, filters, scale, recovery])
+        .spacing(px(14.0, s))
+        .width(Fill);
+    scrollable(body).width(Fill).height(Fill).into()
+}
+
+// ─────────────── сайдбар + view ───────────────
+
+fn sidebar(app: &App, s: f32) -> Element<'_, Message> {
+    let profile_card = container(
+        column![
+            text(format!("@{}", app.my_name)).size(px(16.0, s)).color(C_TEXT),
+            text(format!("#{} · P2P mesh, без серверов", short_id(app.my_id)))
+                .size(px(12.0, s))
+                .color(C_PRIMARY),
+        ]
+        .spacing(px(3.0, s))
+        .width(Fill),
+    )
+    .padding(12.0 * s)
+    .width(Fill)
+    .style(move |_theme| container::Style {
+        background: Some(Background::Color(C_PROFILE)),
+        border: Border::default().rounded(10.0 * s).color(C_BORDER),
+        ..Default::default()
+    });
+
+    let nav_chat = nav_button(
+        "  💬  Чат",
+        app.screen == Screen::Chat,
+        Message::SwitchScreen(Screen::Chat),
+        s,
+    );
+    let nav_settings = nav_button(
+        "  ⚙  Настройки",
+        app.screen == Screen::Settings,
+        Message::SwitchScreen(Screen::Settings),
+        s,
+    );
+
+    let mut peers: Vec<(&PeerId, &PeerState)> = app.peers.iter().collect();
+    peers.sort_by(|a, b| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()));
+    let peer_rows: Vec<Element<'static, Message>> = if peers.is_empty() {
+        vec![text("Никого нет — ждём пиров…")
+            .size(px(13.0, s))
+            .color(C_MUTED)
+            .into()]
+    } else {
+        peers.iter().map(|(_, ps)| peer_row(ps, s)).collect()
+    };
+    let peer_count = peers.len();
+    let peer_list =
+        scrollable(Column::from_vec(peer_rows).spacing(px(4.0, s)).width(Fill))
+            .width(Fill)
+            .height(Fill);
+
+    let mic_row = row![
+        text("Микрофон").size(px(12.0, s)).color(C_MUTED),
+        toggler(!app.muted).on_toggle(|_| Message::ToggleMic),
+        progress_bar(0.0..=1.0, (app.mic_level * 5.0).clamp(0.0, 1.0)).length(Fill),
+    ]
+    .spacing(px(8.0, s))
+    .align_y(Alignment::Center);
+
+    container(
+        column![
+            profile_card,
+            nav_chat,
+            nav_settings,
+            subtle_rule(s),
+            text(format!("Участники · {}", peer_count))
+                .size(px(12.0, s))
+                .color(C_MUTED),
+            peer_list,
+            mic_row,
+        ]
+        .spacing(px(10.0, s))
+        .padding(12.0 * s)
+        .width(Fill)
+        .height(Fill),
+    )
+    .width(px(250.0, s))
+    .height(Fill)
+    .style(move |_theme| container::Style {
+        background: Some(Background::Color(C_PANEL)),
+        border: Border::default().width(px(1.0, s)).color(C_BORDER),
+        ..Default::default()
+    })
     .into()
+}
+
+fn view(app: &App) -> Element<'_, Message> {
+    let s = app.ui_scale;
+    let main = match app.screen {
+        Screen::Chat => chat_screen(app, s),
+        Screen::Settings => settings_screen(app, s),
+    };
+    container(row![sidebar(app, s), main].width(Fill).height(Fill))
+        .width(Fill)
+        .height(Fill)
+        .style(move |_theme| container::Style {
+            background: Some(Background::Color(C_BG)),
+            ..Default::default()
+        })
+        .into()
 }
 
 fn run_gui(mesh: Mesh) -> iced::Result {
@@ -1595,8 +2041,24 @@ fn run_gui(mesh: Mesh) -> iced::Result {
     )
     .title("meshcall")
     .subscription(subscription)
-    .theme(|_: &App| Theme::Dark)
-    .window_size(Size::new(560.0, 820.0))
+    .theme(|_: &App| {
+        Theme::custom(
+            "meshcall",
+            iced::theme::Palette {
+                background: C_BG,
+                text: C_TEXT,
+                primary: C_PRIMARY,
+                success: C_SUCCESS,
+                warning: C_WARNING,
+                danger: C_DANGER,
+            },
+        )
+    })
+    .window(iced::window::Settings {
+        size: Size::new(960.0, 640.0),
+        min_size: Some(Size::new(680.0, 480.0)),
+        ..Default::default()
+    })
     .centered()
     .run()
 }
