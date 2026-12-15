@@ -7,6 +7,7 @@ pub mod links;
 pub mod profanity;
 
 use anyhow::{Result, bail};
+use crate::identity::IdentityKey;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -68,11 +69,68 @@ impl fmt::Debug for PeerId {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Message {
     /// Приветствие при установлении соединения.
-    Hello { peer_id: PeerId, display_name: String },
+    Hello {
+        peer_id: PeerId,
+        display_name: String,
+        founder: Option<FounderVouch>,
+    },
     /// Текстовое сообщение чата.
-    Chat { from: PeerId, text: String },
+    Chat {
+        from: PeerId,
+        chat: ChatTag,
+        text: String,
+        id: u64,
+    },
     /// Аудиокадр, уже закодированный в Opus.
     VoiceFrame { from: PeerId, seq: u32, payload: Vec<u8> },
+}
+
+/// Куда адресовано сообщение: личка или группа.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChatTag {
+    Personal(PeerId),
+    Group(String),
+}
+
+/// Поручительство основателя: creator-ключ подписывает target||ts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FounderVouch {
+    pub creator_pub: [u8; 32],
+    pub target: PeerId,
+    pub ts: u64,
+    pub sig: Vec<u8>,
+}
+
+impl FounderVouch {
+    pub fn sign(creator: &IdentityKey, target: PeerId) -> Self {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let mut payload = Vec::with_capacity(40);
+        payload.extend_from_slice(&target.0);
+        payload.extend_from_slice(&ts.to_be_bytes());
+        let sig = creator.sign(&payload);
+        FounderVouch {
+            creator_pub: creator.public(),
+            target,
+            ts,
+            sig: sig.to_bytes().to_vec(),
+        }
+    }
+
+    /// Проверка подписи: payload = target||ts (big-endian).
+    pub fn verify(&self) -> bool {
+        let arr: [u8; 64] = match self.sig.as_slice().try_into() {
+            Ok(a) => a,
+            Err(_) => return false,
+        };
+        let sig = ed25519_dalek::Signature::from_bytes(&arr);
+        let mut payload = Vec::with_capacity(40);
+        payload.extend_from_slice(&self.target.0);
+        payload.extend_from_slice(&self.ts.to_be_bytes());
+        IdentityKey::verify(&self.creator_pub, &payload, &sig).is_ok()
+    }
 }
 
 /// Кадр: [u32 длина][bincode T]. Универсальный фрейминг (Message, DhtMsg, ...).
@@ -193,13 +251,74 @@ mod tests {
     #[test]
     fn roundtrip() {
         let id = PeerId::random();
-        let msg = Message::Chat { from: id, text: "привет, медвед".into() };
-        let frame = encode(&msg);
-        let back = decode(&frame).unwrap();
+        let other = PeerId::random();
+        let msg = Message::Hello {
+            peer_id: id,
+            display_name: "Кока-Кола".into(),
+            founder: None,
+        };
+        let back = decode(&encode(&msg)).unwrap();
         match back {
-            Message::Chat { text, .. } => assert_eq!(text, "привет, медвед"),
+            Message::Hello { peer_id, founder, .. } => {
+                assert_eq!(peer_id, id);
+                assert!(founder.is_none());
+            }
             _ => panic!("wrong variant"),
         }
+        let chat = Message::Chat {
+            from: id,
+            chat: ChatTag::Group("lobby".into()),
+            text: "привет, медвед".into(),
+            id: 7,
+        };
+        let back = decode(&encode(&chat)).unwrap();
+        match back {
+            Message::Chat { chat, text, id, .. } => {
+                assert_eq!(text, "привет, медвед");
+                assert_eq!(id, 7);
+                assert_eq!(chat, ChatTag::Group("lobby".into()));
+            }
+            _ => panic!("wrong variant"),
+        }
+        let dm = Message::Chat {
+            from: id,
+            chat: ChatTag::Personal(other),
+            text: "тише".into(),
+            id: 8,
+        };
+        let back = decode(&encode(&dm)).unwrap();
+        match back {
+            Message::Chat { from, chat, text, id: msg_id } => {
+                assert_eq!(from, id);
+                assert_eq!(chat, ChatTag::Personal(other));
+                assert_eq!(text, "тише");
+                assert_eq!(msg_id, 8);
+            }
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn founder_vouch_sign_verify_tamper() {
+        let creator = IdentityKey::generate();
+        let target = PeerId::random();
+        let v = FounderVouch::sign(&creator, target);
+        assert!(v.verify());
+        // подделанный ts — подпись не сходится
+        let mut bad = v.clone();
+        bad.ts += 1;
+        assert!(!bad.verify());
+        // подделанный target — не сходится
+        let mut bad = v.clone();
+        bad.target = PeerId::random();
+        assert!(!bad.verify());
+        // чужой creator-ключ не проверяется
+        let bad = FounderVouch::sign(&IdentityKey::generate(), target);
+        assert!(bad.verify());
+        // roundtrip через кадр
+        let back = frame_decode::<FounderVouch>(&frame_encode(&v)).unwrap();
+        assert_eq!(back.target, target);
+        assert!(back.verify());
     }
 
     #[test]
