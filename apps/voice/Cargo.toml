@@ -1,0 +1,18 @@
+[package]
+name = "meshcall"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+mc_protocol = { path = "../../crates/protocol" }
+mc_net = { path = "../../crates/net" }
+mc_audio = { path = "../../crates/audio" }
+cpal = { workspace = true }
+tokio = { workspace = true }
+quinn = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+bytes = { workspace = true }
+iced = { workspace = true }
+tokio-stream = { version = "0.1", features = ["sync"] }

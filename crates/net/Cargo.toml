@@ -1,0 +1,19 @@
+[package]
+name = "mc_net"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+mc_protocol = { path = "../protocol" }
+tokio = { workspace = true }
+quinn = { workspace = true }
+rcgen = { workspace = true }
+rustls = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+rand = { workspace = true }
+mdns-sd = { workspace = true, optional = true }
+
+[features]
+default = []
+mdns = ["dep:mdns-sd"]

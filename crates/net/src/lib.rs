@@ -1,0 +1,199 @@
+//! Сеть meshcall: QUIC-транспорт + discovery (LAN broadcast + DHT в интернет).
+//!
+//! Модель идентичности (MVP): у каждого узла постоянная пара CA (self-signed,
+//! travels в discovery/DHT как якорь доверия) + leaf, подписанный этим CA (для
+//! QUIC-handshake). Клиент добавляет CA пира в root store (trust-on-first-use).
+//! В фазе 3 — ed25519-подпись анонсов и relay за симметричным NAT.
+
+pub mod dht;
+
+use anyhow::{Result, bail};
+use mc_protocol::PeerId;
+use quinn::{ClientConfig, Endpoint, ServerConfig};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use std::net::SocketAddr;
+use std::time::Duration;
+
+pub const DISCOVERY_PORT: u16 = 4242;
+pub const TLS_SERVER_NAME: &str = "meshcall.local";
+
+/// Идентичность узла: CA-сертификат (якорь доверия, передаётся в discovery)
+/// + leaf-сертификат (для QUIC-handshake). Самодельный CA нельзя использовать
+/// как лист (webpki: CaUsedAsEndEntity), поэтому CA подписывает leaf.
+pub struct IdentityCerts {
+    pub ca_cert_der: Vec<u8>,
+    pub ca_key_der: Vec<u8>,
+    pub leaf_cert_der: Vec<u8>,
+    pub leaf_key_der: Vec<u8>,
+}
+
+/// Генерируем постоянную пару: self-signed CA + leaf, подписанный этим CA.
+pub fn gen_identity() -> Result<IdentityCerts> {
+    let ca_key = rcgen::KeyPair::generate()?;
+    let mut ca_params = rcgen::CertificateParams::new(Vec::new())?;
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign, rcgen::KeyUsagePurpose::CrlSign];
+    let ca_cert = ca_params.self_signed(&ca_key)?;
+
+    let leaf_key = rcgen::KeyPair::generate()?;
+    let mut leaf_params = rcgen::CertificateParams::new(vec![TLS_SERVER_NAME.into()])?;
+    leaf_params.key_usages = vec![
+        rcgen::KeyUsagePurpose::DigitalSignature,
+        rcgen::KeyUsagePurpose::KeyEncipherment,
+    ];
+    leaf_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    let leaf_cert = leaf_params.signed_by(&leaf_key, &ca_cert, &ca_key)?;
+
+    Ok(IdentityCerts {
+        ca_cert_der: ca_cert.der().to_vec(),
+        ca_key_der: ca_key.serialize_der(),
+        leaf_cert_der: leaf_cert.der().to_vec(),
+        leaf_key_der: leaf_key.serialize_der(),
+    })
+}
+
+pub fn server_config(cert_der: Vec<u8>, key_der: Vec<u8>) -> Result<ServerConfig> {
+    let chain = vec![CertificateDer::from(cert_der)];
+    let key = PrivateKeyDer::try_from(key_der).map_err(|e| anyhow::anyhow!("невалидный ключ: {e}"))?;
+    Ok(ServerConfig::with_single_cert(chain, key)?)
+}
+
+/// Клиент, доверяющий конкретному сертификату пира (root store из одного якоря).
+pub fn client_config_for_cert(cert_der: &[u8]) -> Result<ClientConfig> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(CertificateDer::from(cert_der.to_vec()))?;
+    Ok(ClientConfig::with_root_certificates(std::sync::Arc::new(roots))?)
+}
+
+/// QUIC endpoint для приёма входящих соединений.
+pub fn listen(port: u16, cert_der: Vec<u8>, key_der: Vec<u8>) -> Result<Endpoint> {
+    let addr: SocketAddr = format!("[::]:{port}").parse()?;
+    Ok(Endpoint::server(server_config(cert_der, key_der)?, addr)?)
+}
+
+/// Исходящее QUIC-соединение с доверием к сертификату пира.
+pub async fn dial(
+    endpoint: &Endpoint,
+    addr: SocketAddr,
+    cert_der: &[u8],
+) -> Result<quinn::Connection> {
+    let conn = endpoint
+        .connect_with(client_config_for_cert(cert_der)?, addr, TLS_SERVER_NAME)?
+        .await?;
+    Ok(conn)
+}
+
+// ---------- LAN discovery: UDP broadcast ----------
+
+/// Шлём "DISCOVER" в broadcast; отвечаем "HERE <peer_id> <quic_port> <cert_hex>".
+/// Возвращаем найденных пиров с их сертификатами.
+pub async fn broadcast_discover(
+    my_id: &PeerId,
+    my_quic_port: u16,
+    _my_cert_hex: &str,
+    discovery_port: u16,
+) -> Result<Vec<DiscoveredPeer>> {
+    let socket = tokio::net::UdpSocket::bind("0.0.0.0:0").await?;
+    socket.set_broadcast(true)?;
+    let msg = format!("DISCOVER|{}|{}", my_id.to_hex(), my_quic_port);
+    // шлём и на свой discovery-порт, и на стандартный — вдруг пиры на дефолте
+    socket.send_to(msg.as_bytes(), ("255.255.255.255", discovery_port)).await?;
+    if discovery_port != DISCOVERY_PORT {
+        let _ = socket.send_to(msg.as_bytes(), ("255.255.255.255", DISCOVERY_PORT)).await;
+    }
+    // loopback: инстансы на одной машине (255.255.255.255 туда не ходит)
+    let _ = socket.send_to(msg.as_bytes(), ("127.0.0.1", discovery_port)).await;
+    if discovery_port != DISCOVERY_PORT {
+        let _ = socket.send_to(msg.as_bytes(), ("127.0.0.1", DISCOVERY_PORT)).await;
+    }
+
+    // неблокирующий приём: дедлайн 800 мс, не блокируем executor-поток
+    let mut peers = Vec::new();
+    let deadline = tokio::time::sleep(Duration::from_millis(800));
+    tokio::pin!(deadline);
+    let mut buf = [0u8; 4096];
+    loop {
+        tokio::select! {
+            _ = &mut deadline => break,
+            res = socket.recv_from(&mut buf) => {
+                match res {
+                    Ok((len, from)) => {
+                        let text = String::from_utf8_lossy(&buf[..len]);
+                        if let Some(rest) = text.strip_prefix("HERE|") {
+                            if let Some(peer) = parse_here(from, rest) {
+                                // не находим самих себя (loopback broadcast)
+                                if peer.id != *my_id {
+                                    peers.push(peer);
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+    if peers.is_empty() {
+        bail!("не нашёл пиров в LAN (broadcast discovery)");
+    }
+    Ok(peers)
+}
+
+fn parse_here(from: std::net::SocketAddr, rest: &str) -> Option<DiscoveredPeer> {
+    let mut parts = rest.split('|');
+    let id = mc_protocol::PeerId::from_hex(parts.next()?)?;
+    let port: u16 = parts.next()?.parse().ok()?;
+    let cert = hex_decode(parts.next()?)?;
+    Some(DiscoveredPeer {
+        id,
+        addr: SocketAddr::from((from.ip(), port)),
+        cert,
+    })
+}
+
+fn hex_decode(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len() / 2)
+        .map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok())
+        .collect()
+}
+
+/// Найденный пир: id + адрес + сертификат.
+pub struct DiscoveredPeer {
+    pub id: mc_protocol::PeerId,
+    pub addr: SocketAddr,
+    pub cert: Vec<u8>,
+}
+
+/// Фоновый listener: отвечаем на DISCOVER, отдаём найденных пиров через канал.
+pub async fn discovery_listener(
+    my_id: PeerId,
+    my_quic_port: u16,
+    my_cert_hex: &str,
+    discovery_port: u16,
+    found_tx: tokio::sync::mpsc::Sender<DiscoveredPeer>,
+) -> Result<()> {
+    let socket = tokio::net::UdpSocket::bind(("0.0.0.0", discovery_port)).await?;
+    tracing::debug!("discovery: забиндился на 0.0.0.0:{discovery_port}");
+    let mut buf = [0u8; 4096];
+    loop {
+        let (len, from) = socket.recv_from(&mut buf).await?;
+        let text = String::from_utf8_lossy(&buf[..len]);
+        tracing::debug!("discovery: {len} байт от {from}: {text}");
+        if text.starts_with("DISCOVER|") {
+            let reply = format!("HERE|{}|{}|{}", my_id.to_hex(), my_quic_port, my_cert_hex);
+            match socket.send_to(reply.as_bytes(), from).await {
+                Ok(n) => tracing::debug!("discovery: ответ {n} байт -> {from}"),
+                Err(e) => tracing::warn!("discovery: ответ не удался: {e}"),
+            }
+        } else if let Some(rest) = text.strip_prefix("HERE|") {
+            if let Some(peer) = parse_here(from, rest) {
+                if peer.id != my_id {
+                    let _ = found_tx.send(peer).await;
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/protocol",
+    "crates/net",
+    "crates/audio",
+    "apps/voice",
+]
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["full"] }
+quinn = "0.11"
+rcgen = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+opus = "0.4"
+cpal = { version = "0.18", features = ["pipewire", "pulseaudio"] }
+mdns-sd = "0.18"
+bincode = "1"
+serde = { version = "1", features = ["derive"] }
+anyhow = "1"
+rand = "0.9"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+bytes = "1"
+sha2 = "0.10"
+iced = { version = "0.14", features = ["tokio"] }
