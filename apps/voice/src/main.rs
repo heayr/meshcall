@@ -49,7 +49,9 @@ static MSG_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug)]
 enum MeshEvent {
-    Chat { from: PeerId, chat: ChatTag, text: String },
+    Chat { from: PeerId, chat: ChatTag, text: String, id: u64 },
+    /// Пир удалил своё сообщение (первая минута) — выкинуть копию.
+    Deleted { from: PeerId, chat: ChatTag, id: u64 },
     /// Пир — основатель: валидный vouche пришёл в Hello.
     FounderVouch { peer_id: PeerId },
     PeerJoined { peer_id: PeerId, name: String },
@@ -201,12 +203,15 @@ struct Mesh {
     audio: AudioCtl,
     /// Ключ основателя (creator.key): если есть — мы основатель и выдаём vouche.
     creator: Option<Arc<IdentityKey>>,
+    /// Выданный нам vouche (если основатель пометил нас) — живёт в vouch.key.
+    vouch: Arc<Mutex<Option<FounderVouch>>>,
     /// Дедуп чата: peer -> уже виденные id сообщений.
     seen_msgs: Arc<Mutex<HashMap<PeerId, HashSet<u64>>>>,
 }
 
 impl Mesh {
-    fn send_chat(&self, chat: &ChatTag, text: &str) {
+    /// Отправить сообщение чата; возвращает wire-id (для удаления/дедупа).
+    fn send_chat(&self, chat: &ChatTag, text: &str) -> u64 {
         let id = MSG_ID.fetch_add(1, Ordering::Relaxed);
         let msg = encode(&Wire::Chat {
             from: self.my_id,
@@ -220,14 +225,49 @@ impl Mesh {
                 let _ = conn.send_datagram(bytes.clone());
             }
         }
+        id
     }
 
-    /// Hello с vouche основателя (если creator.key есть): подписываем свой peer_id.
+    /// Удалить своё сообщение: всем пирам, чтобы исчезло у всех.
+    fn send_delete(&self, chat: &ChatTag, id: u64) {
+        let msg = encode(&Wire::Delete {
+            from: self.my_id,
+            chat: chat.clone(),
+            id,
+        });
+        let bytes = bytes::Bytes::from(msg);
+        for list in self.conns.lock().unwrap().values() {
+            for conn in list {
+                let _ = conn.send_datagram(bytes.clone());
+            }
+        }
+    }
+
+    /// Выдать vouche конкретному пиру (только если мы основатель).
+    fn send_vouch(&self, target: PeerId) -> bool {
+        let creator = match &self.creator {
+            Some(c) => c.clone(),
+            None => return false,
+        };
+        let msg = encode(&Wire::Vouch {
+            v: FounderVouch::sign(&creator, target),
+        });
+        let conns = self.conns.lock().unwrap();
+        if let Some(list) = conns.get(&target) {
+            for conn in list {
+                let _ = conn.send_datagram(bytes::Bytes::from(msg.clone()));
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Hello: свой vouche, если нас пометил основатель; иначе свой creator-подпись.
     fn hello_bytes(&self) -> Vec<u8> {
-        let founder = self
-            .creator
-            .as_ref()
-            .map(|c| FounderVouch::sign(c, self.my_id));
+        let founder = match &self.creator {
+            Some(c) => Some(FounderVouch::sign(c, self.my_id)),
+            None => self.vouch.lock().unwrap().clone(),
+        };
         encode(&Wire::Hello {
             peer_id: self.my_id,
             display_name: self.my_name.lock().unwrap().clone(),
@@ -361,6 +401,20 @@ fn create_creator_key() -> Result<IdentityKey> {
     std::fs::write(dir.join("creator.key"), key.to_bytes())
         .with_context(|| "запись creator.key")?;
     Ok(key)
+}
+
+/// Выданный нам vouche с диска (vouch.key) — если основатель нас пометил.
+fn load_vouch() -> Option<FounderVouch> {
+    let bytes = std::fs::read(config_dir().ok()?.join("vouch.key")).ok()?;
+    mc_protocol::frame_decode::<FounderVouch>(&bytes).ok()
+}
+
+/// Сохранить полученный vouche на диск — переживёт перезапуск.
+fn save_vouch(v: &FounderVouch) {
+    if let Ok(dir) = config_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("vouch.key"), mc_protocol::frame_encode(v));
+    }
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -612,6 +666,7 @@ async fn setup(args: Args) -> Result<Mesh> {
         my_name: Arc::new(Mutex::new(args.name.clone())),
         audio,
         creator: load_creator_key().map(Arc::new),
+        vouch: Arc::new(Mutex::new(load_vouch())),
         seen_msgs: Arc::new(Mutex::new(HashMap::new())),
     };
 
@@ -840,7 +895,29 @@ fn spawn_reader(mesh: Mesh, conn: Arc<Connection>) {
                             if seen.len() > 5000 {
                                 seen.clear();
                             }
-                            emit(MeshEvent::Chat { from, chat, text });
+                            emit(MeshEvent::Chat { from, chat, text, id });
+                        }
+                    }
+                    Ok(Wire::Delete { from, chat, id }) => {
+                        emit(MeshEvent::Deleted { from, chat, id });
+                    }
+                    Ok(Wire::Vouch { v }) => {
+                        // Основатель пометил нас: проверяем подпись и привязку,
+                        // сохраняем на диск и рассылаем свежие hello со ✅.
+                        if v.target == mesh.my_id && v.verify() {
+                            let fresh = mesh
+                                .vouch
+                                .lock()
+                                .unwrap()
+                                .as_ref()
+                                .map(|old| old.ts != v.ts)
+                                .unwrap_or(true);
+                            *mesh.vouch.lock().unwrap() = Some(v);
+                            if fresh {
+                                save_vouch(mesh.vouch.lock().unwrap().as_ref().unwrap());
+                                mesh.resend_hellos();
+                                tracing::info!("основатель выдал нам галочку ✅");
+                            }
                         }
                     }
                     Ok(Wire::VoiceFrame { from, payload, .. }) => {
@@ -901,8 +978,8 @@ async fn run_cli(mesh: Mesh) -> Result<()> {
 // ─────────────── GUI (iced 0.14) ───────────────
 
 use iced::widget::{
-    button, column, container, pick_list, progress_bar, row, rule, scrollable, slider, space,
-    text, text_input, toggler, Column,
+    button, column, container, pick_list, progress_bar, qr_code, row, rule, scrollable, slider,
+    space, text, text_input, toggler, Column, Row,
 };
 use iced::{Alignment, Background, Border, Color, Element, Fill, Pixels, Size, Theme};
 
@@ -919,6 +996,10 @@ struct ChatLine {
     system: bool,
     text: String,
     mine: bool,
+    /// Когда отправлено — окно удаления 60 секунд (только свои сообщения).
+    sent_at: Option<Instant>,
+    /// Wire-id сообщения — для удаления и удалённого removal.
+    msg_id: Option<u64>,
 }
 
 /// Текущее время как "HH:MM" (локальное).
@@ -957,6 +1038,11 @@ impl ChatId {
             ChatId::Group(g) => ChatTag::Group(g.clone()),
         }
     }
+
+    /// У лички и групп есть QR-приглашение, у лобби — нет.
+    fn has_qr(&self) -> bool {
+        !matches!(self, ChatId::Lobby)
+    }
 }
 
 struct ChatMeta {
@@ -976,6 +1062,10 @@ struct App {
     active_chat: usize,
     /// раскрыто подменю «⋯» в шапке чата
     menu_open: bool,
+    /// QR-панель в текущем чате открыта
+    qr_open: bool,
+    /// Данные QR текущего чата (живут тут — widget borrows them)
+    qr_data: Option<qr_code::Data>,
     /// код группы в поле ввода (создать/войти)
     group_code: String,
     /// мы основатель (creator.key есть) — ✅ на своих строках
@@ -1028,6 +1118,12 @@ enum Message {
     ToggleProfanity,
     ToggleLinks,
     ToggleMenu,
+    /// Удалить своё сообщение (<60с): индекс строки в текущем чате.
+    DeleteLine(usize),
+    /// Показ/скрытие QR-панели в текущем чате.
+    ToggleQr,
+    /// Основатель выдаёт ✅ выбранному пиру.
+    VouchPeer(PeerId),
     OpenChat(usize),
     OpenDm(PeerId),
     CreateGroup,
@@ -1039,6 +1135,17 @@ enum Message {
     ScaleDown,
     ScaleReset,
     ScaleSet(f32),
+}
+
+/// QR-контент чата: группа — по коду, личка — по моему id (сканируют,
+/// чтобы начать со мной переписку). У лобби QR нет.
+fn qr_for_chat(id: &ChatId, my_id: PeerId) -> Option<qr_code::Data> {
+    let payload = match id {
+        ChatId::Lobby => return None,
+        ChatId::Group(code) => format!("meshcall:group:{code}"),
+        ChatId::Dm(_) => format!("meshcall:peer:{}", my_id.to_hex()),
+    };
+    qr_code::Data::new(payload).ok()
 }
 
 impl App {
@@ -1083,6 +1190,8 @@ impl App {
             }],
             active_chat: 0,
             menu_open: false,
+            qr_open: false,
+            qr_data: None,
             group_code: String::new(),
             my_founder,
             input: String::new(),
@@ -1179,6 +1288,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                             hit.token
                         ),
                         mine: false,
+                    sent_at: None,
+                    msg_id: None,
                     });
                     trim_chat(app);
                     app.input.clear();
@@ -1194,6 +1305,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                             token
                         ),
                         mine: false,
+                    sent_at: None,
+                    msg_id: None,
                     });
                     trim_chat(app);
                     app.input.clear();
@@ -1205,12 +1318,14 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         system: true,
                         text: "сообщение заблокировано: ссылка без разрешения юзера (разрешите отправку ссылок в меню «⋯»)".into(),
                         mine: false,
+                    sent_at: None,
+                    msg_id: None,
                     });
                     trim_chat(app);
                     app.input.clear();
                 } else {
                     let tag = app.chats[app.active_chat].id.tag();
-                    app.mesh.send_chat(&tag, &text);
+                    let msg_id = app.mesh.send_chat(&tag, &text);
                     let who = if app.my_founder {
                         format!("✅ {}", app.my_name)
                     } else {
@@ -1222,6 +1337,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         system: false,
                         text,
                         mine: true,
+                        sent_at: Some(Instant::now()),
+                        msg_id: Some(msg_id),
                     });
                     app.input.clear();
                     trim_chat(app);
@@ -1255,17 +1372,77 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             app.menu_open = !app.menu_open;
             iced::Task::none()
         }
+        Message::ToggleQr => {
+            if app.qr_open {
+                app.qr_open = false;
+                app.qr_data = None;
+            } else if let Some(data) = qr_for_chat(&app.chats[app.active_chat].id, app.my_id) {
+                app.qr_data = Some(data);
+                app.qr_open = true;
+            }
+            iced::Task::none()
+        }
+        Message::DeleteLine(idx) => {
+            // Своё сообщение молча удаляем у себя и шлём Delete всем пирам.
+            if let Some(line) = app.chats[app.active_chat].lines.get(idx) {
+                if line.mine {
+                    if let Some(id) = line.msg_id {
+                        let tag = app.chats[app.active_chat].id.tag();
+                        app.mesh.send_delete(&tag, id);
+                    }
+                    app.chats[app.active_chat].lines.remove(idx);
+                }
+            }
+            iced::Task::none()
+        }
+        Message::VouchPeer(peer_id) => {
+            let name = app
+                .peers
+                .get(&peer_id)
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| short_id(peer_id));
+            if app.mesh.send_vouch(peer_id) {
+                let idx = app.ensure_chat(ChatId::Lobby);
+                app.chats[idx].lines.push(ChatLine {
+                    who: "система".into(),
+                    ts: now_hhmm(),
+                    system: true,
+                    text: format!("✅ {name} — поручительство выдано"),
+                    mine: false,
+                    sent_at: None,
+                    msg_id: None,
+                });
+                trim_chat_at(app, idx);
+            } else {
+                let idx = app.ensure_chat(ChatId::Lobby);
+                app.chats[idx].lines.push(ChatLine {
+                    who: "система".into(),
+                    ts: now_hhmm(),
+                    system: true,
+                    text: format!("пир офлайн — vouche не выдан ({name})"),
+                    mine: false,
+                    sent_at: None,
+                    msg_id: None,
+                });
+                trim_chat_at(app, idx);
+            }
+            iced::Task::none()
+        }
         Message::OpenChat(idx) => {
             if idx < app.chats.len() {
                 app.active_chat = idx;
                 app.chats[idx].unread = 0;
                 app.menu_open = false;
+                app.qr_open = false;
+                app.qr_data = None;
             }
             iced::Task::none()
         }
         Message::OpenDm(peer_id) => {
             app.open_chat(ChatId::Dm(peer_id));
             app.screen = Screen::Chat;
+            app.qr_open = false;
+            app.qr_data = None;
             iced::Task::none()
         }
         Message::CreateGroup => {
@@ -1274,6 +1451,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             app.group_code = code.clone();
             app.open_chat(ChatId::Group(code));
             app.screen = Screen::Chat;
+            app.qr_open = false;
+            app.qr_data = None;
             iced::Task::none()
         }
         Message::GroupCodeChanged(s) => {
@@ -1285,6 +1464,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             if !code.is_empty() {
                 app.open_chat(ChatId::Group(code));
                 app.screen = Screen::Chat;
+                app.qr_open = false;
+                app.qr_data = None;
             }
             iced::Task::none()
         }
@@ -1300,6 +1481,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         system: true,
                         text: "ключ основателя создан ✅ — при подключении вас пометят галочкой".into(),
                         mine: false,
+                    sent_at: None,
+                    msg_id: None,
                     });
                     trim_chat(app);
                 }
@@ -1310,6 +1493,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         system: true,
                         text: format!("не удалось создать ключ основателя: {e}"),
                         mine: false,
+                    sent_at: None,
+                    msg_id: None,
                     });
                     trim_chat(app);
                 }
@@ -1354,6 +1539,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                             system: true,
                             text: format!("микрофон не переключился: {e}"),
                             mine: false,
+                        sent_at: None,
+                        msg_id: None,
                         });
                         trim_chat(app);
                     }
@@ -1375,6 +1562,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                             system: true,
                             text: format!("динамики не переключились: {e}"),
                             mine: false,
+                        sent_at: None,
+                        msg_id: None,
                         });
                         trim_chat(app);
                     }
@@ -1395,6 +1584,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     system: true,
                     text: "имя не может быть пустым".into(),
                     mine: false,
+                sent_at: None,
+                msg_id: None,
                 });
                 trim_chat(app);
             } else if let Some(reason) = name_blocked(&name) {
@@ -1406,6 +1597,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     system: true,
                     text: format!("нельзя поставить такое имя: {reason}"),
                     mine: false,
+                sent_at: None,
+                msg_id: None,
                 });
                 trim_chat(app);
             } else {
@@ -1418,6 +1611,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     system: true,
                     text: format!("имя сохранено: @{name} (новое имя увидят новые соединения)"),
                     mine: false,
+                sent_at: None,
+                msg_id: None,
                 });
                 trim_chat(app);
             }
@@ -1448,6 +1643,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         system: true,
                         text: "recovery-код готов — сохрани его вместе с козырьком в надёжном месте".into(),
                         mine: false,
+                    sent_at: None,
+                    msg_id: None,
                     });
                     trim_chat(app);
                 }
@@ -1458,6 +1655,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         system: true,
                         text: format!("экспорт не удался: {e}"),
                         mine: false,
+                    sent_at: None,
+                    msg_id: None,
                     });
                     trim_chat(app);
                 }
@@ -1474,6 +1673,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                             system: true,
                             text: "идентичность восстановлена — Перезапусти приложение, чтобы она применилась".into(),
                             mine: false,
+                        sent_at: None,
+                        msg_id: None,
                         });
                         trim_chat(app);
                     }
@@ -1484,6 +1685,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                             system: true,
                             text: format!("запись файлов не удалась: {e}"),
                             mine: false,
+                        sent_at: None,
+                        msg_id: None,
                         });
                         trim_chat(app);
                     }
@@ -1495,6 +1698,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         system: true,
                         text: format!("импорт не удался: {e}"),
                         mine: false,
+                    sent_at: None,
+                    msg_id: None,
                     });
                     trim_chat(app);
                 }
@@ -1523,7 +1728,7 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
         }
         Message::MeshEvent(ev) => {
             match ev {
-                MeshEvent::Chat { from, chat, text } => {
+                MeshEvent::Chat { from, chat, text, id } => {
                     // В какой чат легло сообщение: личка мне, lobby или группа.
                     let chat_idx = match &chat {
                         ChatTag::Personal(p) if *p == app.my_id => {
@@ -1557,6 +1762,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                                         hit.token
                                     ),
                                     mine: false,
+                                sent_at: None,
+                                msg_id: None,
                                 });
                             }
                             // Эксплуатация / товары — жёсткий бан: разрываем соединение.
@@ -1595,6 +1802,8 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                                     token
                                 ),
                                 mine: false,
+                            sent_at: None,
+                            msg_id: None,
                             });
                             trim_chat_at(app, chat_idx);
                             return iced::Task::none();
@@ -1616,8 +1825,32 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         system: false,
                         text,
                         mine: false,
+                        sent_at: None,
+                        msg_id: Some(id),
                     });
                     trim_chat_at(app, chat_idx);
+                }
+                MeshEvent::Deleted { from, chat, id } => {
+                    // Пир удалил своё сообщение — выкинуть нашу копию по id.
+                    let chat_idx = match &chat {
+                        ChatTag::Personal(p) if *p == app.my_id => {
+                            Some(app.ensure_chat(ChatId::Dm(from)))
+                        }
+                        ChatTag::Group(g) if g == LOBBY_GROUP => {
+                            Some(app.ensure_chat(ChatId::Lobby))
+                        }
+                        ChatTag::Group(g) => app
+                            .chats
+                            .iter()
+                            .position(|c| c.id == ChatId::Group(g.clone())),
+                        // Личка кому-то третьему — не наше дело.
+                        ChatTag::Personal(_) => None,
+                    };
+                    if let Some(idx) = chat_idx {
+                        app.chats[idx]
+                            .lines
+                            .retain(|l| l.msg_id != Some(id));
+                    }
                 }
                 MeshEvent::PeerJoined { peer_id, name } => {
                     // Программный бан: имперсонация госоргана или запрещённый
@@ -1685,6 +1918,8 @@ fn ban_peer(app: &mut App, peer_id: PeerId, name: &str, reason: &str, chat_idx: 
                 system: true,
                 text: format!("заблокирован аккаунт «{name}»: {reason}"),
                 mine: false,
+            sent_at: None,
+            msg_id: None,
             });
         }
         trim_chat_at(app, idx);
@@ -1892,7 +2127,7 @@ fn section<'a>(title: &str, s: f32, body: Element<'a, Message>) -> Element<'a, M
 
 // ─────────────── чат ───────────────
 
-fn chat_line(line: &ChatLine, s: f32) -> Element<'static, Message> {
+fn chat_line(line: &ChatLine, idx: usize, s: f32) -> Element<'static, Message> {
     if line.system {
         return row![
             space::horizontal(),
@@ -1931,8 +2166,37 @@ fn chat_line(line: &ChatLine, s: f32) -> Element<'static, Message> {
     })
     .into();
 
+    // Удаление доступно только своим сообщениям в первые 60 секунд.
+    let can_delete = mine
+        && line.msg_id.is_some()
+        && line
+            .sent_at
+            .map(|t| t.elapsed() < Duration::from_secs(60))
+            .unwrap_or(false);
+
     if mine {
-        row![space::horizontal(), bubble]
+        let mut cells: Vec<Element<'static, Message>> = Vec::new();
+        if can_delete {
+            cells.push(
+                button(text("🗑").size(px(13.0, s)).color(C_DANGER))
+                    .style(move |_theme: &Theme, status: button::Status| button::Style {
+                        background: match status {
+                            button::Status::Hovered | button::Status::Pressed => {
+                                Some(Background::Color(C_CARD))
+                            }
+                            _ => None,
+                        },
+                        text_color: C_DANGER,
+                        border: Border::default().rounded(8.0 * s),
+                        ..Default::default()
+                    })
+                    .on_press(Message::DeleteLine(idx))
+                    .into(),
+            );
+        }
+        cells.push(space::horizontal().into());
+        cells.push(bubble);
+        Row::from_vec(cells)
             .spacing(px(6.0, s))
             .width(Fill)
             .align_y(Alignment::End)
@@ -1948,8 +2212,23 @@ fn chat_line(line: &ChatLine, s: f32) -> Element<'static, Message> {
 
 fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
     let title = app.chat_title(&app.chats[app.active_chat].id);
+    // QR-приглашение есть у лички и групп; у лобби смысла нет.
+    let qr_btn = if app.chats[app.active_chat].id.has_qr() {
+        ghost_button(
+            if app.qr_open {
+                "Скрыть QR"
+            } else {
+                "QR"
+            },
+            Message::ToggleQr,
+            s,
+        )
+    } else {
+        space::horizontal().into()
+    };
     let header = row![
         text(title).size(px(16.0, s)).color(C_HEAD).width(Fill),
+        qr_btn,
         ghost_button("⋯", Message::ToggleMenu, s),
     ]
     .spacing(px(8.0, s))
@@ -2004,12 +2283,52 @@ fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
         None
     };
 
-    let lines: Vec<Element<'static, Message>> =
-        app.chats[app.active_chat].lines.iter().map(|line| chat_line(line, s)).collect();
+    let lines: Vec<Element<'static, Message>> = app
+        .chats[app.active_chat]
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(idx, line)| chat_line(line, idx, s))
+        .collect();
     let chat = scrollable(Column::from_vec(lines).spacing(px(6.0, s)).width(Fill))
         .width(Fill)
         .height(Fill)
         .anchor_bottom();
+
+    // QR-панель: код чата на белом фоне, чтобы телефон отсканировал.
+    let qr_panel: Option<Element<'_, Message>> = match (&app.qr_data, app.qr_open) {
+        (Some(data), true) => Some(
+            container(
+                column![
+                    qr_code(data)
+                        .cell_size(px(4.0, s))
+                        .style(|_: &Theme| qr_code::Style {
+                            cell: Color::BLACK,
+                            background: Color::WHITE,
+                        }),
+                    text(if app.chats[app.active_chat].id.has_qr() {
+                        "Отсканируй код — чат откроется у участника".to_string()
+                    } else {
+                        String::new()
+                    })
+                    .size(px(11.0, s))
+                    .color(Color::from_rgb(0.35, 0.35, 0.40)),
+                ]
+                .spacing(px(6.0, s))
+                .align_x(Alignment::Center)
+                .width(Fill),
+            )
+            .padding(12.0 * s)
+            .width(Fill)
+            .style(move |_theme: &Theme| container::Style {
+                background: Some(Background::Color(Color::WHITE)),
+                border: Border::default().rounded(10.0 * s),
+                ..Default::default()
+            })
+            .into(),
+        ),
+        _ => None,
+    };
 
     let input_row = row![
         text_input("Написать сообщение…", &app.input)
@@ -2033,7 +2352,11 @@ fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
     if let Some(m) = menu {
         body = body.push(m);
     }
-    body = body.push(chat).push(input_row);
+    body = body.push(chat);
+    if let Some(q) = qr_panel {
+        body = body.push(q);
+    }
+    body = body.push(input_row);
 
     container(body.padding(14.0 * s).width(Fill).height(Fill)).into()
 }
@@ -2198,6 +2521,58 @@ fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
 
     // Чат-фильтры переехали в подменю «⋯» в шапке чата.
 
+    // Основатель выдаёт ✅ конкретным пирам (только если мы основатель).
+    let vouch = if app.my_founder {
+        let mut vp: Vec<(&PeerId, &PeerState)> = app.peers.iter().collect();
+        vp.sort_by(|a, b| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()));
+        let rows: Vec<Element<'static, Message>> = if vp.is_empty() {
+            vec![
+                text("Никого нет — некому выдать ✅")
+                    .size(px(12.0, s))
+                    .color(C_MUTED)
+                    .into(),
+            ]
+        } else {
+            vp.iter()
+                .map(|(pid, ps)| {
+                    let name = if ps.is_founder {
+                        format!("✅ {}", ps.name)
+                    } else {
+                        ps.name.clone()
+                    };
+                    row![
+                        text(name).size(px(13.0, s)).color(C_TEXT).width(Fill),
+                        primary_button(
+                            if ps.is_founder {
+                                "Галочка есть"
+                            } else {
+                                "Выдать ✅"
+                            },
+                            if ps.is_founder {
+                                None
+                            } else {
+                                Some(Message::VouchPeer(**pid))
+                            },
+                            s,
+                        ),
+                    ]
+                    .spacing(px(8.0, s))
+                    .align_y(Alignment::Center)
+                    .into()
+                })
+                .collect()
+        };
+        Some(
+            section(
+                "Поручительства",
+                s,
+                Column::from_vec(rows).spacing(px(6.0, s)).width(Fill).into(),
+            ),
+        )
+    } else {
+        None
+    };
+
     // Масштаб
     let scale_row = row![
         ghost_button("−", Message::ScaleDown, s),
@@ -2265,9 +2640,13 @@ fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
         column![rec_row1, rec_row2].spacing(px(8.0, s)).width(Fill).into(),
     );
 
-    let body = Column::from_vec(vec![profile, audio, scale, recovery])
-        .spacing(px(14.0, s))
-        .width(Fill);
+    let mut sections: Vec<Element<Message>> = vec![profile, audio];
+    if let Some(v) = vouch {
+        sections.push(v);
+    }
+    sections.push(scale);
+    sections.push(recovery);
+    let body = Column::from_vec(sections).spacing(px(14.0, s)).width(Fill);
     scrollable(body).width(Fill).height(Fill).into()
 }
 

@@ -81,6 +81,10 @@ pub enum Message {
         text: String,
         id: u64,
     },
+    /// Удаление своего сообщения (первая минута после отправки).
+    Delete { from: PeerId, chat: ChatTag, id: u64 },
+    /// Основатель выдаёт vouche конкретному пиру (прямо в соединение).
+    Vouch { v: FounderVouch },
     /// Аудиокадр, уже закодированный в Opus.
     VoiceFrame { from: PeerId, seq: u32, payload: Vec<u8> },
 }
