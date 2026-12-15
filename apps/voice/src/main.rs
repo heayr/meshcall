@@ -833,6 +833,8 @@ enum Message {
     RecoverCodeChanged(String),
     ExportRecovery,
     ImportRecovery,
+    CopyName,
+    CopyPeerId,
 }
 
 impl App {
@@ -1043,6 +1045,12 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             }
             iced::Task::none()
         }
+        Message::CopyName => {
+            iced::clipboard::write(format!("@{}", app.my_name))
+        }
+        Message::CopyPeerId => {
+            iced::clipboard::write(app.my_id.to_hex())
+        }
         Message::Tick => {
             let now = Instant::now();
             for ps in app.peers.values_mut() {
@@ -1229,9 +1237,9 @@ fn view(app: &App) -> Element<'_, Message> {
     .spacing(8)
     .align_y(Alignment::Center);
 
-    // ── имя (настройки) ──
+    // ── профиль: ник + полный PeerId с копированием ──
     let name_row = row![
-        text("имя:").size(13).color(gray),
+        text("ник:").size(13).color(gray),
         text_input("твой ник…", &app.name_draft)
             .on_input(Message::NameChanged)
             .on_submit(Message::SaveName)
@@ -1242,9 +1250,33 @@ fn view(app: &App) -> Element<'_, Message> {
             } else {
                 Some(Message::SaveName)
             }),
+        button("📋 ник").on_press(Message::CopyName),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
+
+    let peerid = app.my_id.to_hex();
+    let peerid_row = row![
+        text("ID:").size(13).color(gray),
+        text(format!(
+            "{}…{}",
+            &peerid[..8],
+            &peerid[peerid.len() - 8..]
+        ))
+        .size(12)
+        .color(gray)
+        .width(Fill),
+        button("📋 ID").on_press(Message::CopyPeerId),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let profile = column![
+        text("Профиль").size(13).color(gray),
+        name_row,
+        peerid_row,
+    ]
+    .spacing(6);
 
     // ── recovery: экспорт/импорт идентичности ──
     let pass_input = text_input("козырёк восстановления…", &app.recover_pass)
@@ -1287,7 +1319,7 @@ fn view(app: &App) -> Element<'_, Message> {
         mic_row,
         mic_pick,
         spk_pick,
-        name_row,
+        profile,
         recover_row,
         recover_code_row,
     ]
