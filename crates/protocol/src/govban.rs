@@ -372,7 +372,7 @@ pub fn is_gov_impersonation(name: &str) -> Option<String> {
 }
 
 /// Левенштейн с ранним выходом: true, если расстояние между a и b ≤ limit.
-fn levenshtein_le(a: &[char], b: &str, limit: usize) -> bool {
+pub fn levenshtein_le(a: &[char], b: &str, limit: usize) -> bool {
     let b: Vec<char> = b.chars().collect();
     if a.len() < b.len().saturating_sub(limit) || a.len() > b.len() + limit {
         return false;

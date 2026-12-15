@@ -22,7 +22,7 @@ use mc_net::{
     IdentityCerts,
 };
 use mc_protocol::{decode, encode, PeerId};
-use mc_protocol::{govban, illicit, profanity};
+use mc_protocol::{govban, illicit, links, profanity};
 use mc_protocol::Message as Wire; // GUI свой Message — не конфликтует
 use quinn::{Connection, Endpoint};
 
@@ -839,6 +839,8 @@ struct App {
     banned: HashSet<PeerId>,
     /// в настройках чата разрешена нецензурная лексика (мат не прячется и не блокируется)
     allow_profanity: bool,
+    /// отправка ссылок разрешена юзером (по умолчанию запрещена)
+    allow_links: bool,
 }
 
 #[derive(Clone)]
@@ -859,6 +861,7 @@ enum Message {
     CopyName,
     CopyPeerId,
     ToggleProfanity,
+    ToggleLinks,
 }
 
 impl App {
@@ -907,6 +910,7 @@ impl App {
             recover_code: String::new(),
             banned: HashSet::new(),
             allow_profanity: read_saved_device("profanity.txt").is_some_and(|s| s == "1"),
+            allow_links: read_saved_device("links.txt").is_some_and(|s| s == "1"),
         }
     }
 }
@@ -951,6 +955,15 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     });
                     trim_chat(app);
                     app.input.clear();
+                } else if !app.allow_links && links::contains_link(&text) {
+                    // Ссылки без разрешения юзера не уходят в сеть.
+                    app.chat.push(ChatLine {
+                        who: "система".into(),
+                        text: "сообщение заблокировано: ссылка без разрешения юзера (разрешите отправку ссылок в настройках)".into(),
+                        mine: false,
+                    });
+                    trim_chat(app);
+                    app.input.clear();
                 } else {
                     app.mesh.send_chat(&text);
                     app.chat.push(ChatLine {
@@ -984,6 +997,21 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     "нецензурная лексика в чате разрешена".into()
                 } else {
                     "нецензурная лексика в чате скрыта".into()
+                },
+                mine: false,
+            });
+            trim_chat(app);
+            iced::Task::none()
+        }
+        Message::ToggleLinks => {
+            app.allow_links = !app.allow_links;
+            save_device("links.txt", Some(if app.allow_links { "1" } else { "0" }));
+            app.chat.push(ChatLine {
+                who: "система".into(),
+                text: if app.allow_links {
+                    "отправка ссылок в чате разрешена".into()
+                } else {
+                    "отправка ссылок в чате заблокирована".into()
                 },
                 mine: false,
             });
@@ -1488,7 +1516,22 @@ fn view(app: &App) -> Element<'_, Message> {
     ]
     .spacing(8)
     .align_y(Alignment::Center);
-    let settings = column![text("Настройки").size(13).color(gray), prof_row].spacing(6);
+    let links_row = row![
+        button(if app.allow_links { "[✓]" } else { "[ ]" })
+            .on_press(Message::ToggleLinks),
+        text("отправка ссылок в чате").size(13),
+        text(if app.allow_links { "разрешена" } else { "заблокирована" })
+            .size(12)
+            .color(gray),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let settings = column![
+        text("Настройки").size(13).color(gray),
+        prof_row,
+        links_row,
+    ]
+    .spacing(6);
 
     // ── recovery: экспорт/импорт идентичности ──
     let pass_input = text_input("козырёк восстановления…", &app.recover_pass)

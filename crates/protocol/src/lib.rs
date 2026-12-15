@@ -2,6 +2,7 @@
 
 pub mod govban;
 pub mod illicit;
+pub mod links;
 pub mod profanity;
 
 use anyhow::{Result, bail};
