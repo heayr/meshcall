@@ -22,7 +22,7 @@ use mc_net::{
     IdentityCerts,
 };
 use mc_protocol::{decode, encode, PeerId};
-use mc_protocol::{govban, illicit};
+use mc_protocol::{govban, illicit, profanity};
 use mc_protocol::Message as Wire; // GUI свой Message — не конфликтует
 use quinn::{Connection, Endpoint};
 
@@ -929,6 +929,18 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     });
                     trim_chat(app);
                     app.input.clear();
+                } else if let Some(token) = profanity::check(&text) {
+                    // Мат и оскорбления в собственных сообщениях тоже не уходят.
+                    app.chat.push(ChatLine {
+                        who: "система".into(),
+                        text: format!(
+                            "сообщение заблокировано фильтром: нецензурная лексика (совпадение: «{}»)",
+                            token
+                        ),
+                        mine: false,
+                    });
+                    trim_chat(app);
+                    app.input.clear();
                 } else {
                     app.mesh.send_chat(&text);
                     app.chat.push(ChatLine {
@@ -1150,6 +1162,19 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         trim_chat(app);
                         return iced::Task::none();
                     }
+                    // Мат/оскорбления во входящих — прячем сообщение, пир остаётся.
+                    if let Some(token) = profanity::check(&text) {
+                        app.chat.push(ChatLine {
+                            who: "система".into(),
+                            text: format!(
+                                "сообщение скрыто: нецензурная лексика (совпадение: «{}»)",
+                                token
+                            ),
+                            mine: false,
+                        });
+                        trim_chat(app);
+                        return iced::Task::none();
+                    }
                     let who = app
                         .peers
                         .get(&from)
@@ -1223,8 +1248,9 @@ fn ban_peer(app: &mut App, peer_id: PeerId, name: &str, reason: &str) -> bool {
     first_time
 }
 
-/// Своё имя под запретом (имперсонация госоргана или запрещённый контент)?
-/// Возвращает причину. Другие клиенты такое имя всё равно отключат.
+/// Своё имя под запретом (имперсонация госоргана, запрещённый контент,
+/// нецензурная или оскорбительная лексика)? Возвращает причину.
+/// Другие клиенты такое имя всё равно отключат.
 fn name_blocked(name: &str) -> Option<String> {
     if let Some(token) = govban::is_gov_impersonation(name) {
         return Some(format!("имперсонация госоргана (совпадение: «{token}»)"));
@@ -1235,6 +1261,9 @@ fn name_blocked(name: &str) -> Option<String> {
             illicit_category_name(hit.category),
             hit.token
         ));
+    }
+    if let Some(token) = profanity::check(name) {
+        return Some(format!("нецензурный или оскорбительный ник (совпадение: «{token}»)"));
     }
     None
 }

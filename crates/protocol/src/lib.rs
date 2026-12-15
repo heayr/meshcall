@@ -2,6 +2,7 @@
 
 pub mod govban;
 pub mod illicit;
+pub mod profanity;
 
 use anyhow::{Result, bail};
 use rand::Rng;
