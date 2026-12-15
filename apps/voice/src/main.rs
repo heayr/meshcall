@@ -22,6 +22,7 @@ use mc_net::{
     IdentityCerts,
 };
 use mc_protocol::{decode, encode, PeerId};
+use mc_protocol::govban;
 use mc_protocol::Message as Wire; // GUI свой Message — не конфликтует
 use quinn::{Connection, Endpoint};
 
@@ -816,6 +817,8 @@ struct App {
     spk_selected: String,
     recover_pass: String,
     recover_code: String,
+    /// забаненные за имперсонацию госорганов — не спамим чат повторами
+    banned: HashSet<PeerId>,
 }
 
 #[derive(Clone)]
@@ -881,6 +884,7 @@ impl App {
             spk_selected,
             recover_pass: String::new(),
             recover_code: String::new(),
+            banned: HashSet::new(),
         }
     }
 }
@@ -1081,6 +1085,34 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     trim_chat(app);
                 }
                 MeshEvent::PeerJoined { peer_id, name } => {
+                    // Блокировка имперсонации госорганов: разрываем соединение,
+                    // пира не показываем в списке участников.
+                    if let Some(token) = govban::is_gov_impersonation(&name) {
+                        let first_time = app.banned.insert(peer_id);
+                        if first_time {
+                            app.chat.push(ChatLine {
+                                who: "система".into(),
+                                text: format!(
+                                    "заблокирован аккаунт «{name}»: имперсонация госоргана (совпадение: «{token}»)"
+                                ),
+                                mine: false,
+                            });
+                            trim_chat(app);
+                        }
+                        let conns: Vec<Arc<Connection>> = app
+                            .mesh
+                            .conns
+                            .lock()
+                            .unwrap()
+                            .get(&peer_id)
+                            .cloned()
+                            .unwrap_or_default();
+                        for conn in &conns {
+                            let _ = conn.close(1u32.into(), b"gov impersonation");
+                            drop_conn(&app.mesh, peer_id, conn);
+                        }
+                        return iced::Task::none();
+                    }
                     app.peers.insert(peer_id, PeerState { name, last_spoke: None });
                 }
                 MeshEvent::PeerLeft { peer_id } => {

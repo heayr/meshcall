@@ -1,5 +1,7 @@
 //! Протокол meshcall: идентификаторы, сообщения, кодирование.
 
+pub mod govban;
+
 use anyhow::{Result, bail};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
