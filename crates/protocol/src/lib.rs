@@ -65,6 +65,14 @@ impl fmt::Debug for PeerId {
     }
 }
 
+/// Публичный профиль пира (имя/фамилия/телефон) — ходит в Hello.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Profile {
+    pub first: String,
+    pub last: String,
+    pub phone: String,
+}
+
 /// Сообщения, ходящие по QUIC-соединению.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Message {
@@ -73,6 +81,7 @@ pub enum Message {
         peer_id: PeerId,
         display_name: String,
         founder: Option<FounderVouch>,
+        profile: Option<Profile>,
     },
     /// Текстовое сообщение чата.
     Chat {
@@ -260,12 +269,26 @@ mod tests {
             peer_id: id,
             display_name: "Кока-Кола".into(),
             founder: None,
+            profile: Some(Profile {
+                first: "Иван".into(),
+                last: "Петров".into(),
+                phone: "+79001234567".into(),
+            }),
         };
         let back = decode(&encode(&msg)).unwrap();
         match back {
-            Message::Hello { peer_id, founder, .. } => {
+            Message::Hello {
+                peer_id,
+                founder,
+                profile,
+                ..
+            } => {
                 assert_eq!(peer_id, id);
                 assert!(founder.is_none());
+                let p = profile.unwrap();
+                assert_eq!(p.first, "Иван");
+                assert_eq!(p.last, "Петров");
+                assert_eq!(p.phone, "+79001234567");
             }
             _ => panic!("wrong variant"),
         }

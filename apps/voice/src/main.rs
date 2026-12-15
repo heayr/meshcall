@@ -21,7 +21,7 @@ use mc_net::{
     broadcast_discover, dial, discovery_listener, gen_identity, listen, DiscoveredPeer,
     IdentityCerts,
 };
-use mc_protocol::{decode, encode, ChatTag, FounderVouch, PeerId};
+use mc_protocol::{decode, encode, ChatTag, FounderVouch, PeerId, Profile};
 use mc_protocol::identity::IdentityKey;
 use mc_protocol::{govban, illicit, links, profanity};
 use mc_protocol::Message as Wire; // GUI свой Message — не конфликтует
@@ -54,9 +54,17 @@ enum MeshEvent {
     Deleted { from: PeerId, chat: ChatTag, id: u64 },
     /// Пир — основатель: валидный vouche пришёл в Hello.
     FounderVouch { peer_id: PeerId },
-    PeerJoined { peer_id: PeerId, name: String },
-    /// Пир сменил имя (повторный hello с другим display_name) — обновляем в списке.
-    PeerRenamed { peer_id: PeerId, name: String },
+    PeerJoined {
+        peer_id: PeerId,
+        name: String,
+        profile: Option<Profile>,
+    },
+    /// Пир сменил имя/профиль (повторный hello) — обновляем в списке.
+    PeerRenamed {
+        peer_id: PeerId,
+        name: String,
+        profile: Option<Profile>,
+    },
     PeerLeft { peer_id: PeerId },
     Voice { from: PeerId },
     MicLevel(f32),
@@ -187,6 +195,22 @@ fn save_device(file: &str, name: Option<&str>) {
     }
 }
 
+/// Публичный профиль из config dir (first.txt / last.txt / phone.txt).
+/// None, если все три пусты — тогда в Hello профиль не ходит.
+fn load_profile() -> Option<Profile> {
+    let first = read_saved_device("first.txt");
+    let last = read_saved_device("last.txt");
+    let phone = read_saved_device("phone.txt");
+    if first.is_none() && last.is_none() && phone.is_none() {
+        return None;
+    }
+    Some(Profile {
+        first: first.unwrap_or_default(),
+        last: last.unwrap_or_default(),
+        phone: phone.unwrap_or_default(),
+    })
+}
+
 #[derive(Clone)]
 struct Mesh {
     /// peer -> соединения (может быть несколько: inbound + outbound)
@@ -213,6 +237,16 @@ struct Mesh {
     endpoint: Endpoint,
     /// Мой CA-сертификат (hex): вшиваем в ссылки-приглашения — пинит пира.
     cert_hex: String,
+    /// Публичный профиль (имя/фамилия/телефон): GUI может менять на лету,
+    /// все Hello читают актуальное значение.
+    profile: Arc<Mutex<Option<Profile>>>,
+    // ── для DHT на лету (кнопка «Включить DHT» в настройках) ──
+    identity_key: IdentityKey,
+    ca_cert_der: Vec<u8>,
+    quic_port: u16,
+    dht_port: u16,
+    /// Клин found_tx: живёт в.Mesh, чтобы found_rx диалера не умирал.
+    dht_found_tx: mpsc::Sender<DiscoveredPeer>,
 }
 
 impl Mesh {
@@ -278,7 +312,33 @@ impl Mesh {
             peer_id: self.my_id,
             display_name: self.my_name.lock().unwrap().clone(),
             founder,
+            profile: self.profile.lock().unwrap().clone(),
         })
+    }
+
+    /// Включить DHT на лету (кнопка в настройках / --dht / dht_on.txt).
+    /// Найденные пиры — тот же found_tx -> dial через QUIC с CA пира.
+    fn spawn_dht(&self, bootstraps: Vec<SocketAddr>, connect: Vec<PeerId>) {
+        let opts = mc_net::dht::DhtOptions {
+            my_id: self.my_id,
+            identity_key: self.identity_key.clone(),
+            quic_port: self.quic_port,
+            ca_cert_der: self.ca_cert_der.clone(),
+            dht_port: self.dht_port,
+            bootstrap: bootstraps,
+            connect,
+            found_tx: self.dht_found_tx.clone(),
+        };
+        tokio::spawn(async move {
+            match mc_net::dht::DhtNode::new(opts).await {
+                Ok(node) => {
+                    if let Err(e) = node.run().await {
+                        tracing::error!("dht: {e}");
+                    }
+                }
+                Err(e) => tracing::error!("dht: {e}"),
+            }
+        });
     }
 
     /// Разослать свежий Hello всем текущим соединениям (после создания creator.key).
@@ -678,6 +738,10 @@ async fn setup(args: Args) -> Result<Mesh> {
         level_tx.clone(),
     );
 
+    // Канал найденных пиров: LAN-discovery и DHT пишут сюда, диалер читает.
+    // Создаём ДО Mesh — mesh держит клин (dht_found_tx), чтобы канал жил вечно.
+    let (found_tx, mut found_rx) = mpsc::channel::<DiscoveredPeer>(32);
+
     let mesh = Mesh {
         conns: Arc::new(Mutex::new(HashMap::new())),
         addr_peer: Arc::new(Mutex::new(HashMap::new())),
@@ -692,6 +756,12 @@ async fn setup(args: Args) -> Result<Mesh> {
         creator: load_creator_key().map(Arc::new),
         vouch: Arc::new(Mutex::new(load_vouch())),
         seen_msgs: Arc::new(Mutex::new(HashMap::new())),
+        profile: Arc::new(Mutex::new(load_profile())),
+        identity_key,
+        ca_cert_der: certs.ca_cert_der.clone(),
+        quic_port: args.port,
+        dht_port: args.dht_port,
+        dht_found_tx: found_tx.clone(),
     };
 
     // уровень микрофона -> события UI (throttled в capture до 10 Гц)
@@ -702,7 +772,6 @@ async fn setup(args: Args) -> Result<Mesh> {
     });
 
     // LAN discovery: отвечает на DISCOVER, отдаёт найденных пиров (addr + cert)
-    let (found_tx, mut found_rx) = mpsc::channel::<DiscoveredPeer>(32);
     if !args.no_lan {
         let cert_hex_for_listener = cert_hex.clone();
         let found_tx_disc = found_tx.clone(); // клин до closure — DHT ниже тоже нужен
@@ -744,31 +813,14 @@ async fn setup(args: Args) -> Result<Mesh> {
 
     // DHT (фаза 2): обнаружение в интернет. Найденные пиры — тот же found_tx
     // -> dial через QUIC с CA пира как якорем доверия.
-    if args.dht_enabled {
+    // Включается на лету: --dht, донат dht_on.txt или кнопка в настройках.
+    let dht_on = args.dht_enabled || read_saved_device("dht_on.txt").as_deref() == Some("1");
+    if dht_on {
         let bootstraps = load_bootstraps(&args.bootstraps_cli)?;
         if bootstraps.is_empty() {
-            tracing::warn!("--dht: нет bootstrap-узлов — ждём входящие анонсы (--bootstrap host:port)");
+            tracing::warn!("dht: нет bootstrap-узлов — ждём входящие анонсы (--bootstrap host:port)");
         }
-        let opts = mc_net::dht::DhtOptions {
-            my_id,
-            identity_key,
-            quic_port: args.port,
-            ca_cert_der: certs.ca_cert_der.clone(),
-            dht_port: args.dht_port,
-            bootstrap: bootstraps,
-            connect: args.connect,
-            found_tx: found_tx.clone(),
-        };
-        tokio::spawn(async move {
-            match mc_net::dht::DhtNode::new(opts).await {
-                Ok(node) => {
-                    if let Err(e) = node.run().await {
-                        tracing::error!("dht: {e}");
-                    }
-                }
-                Err(e) => tracing::error!("dht: {e}"),
-            }
-        });
+        mesh.spawn_dht(bootstraps, args.connect.clone());
     }
 
     // дIALER + voice relay: новые пиры -> dial; captured-пакеты -> всем
@@ -893,6 +945,7 @@ fn spawn_reader(mesh: Mesh, conn: Arc<Connection>) {
                         peer_id: pid,
                         display_name,
                         founder,
+                        profile,
                     }) => {
                         mesh.addr_peer.lock().unwrap().insert(addr, pid);
                         peer_id = Some(pid);
@@ -909,6 +962,7 @@ fn spawn_reader(mesh: Mesh, conn: Arc<Connection>) {
                             emit(MeshEvent::PeerJoined {
                                 peer_id: pid,
                                 name: display_name,
+                                profile,
                             });
                         } else {
                             // Повторный hello от уже известного пира (смена имени,
@@ -916,6 +970,7 @@ fn spawn_reader(mesh: Mesh, conn: Arc<Connection>) {
                             emit(MeshEvent::PeerRenamed {
                                 peer_id: pid,
                                 name: display_name,
+                                profile,
                             });
                         }
                     }
@@ -990,7 +1045,7 @@ async fn run_cli() -> Result<()> {
             }
             ev = rx.recv() => match ev {
                 Ok(MeshEvent::Chat { from, text, .. }) => println!("[{}] {text}", short_id(from)),
-                Ok(MeshEvent::PeerJoined { peer_id, name }) => {
+                Ok(MeshEvent::PeerJoined { peer_id, name, .. }) => {
                     println!("== на связи: {name} [{}] ==", short_id(peer_id));
                 }
                 Ok(MeshEvent::PeerLeft { peer_id }) => {
@@ -1017,6 +1072,8 @@ struct PeerState {
     last_spoke: Option<Instant>,
     /// пир — основатель (валидный vouche в Hello) — ✅ в списке и чате
     is_founder: bool,
+    /// публичный профиль (имя/фамилия/телефон из Hello) — может отсутствовать
+    profile: Option<Profile>,
 }
 
 struct ChatLine {
@@ -1074,6 +1131,16 @@ impl ChatId {
     fn has_qr(&self) -> bool {
         !matches!(self, ChatId::System)
     }
+
+    /// Ключ для persisted-имени (chatnames.txt): dm:<hex> или group:<code>.
+    /// У «Системы» ключа нет — её имя не переименовывается.
+    fn key(&self) -> Option<String> {
+        match self {
+            ChatId::System => None,
+            ChatId::Dm(p) => Some(format!("dm:{}", p.to_hex())),
+            ChatId::Group(g) => Some(format!("group:{g}")),
+        }
+    }
 }
 
 struct ChatMeta {
@@ -1103,6 +1170,20 @@ struct App {
     group_code: String,
     /// ссылка-приглашение в поле «Подключить» (сайдбар)
     connect_draft: String,
+    /// Свои имена чатов: ключ (ChatId::key) -> имя (chatnames.txt)
+    chat_names: HashMap<String, String>,
+    /// инлайн-поле переименования открыто (меню «⋯»)
+    rename_open: bool,
+    rename_draft: String,
+    /// поисковый запрос: фильтрует пиров и чаты в сайдбаре
+    search_query: String,
+    /// черновики публичного профиля (настройки)
+    first_draft: String,
+    last_draft: String,
+    phone_draft: String,
+    /// DHT: черновик bootstrap-узла + включён ли (dht_on.txt)
+    dht_boot_draft: String,
+    dht_on: bool,
     /// мой публичный адрес (host:port) для ссылок-приглашений; None — только LAN
     my_addr: Option<String>,
     /// черновик «Мой адрес» в настройках
@@ -1135,6 +1216,32 @@ fn load_ui_scale() -> f32 {
         .and_then(|s| s.parse::<f32>().ok())
         .map(|v| v.clamp(0.75, 2.0))
         .unwrap_or(1.0)
+}
+
+/// Свои имена чатов: chatnames.txt — строки «ключ имя» (режем по первому
+/// пробелу, без serde). Ключи: dm:<hex> / group:<code> — см. ChatId::key.
+fn load_chat_names() -> HashMap<String, String> {
+    read_saved_device("chatnames.txt")
+        .map(|s| {
+            s.lines()
+                .filter_map(|l| {
+                    let (k, v) = l.split_once(' ')?;
+                    let k = k.trim();
+                    let v = v.trim();
+                    (!k.is_empty() && !v.is_empty()).then(|| (k.to_string(), v.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn save_chat_names(names: &HashMap<String, String>) {
+    let mut lines: Vec<String> = names
+        .iter()
+        .map(|(k, v)| format!("{k} {v}"))
+        .collect();
+    lines.sort();
+    save_device("chatnames.txt", Some(&lines.join("\n")));
 }
 
 #[derive(Clone)]
@@ -1186,6 +1293,21 @@ enum Message {
     ScaleDown,
     ScaleReset,
     ScaleSet(f32),
+    /// Публичный профиль: черновики имя/фамилия/телефон + сохранение.
+    FirstChanged(String),
+    LastChanged(String),
+    PhoneChanged(String),
+    SaveProfile,
+    /// Переименование чата: открыть инлайн-поле / черновик / сохранить.
+    OpenRename,
+    RenameChanged(String),
+    SaveRename,
+    CancelRename,
+    /// Поисковый запрос: фильтрует пиров и чаты в сайдбаре.
+    SearchChanged(String),
+    /// DHT: черновик bootstrap-узла + включение (односторонее за сессию).
+    DhtBootChanged(String),
+    ToggleDht,
 }
 
 /// Ссылка-приглашение чата: `meshcall:peer:<id>[@host:port][?cert=<hex>]`
@@ -1368,6 +1490,15 @@ impl App {
             allow_links: read_saved_device("links.txt").is_some_and(|s| s == "1"),
             screen: Screen::Chat,
             ui_scale: load_ui_scale(),
+            chat_names: load_chat_names(),
+            rename_open: false,
+            rename_draft: String::new(),
+            search_query: String::new(),
+            first_draft: read_saved_device("first.txt").unwrap_or_default(),
+            last_draft: read_saved_device("last.txt").unwrap_or_default(),
+            phone_draft: read_saved_device("phone.txt").unwrap_or_default(),
+            dht_boot_draft: String::new(),
+            dht_on: read_saved_device("dht_on.txt").is_some_and(|s| s == "1"),
         }
     }
 
@@ -1398,6 +1529,12 @@ impl App {
     }
 
     fn chat_title(&self, id: &ChatId) -> String {
+        // Свое имя чата важнее автогенерируемого.
+        if let Some(key) = id.key() {
+            if let Some(name) = self.chat_names.get(&key) {
+                return name.clone();
+            }
+        }
         match id {
             ChatId::System => "Система".into(),
             ChatId::Dm(p) => self
@@ -1871,6 +2008,127 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             }
             iced::Task::none()
         }
+        Message::FirstChanged(s) => {
+            app.first_draft = s;
+            iced::Task::none()
+        }
+        Message::LastChanged(s) => {
+            app.last_draft = s;
+            iced::Task::none()
+        }
+        Message::PhoneChanged(s) => {
+            app.phone_draft = s;
+            iced::Task::none()
+        }
+        Message::SaveProfile => {
+            let profile = Profile {
+                first: app.first_draft.trim().to_string(),
+                last: app.last_draft.trim().to_string(),
+                phone: app.phone_draft.trim().to_string(),
+            };
+            save_device("first.txt", Some(&profile.first));
+            save_device("last.txt", Some(&profile.last));
+            save_device("phone.txt", Some(&profile.phone));
+            *app.mesh.profile.lock().unwrap() = Some(profile.clone());
+            // Свежий hello всем онлайн — профиль видят все, кто на связи.
+            app.mesh.resend_hellos();
+            let full = format!("{} {}", profile.first, profile.last)
+                .trim()
+                .to_string();
+            app.chat_mut().push(ChatLine {
+                who: "система".into(),
+                ts: now_hhmm(),
+                system: true,
+                text: format!(
+                    "профиль сохранён{} (разослан всем онлайн)",
+                    if full.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {full}")
+                    }
+                ),
+                mine: false,
+                sent_at: None,
+                msg_id: None,
+            });
+            trim_chat(app);
+            iced::Task::none()
+        }
+        Message::OpenRename => {
+            app.rename_draft = app.chat_title(&app.chats[app.active_chat].id);
+            app.rename_open = true;
+            app.menu_open = false;
+            iced::Task::none()
+        }
+        Message::RenameChanged(s) => {
+            app.rename_draft = s;
+            iced::Task::none()
+        }
+        Message::SaveRename => {
+            // Имя чата живёт локально (в сеть не уходит) — фильтр не нужен.
+            if let Some(key) = app.chats[app.active_chat].id.key() {
+                let name = app.rename_draft.trim().to_string();
+                if name.is_empty() {
+                    app.chat_names.remove(&key);
+                } else {
+                    app.chat_names.insert(key, name);
+                }
+                save_chat_names(&app.chat_names);
+            }
+            app.rename_open = false;
+            iced::Task::none()
+        }
+        Message::CancelRename => {
+            app.rename_open = false;
+            iced::Task::none()
+        }
+        Message::SearchChanged(s) => {
+            app.search_query = s;
+            iced::Task::none()
+        }
+        Message::DhtBootChanged(s) => {
+            app.dht_boot_draft = s;
+            iced::Task::none()
+        }
+        Message::ToggleDht => {
+            // Односторонее за сессию: выключить DHT обратно нельзя — только
+            // рестарт приложения (иначе нельзя гарантировать остановку узла).
+            if app.dht_on {
+                return iced::Task::none();
+            }
+            let boot = app.dht_boot_draft.trim().to_string();
+            let cli: Vec<String> = if boot.is_empty() { vec![] } else { vec![boot] };
+            match load_bootstraps(&cli) {
+                Ok(bootstraps) => {
+                    save_device("dht_on.txt", Some("1"));
+                    app.dht_on = true;
+                    app.mesh.spawn_dht(bootstraps, vec![]);
+                    app.chat_mut().push(ChatLine {
+                        who: "система".into(),
+                        ts: now_hhmm(),
+                        system: true,
+                        text: "DHT включён — ищем пиров в интернете".into(),
+                        mine: false,
+                        sent_at: None,
+                        msg_id: None,
+                    });
+                    trim_chat(app);
+                }
+                Err(e) => {
+                    app.chat_mut().push(ChatLine {
+                        who: "система".into(),
+                        ts: now_hhmm(),
+                        system: true,
+                        text: format!("DHT не включён: {e:#}"),
+                        mine: false,
+                        sent_at: None,
+                        msg_id: None,
+                    });
+                    trim_chat(app);
+                }
+            }
+            iced::Task::none()
+        }
         Message::RecoverPassChanged(s) => {
             app.recover_pass = s;
             iced::Task::none()
@@ -2105,7 +2363,11 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                             .retain(|l| l.msg_id != Some(id));
                     }
                 }
-                MeshEvent::PeerJoined { peer_id, name } => {
+                MeshEvent::PeerJoined {
+                    peer_id,
+                    name,
+                    profile,
+                } => {
                     // Программный бан: имперсонация госоргана или запрещённый
                     // контент в имени — разрываем соединение, пира не показываем.
                     if let Some(reason) = name_blocked(&name) {
@@ -2119,10 +2381,15 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                             name,
                             last_spoke: None,
                             is_founder: false,
+                            profile,
                         },
                     );
                 }
-                MeshEvent::PeerRenamed { peer_id, name } => {
+                MeshEvent::PeerRenamed {
+                    peer_id,
+                    name,
+                    profile,
+                } => {
                     // Смена имени проходит тот же фильтр, что и при join:
                     // запрещённое имя (имперсонация, мат) — разрываем соединение.
                     if let Some(reason) = name_blocked(&name) {
@@ -2131,6 +2398,9 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         return iced::Task::none();
                     }
                     if let Some(ps) = app.peers.get_mut(&peer_id) {
+                        if profile.is_some() {
+                            ps.profile = profile;
+                        }
                         if ps.name != name {
                             let old = std::mem::replace(&mut ps.name, name.clone());
                             let idx = app.ensure_chat(ChatId::System);
@@ -2537,43 +2807,81 @@ fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
     .spacing(px(8.0, s))
     .align_y(Alignment::Center);
 
-    // Скрытое подменю «⋯»: тумблеры живут здесь, в чате нет системных строк.
+    // Скрытое подменю «⋯»: переименование + тумблеры живут здесь.
     let menu: Option<Element<'_, Message>> = if app.menu_open {
+        let mut items: Vec<Element<'static, Message>> = Vec::new();
+        // Переименовать можно личку и группу; у системного лога — нет.
+        if app.chats[app.active_chat].id.key().is_some() {
+            items.push(ghost_button("Переименовать чат", Message::OpenRename, s).into());
+        }
+        items.push(
+            row![
+                toggler(app.allow_profanity).on_toggle(|_| Message::ToggleProfanity),
+                text(if app.allow_profanity {
+                    "Нецензурная лексика: разрешена"
+                } else {
+                    "Нецензурная лексика: скрыта"
+                })
+                .size(px(13.0, s))
+                .color(C_TEXT),
+            ]
+            .spacing(px(10.0, s))
+            .align_y(Alignment::Center)
+            .into(),
+        );
+        items.push(
+            row![
+                toggler(app.allow_links).on_toggle(|_| Message::ToggleLinks),
+                text(if app.allow_links {
+                    "Ссылки: разрешены"
+                } else {
+                    "Ссылки: заблокированы"
+                })
+                .size(px(13.0, s))
+                .color(C_TEXT),
+            ]
+            .spacing(px(10.0, s))
+            .align_y(Alignment::Center)
+            .into(),
+        );
+        items.push(
+            text("Фильтр запрещённого контента включён всегда и не отключается.")
+                .size(px(11.0, s))
+                .color(C_MUTED)
+                .into(),
+        );
+        Some(
+            container(Column::from_vec(items).spacing(px(8.0, s)).width(Fill))
+                .padding(10.0 * s)
+                .width(Fill)
+                .style(move |_theme| container::Style {
+                    background: Some(Background::Color(C_CARD)),
+                    border: Border::default().rounded(8.0 * s).color(C_BORDER),
+                    ..Default::default()
+                })
+                .into(),
+        )
+    } else {
+        None
+    };
+
+    // Инлайн-переименование: поле + сохранить/отмена (открывается из «⋯»).
+    let rename_row: Option<Element<'_, Message>> = if app.rename_open {
         Some(
             container(
-                column![
-                    row![
-                        toggler(app.allow_profanity).on_toggle(|_| Message::ToggleProfanity),
-                        text(if app.allow_profanity {
-                            "Нецензурная лексика: разрешена"
-                        } else {
-                            "Нецензурная лексика: скрыта"
-                        })
-                        .size(px(13.0, s))
-                        .color(C_TEXT),
-                    ]
-                    .spacing(px(10.0, s))
-                    .align_y(Alignment::Center),
-                    row![
-                        toggler(app.allow_links).on_toggle(|_| Message::ToggleLinks),
-                        text(if app.allow_links {
-                            "Ссылки: разрешены"
-                        } else {
-                            "Ссылки: заблокированы"
-                        })
-                        .size(px(13.0, s))
-                        .color(C_TEXT),
-                    ]
-                    .spacing(px(10.0, s))
-                    .align_y(Alignment::Center),
-                    text("Фильтр запрещённого контента включён всегда и не отключается.")
-                        .size(px(11.0, s))
-                        .color(C_MUTED),
+                row![
+                    text_input("Название чата…", &app.rename_draft)
+                        .on_input(Message::RenameChanged)
+                        .on_submit(Message::SaveRename)
+                        .width(Fill),
+                    ghost_button("Сохранить", Message::SaveRename, s),
+                    ghost_button("Отмена", Message::CancelRename, s),
                 ]
                 .spacing(px(8.0, s))
+                .align_y(Alignment::Center)
                 .width(Fill),
             )
-            .padding(10.0 * s)
+            .padding(8.0 * s)
             .width(Fill)
             .style(move |_theme| container::Style {
                 background: Some(Background::Color(C_CARD)),
@@ -2674,6 +2982,9 @@ fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
     if let Some(m) = menu {
         body = body.push(m);
     }
+    if let Some(r) = rename_row {
+        body = body.push(r);
+    }
     body = body.push(chat);
     if let Some(q) = qr_panel {
         body = body.push(q);
@@ -2731,20 +3042,61 @@ fn peer_row(ps: &PeerState, id: PeerId, dup: bool, s: f32) -> Element<'static, M
         // Имя не уникально в сети — показываем короткий id, чтобы отличать.
         name = format!("{name} ({})", short_id(id));
     }
-    button(
-        row![
-            text(if speaking { "●" } else { "○" })
-                .size(px(12.0, s))
-                .color(if speaking { C_SUCCESS } else { C_MUTED }),
-            text(name).size(px(13.0, s)).color(C_TEXT).width(Fill),
+    // Публичный профиль (имя/фамилия/телефон) — второй строкой под ником.
+    let profile_line = ps.profile.as_ref().and_then(|p| {
+        let full = format!("{} {}", p.first, p.last).trim().to_string();
+        let phone = p.phone.trim();
+        let mut parts = Vec::new();
+        if !full.is_empty() {
+            parts.push(full);
+        }
+        if !phone.is_empty() {
+            parts.push(phone.to_string());
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(
+                text(parts.join(" · "))
+                    .size(px(11.0, s))
+                    .color(C_MUTED)
+                    .width(Fill),
+            )
+        }
+    });
+    let content = match profile_line {
+        Some(p) => column![
+            row![
+                text(if speaking { "●" } else { "○" })
+                    .size(px(12.0, s))
+                    .color(if speaking { C_SUCCESS } else { C_MUTED }),
+                text(name).size(px(13.0, s)).color(C_TEXT).width(Fill),
+            ]
+            .spacing(px(8.0, s))
+            .width(Fill)
+            .align_y(Alignment::Center),
+            p,
         ]
-        .spacing(px(8.0, s))
+        .spacing(px(2.0, s))
+        .width(Fill),
+        None => column![
+            row![
+                text(if speaking { "●" } else { "○" })
+                    .size(px(12.0, s))
+                    .color(if speaking { C_SUCCESS } else { C_MUTED }),
+                text(name).size(px(13.0, s)).color(C_TEXT).width(Fill),
+            ]
+            .spacing(px(8.0, s))
+            .width(Fill)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(px(2.0, s))
+        .width(Fill),
+    };
+    button(content)
+        .padding(7.0 * s)
         .width(Fill)
-        .align_y(Alignment::Center),
-    )
-    .padding(7.0 * s)
-    .width(Fill)
-    .on_press(Message::OpenDm(id))
+        .on_press(Message::OpenDm(id))
     .style(move |_theme, status: button::Status| button::Style {
         background: Some(Background::Color(if status == button::Status::Hovered {
             C_PROFILE
@@ -2777,6 +3129,22 @@ fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
             s,
         ),
         ghost_button("Копировать ник", Message::CopyName, s),
+    ]
+    .spacing(px(8.0, s))
+    .align_y(Alignment::Center);
+
+    // Публичный профиль: имя/фамилия/телефон — ходят в Hello всем онлайн.
+    let profile_fields = row![
+        text_input("Имя…", &app.first_draft)
+            .on_input(Message::FirstChanged)
+            .width(Fill),
+        text_input("Фамилия…", &app.last_draft)
+            .on_input(Message::LastChanged)
+            .width(Fill),
+        text_input("Телефон…", &app.phone_draft)
+            .on_input(Message::PhoneChanged)
+            .width(Fill),
+        ghost_button("Сохранить профиль", Message::SaveProfile, s),
     ]
     .spacing(px(8.0, s))
     .align_y(Alignment::Center);
@@ -2822,7 +3190,10 @@ fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
     let profile = section(
         "Профиль",
         s,
-        column![name_row, id_row, founder_row].spacing(px(8.0, s)).width(Fill).into(),
+        column![name_row, profile_fields, id_row, founder_row]
+            .spacing(px(8.0, s))
+            .width(Fill)
+            .into(),
     );
 
     // Приглашения: мой адрес для ссылок-приглашений
@@ -2851,6 +3222,39 @@ fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
             text("Публичный адрес (IP или домен + порт QUIC, например 1.2.3.4:443) подставится в QR и ссылки-приглашения — по ним тебя найдут вне LAN. Без адреса работа только в локальной сети.")
                 .size(px(12.0, s))
                 .color(C_MUTED),
+        ]
+        .spacing(px(8.0, s))
+        .width(Fill)
+        .into(),
+    );
+
+    // DHT: поиск пиров в интернете. Включается один раз за сессию
+    // (кнопка), флаг запоминается в dht_on.txt — следующий старт сразу с DHT.
+    let dht_row = row![
+        text_input("Bootstrap-узел (host:port)…", &app.dht_boot_draft)
+            .on_input(Message::DhtBootChanged)
+            .on_submit(Message::ToggleDht)
+            .width(Fill),
+        primary_button(
+            if app.dht_on { "DHT включён" } else { "Включить DHT" },
+            if app.dht_on { None } else { Some(Message::ToggleDht) },
+            s,
+        ),
+    ]
+    .spacing(px(8.0, s))
+    .align_y(Alignment::Center);
+    let dht = section(
+        "DHT (глобальный поиск)",
+        s,
+        column![
+            dht_row,
+            text(if app.dht_on {
+                "DHT работает — пиры ищутся в интернете. Выключить обратно можно только перезапуском приложения."
+            } else {
+                "Распределённый поиск пиров вне локальной сети. Укажи адрес bootstrap-узла (host:port, порт DHT — 4434 по умолчанию) и включи. Нужен открытый UDP-порт 4434 у тебя (или укажи свой в CLI --dht-port)."
+            })
+            .size(px(12.0, s))
+            .color(C_MUTED),
         ]
         .spacing(px(8.0, s))
         .width(Fill)
@@ -3007,7 +3411,7 @@ fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
         column![rec_row1, rec_row2].spacing(px(8.0, s)).width(Fill).into(),
     );
 
-    let mut sections: Vec<Element<Message>> = vec![profile, invites, audio];
+    let mut sections: Vec<Element<Message>> = vec![profile, invites, dht, audio];
     if let Some(v) = vouch {
         sections.push(v);
     }
@@ -3053,13 +3457,42 @@ fn sidebar(app: &App, s: f32) -> Element<'_, Message> {
         s,
     );
 
+    // Поиск: фильтрует и пиров (ник/имя/фамилия/телефон/короткий id),
+    // и чаты (название). Пустой запрос — показываем всё.
+    let q = app.search_query.trim().to_lowercase();
+    let search_row = row![
+        text_input("Поиск: имя, телефон, чат…", &app.search_query)
+            .on_input(Message::SearchChanged)
+            .width(Fill),
+    ]
+    .spacing(px(6.0, s))
+    .align_y(Alignment::Center);
+
     let mut peers: Vec<(&PeerId, &PeerState)> = app.peers.iter().collect();
+    if !q.is_empty() {
+        peers.retain(|(pid, ps)| {
+            let mut hay = ps.name.to_lowercase();
+            hay.push(' ');
+            if let Some(p) = &ps.profile {
+                hay.push_str(&p.first.to_lowercase());
+                hay.push(' ');
+                hay.push_str(&p.last.to_lowercase());
+                hay.push(' ');
+                hay.push_str(&p.phone.to_lowercase());
+            }
+            hay.contains(q.as_str()) || short_id(**pid).to_lowercase().contains(q.as_str())
+        });
+    }
     peers.sort_by(|a, b| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()));
     let peer_rows: Vec<Element<'static, Message>> = if peers.is_empty() {
-        vec![text("Никого нет — ждём пиров…")
-            .size(px(13.0, s))
-            .color(C_MUTED)
-            .into()]
+        vec![text(if q.is_empty() {
+            "Никого нет — ждём пиров…"
+        } else {
+            "Никого не найдено"
+        })
+        .size(px(13.0, s))
+        .color(C_MUTED)
+        .into()]
     } else {
         // Двойники: два пира с одинаковым ником — помечаем коротким id,
         // чтобы нельзя было «встать» на чужое имя и притворяться тобой.
@@ -3082,12 +3515,24 @@ fn sidebar(app: &App, s: f32) -> Element<'_, Message> {
             .height(Fill);
 
     // Список чатов: системный лог, лички, группы + создание/вход в группу.
-    let chat_rows: Vec<Element<'static, Message>> = app
-        .chats
-        .iter()
-        .enumerate()
-        .map(|(i, c)| chat_row(&app.chat_title(&c.id), c.unread, i == app.active_chat, i, s))
-        .collect();
+    // Поиск фильтрует по названию (индексы сохраняются — OpenChat работает).
+    let chat_rows: Vec<Element<'static, Message>> = {
+        let rows: Vec<Element<'static, Message>> = app
+            .chats
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| q.is_empty() || app.chat_title(&c.id).to_lowercase().contains(q.as_str()))
+            .map(|(i, c)| chat_row(&app.chat_title(&c.id), c.unread, i == app.active_chat, i, s))
+            .collect();
+        if rows.is_empty() {
+            vec![text("Чатов не найдено")
+                .size(px(13.0, s))
+                .color(C_MUTED)
+                .into()]
+        } else {
+            rows
+        }
+    };
     let chat_list = scrollable(Column::from_vec(chat_rows).spacing(px(4.0, s)).width(Fill))
         .width(Fill)
         .height(Fill);
@@ -3123,6 +3568,7 @@ fn sidebar(app: &App, s: f32) -> Element<'_, Message> {
             nav_chat,
             nav_settings,
             subtle_rule(s),
+            search_row,
             text("Чаты").size(px(12.0, s)).color(C_MUTED),
             chat_list,
             Column::from_vec(vec![
