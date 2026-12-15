@@ -268,22 +268,89 @@ fn confusable(c: char) -> char {
     }
 }
 
+/// Транслит кириллицы → латиница (ГОСТ-подобная, но «х»→«x» для ловли подделок).
+/// Латиница и цифры проходят как есть.
+fn translit(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.to_lowercase().chars() {
+        match c {
+            'а' => out.push_str("a"),
+            'б' => out.push_str("b"),
+            'в' => out.push_str("v"),
+            'г' => out.push_str("g"),
+            'д' => out.push_str("d"),
+            'е' => out.push_str("e"),
+            'ё' => out.push_str("yo"),
+            'ж' => out.push_str("zh"),
+            'з' => out.push_str("z"),
+            'и' => out.push_str("i"),
+            'й' => out.push_str("y"),
+            'к' => out.push_str("k"),
+            'л' => out.push_str("l"),
+            'м' => out.push_str("m"),
+            'н' => out.push_str("n"),
+            'о' => out.push_str("o"),
+            'п' => out.push_str("p"),
+            'р' => out.push_str("r"),
+            'с' => out.push_str("s"),
+            'т' => out.push_str("t"),
+            'у' => out.push_str("u"),
+            'ф' => out.push_str("f"),
+            'х' => out.push_str("x"),
+            'ц' => out.push_str("ts"),
+            'ч' => out.push_str("ch"),
+            'ш' => out.push_str("sh"),
+            'щ' => out.push_str("sch"),
+            'ъ' => {}
+            'ы' => out.push_str("y"),
+            'ь' => {}
+            'э' => out.push_str("e"),
+            'ю' => out.push_str("yu"),
+            'я' => out.push_str("ya"),
+            other if other.is_alphanumeric() => out.push(other),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Цифры → похожие буквы (для транслит-пути, чтобы «г0suslugi» ловился).
+fn fold_digits(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '0' => 'o',
+            '1' => 'l',
+            '3' => 'e',
+            '4' => 'a',
+            '5' => 's',
+            '7' => 't',
+            other => other,
+        })
+        .collect()
+}
+
 /// Возвращает нормализованный токен, если имя мимикрирует под госорган.
 pub fn is_gov_impersonation(name: &str) -> Option<String> {
-    let norm = normalize(name);
-    if norm.is_empty() {
+    let norm = normalize(name); // гомоглифы+цифры → латиница
+    let trans = translit(&fold_digits(name)); // транслит кириллицы (цифры свёрнуты)
+    if norm.is_empty() && trans.is_empty() {
         return None;
     }
     for token in BLOCKED {
         let t = normalize(token);
+        let tt = translit(&fold_digits(token));
         if t.is_empty() {
             continue;
         }
-        // Точное вхождение подстроки
+        // 1. Точное вхождение подстроки (после фолда гомоглифов/цифр)
         if norm.contains(&t) {
             return Some(t);
         }
-        // Нечёткое совпадение (опечатки): расстояние Левенштейна ≤ 1
+        // 2. Транслит-путь: для токенов длины ≥ 5 (меньше ложных срабатываний)
+        if token.chars().count() >= 5 && !tt.is_empty() && trans.contains(&tt) {
+            return Some(tt);
+        }
+        // 3. Нечёткое совпадение (опечатки): расстояние Левенштейна ≤ 1
         // для токенов длины ≥ 6, скользящим окном.
         if t.chars().count() >= 6 {
             let tl = t.chars().count();
@@ -392,6 +459,23 @@ mod tests {
         assert!(is_gov_impersonation("").is_none());
         assert!(is_gov_impersonation("12345").is_none());
         assert!(is_gov_impersonation("Привет мир").is_none());
+    }
+
+    #[test]
+    fn exact_user_cases() {
+        // чистая кириллица
+        assert!(is_gov_impersonation("госуслуги").is_some());
+        // кириллическая «с» вместо латинской в латинском слове
+        assert!(is_gov_impersonation("гоcуслуги").is_some());
+        // кириллическая «о»
+        assert!(is_gov_impersonation("г0suslugi").is_some());
+        // транслит
+        assert!(is_gov_impersonation("gosuslugi").is_some());
+        assert!(is_gov_impersonation("Госуслуги офигенные").is_some());
+        assert!(is_gov_impersonation("@госуслуги").is_some());
+        assert!(is_gov_impersonation("Госуслуги.рф").is_some());
+        assert!(is_gov_impersonation("налоговая").is_some());
+        assert!(is_gov_impersonation("налогoвая").is_some());
     }
 
     #[test]
