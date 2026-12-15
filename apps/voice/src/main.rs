@@ -68,6 +68,12 @@ enum MeshEvent {
     PeerLeft { peer_id: PeerId },
     Voice { from: PeerId },
     MicLevel(f32),
+    /// Входящий звонок (Ring): рингтон + UI «Ответить/Отклонить».
+    Ring { from: PeerId },
+    /// Звонок принят (RingAck): обе стороны в режиме звонка.
+    RingAck { from: PeerId },
+    /// Звонок закончен/отклонён (RingEnd или пир отключился).
+    RingEnd { from: PeerId },
 }
 
 static EVENTS: OnceLock<broadcast::Sender<MeshEvent>> = OnceLock::new();
@@ -240,6 +246,11 @@ struct Mesh {
     /// Публичный профиль (имя/фамилия/телефон): GUI может менять на лету,
     /// все Hello читают актуальное значение.
     profile: Arc<Mutex<Option<Profile>>>,
+    /// Активный голосовой звонок (пир): голос сценится на него. None —
+    /// общего «комнаты» (голос всем). Ставится при Ring/RingAck.
+    call: Arc<Mutex<Option<PeerId>>>,
+    /// Входящий звонок: рингтон играет (пока здесь Some), ждём Ответить/Отклонить.
+    incoming: Arc<Mutex<Option<PeerId>>>,
     // ── для DHT на лету (кнопка «Включить DHT» в настройках) ──
     identity_key: IdentityKey,
     ca_cert_der: Vec<u8>,
@@ -281,6 +292,36 @@ impl Mesh {
                 let _ = conn.send_datagram(bytes.clone());
             }
         }
+    }
+
+    /// Отправить сообщение одному пиру (звонок: Ring/RingAck/RingEnd).
+    /// false — пир оффлайн (соединений нет).
+    fn send_call_msg(&self, peer: PeerId, msg: &Wire) -> bool {
+        let conns = self.conns.lock().unwrap();
+        let list = match conns.get(&peer) {
+            Some(l) => l,
+            None => return false,
+        };
+        let bytes = bytes::Bytes::from(encode(msg));
+        for conn in list {
+            let _ = conn.send_datagram(bytes.clone());
+        }
+        true
+    }
+
+    /// Позвонить пиру (Ring).
+    fn send_ring(&self, peer: PeerId) -> bool {
+        self.send_call_msg(peer, &Wire::Ring { from: self.my_id })
+    }
+
+    /// Ответить на звонок (RingAck).
+    fn send_ring_ack(&self, peer: PeerId) -> bool {
+        self.send_call_msg(peer, &Wire::RingAck { from: self.my_id })
+    }
+
+    /// Завершить/отклонить звонок (RingEnd).
+    fn send_ring_end(&self, peer: PeerId) -> bool {
+        self.send_call_msg(peer, &Wire::RingEnd { from: self.my_id })
     }
 
     /// Выдать vouche конкретному пиру (только если мы основатель).
@@ -369,6 +410,26 @@ fn drop_conn(mesh: &Mesh, peer_id: PeerId, conn: &Arc<Connection>) {
         if list.is_empty() {
             conns.remove(&peer_id);
             mesh.greeted.lock().unwrap().remove(&peer_id);
+            // Пир исчез — звонок/входящий ринг с ним закончились.
+            let was_calling = {
+                let mut call = mesh.call.lock().unwrap();
+                let was = *call == Some(peer_id);
+                if was {
+                    *call = None;
+                }
+                was
+            };
+            let was_incoming = {
+                let mut inc = mesh.incoming.lock().unwrap();
+                let was = *inc == Some(peer_id);
+                if was {
+                    *inc = None;
+                }
+                was
+            };
+            if was_calling || was_incoming {
+                emit(MeshEvent::RingEnd { from: peer_id });
+            }
             emit(MeshEvent::PeerLeft { peer_id });
         }
     }
@@ -757,6 +818,8 @@ async fn setup(args: Args) -> Result<Mesh> {
         vouch: Arc::new(Mutex::new(load_vouch())),
         seen_msgs: Arc::new(Mutex::new(HashMap::new())),
         profile: Arc::new(Mutex::new(load_profile())),
+        call: Arc::new(Mutex::new(None)),
+        incoming: Arc::new(Mutex::new(None)),
         identity_key,
         ca_cert_der: certs.ca_cert_der.clone(),
         quic_port: args.port,
@@ -876,16 +939,28 @@ async fn setup(args: Args) -> Result<Mesh> {
                     res = pkt_rx.recv() => {
                         match res {
                             Some(pkt) => {
-                                tracing::debug!("voice: {} байт -> пирам", pkt.len());
+                                let pkt_len = pkt.len();
                                 let msg = encode(&Wire::VoiceFrame {
                                     from: mesh_d.my_id,
                                     seq: 0,
                                     payload: pkt,
                                 });
                                 let bytes = bytes::Bytes::from(msg);
-                                for list in mesh_d.conns.lock().unwrap().values() {
-                                    for conn in list {
-                                        let _ = conn.send_datagram(bytes.clone());
+                                // Звонок: голос только собеседнику; иначе — общая комната.
+                                let call = *mesh_d.call.lock().unwrap();
+                                if let Some(peer) = call {
+                                    tracing::debug!("voice: {} байт -> звонок {}", pkt_len, short_id(peer));
+                                    if let Some(list) = mesh_d.conns.lock().unwrap().get(&peer) {
+                                        for conn in list {
+                                            let _ = conn.send_datagram(bytes.clone());
+                                        }
+                                    }
+                                } else {
+                                    tracing::debug!("voice: {} байт -> пирам", pkt_len);
+                                    for list in mesh_d.conns.lock().unwrap().values() {
+                                        for conn in list {
+                                            let _ = conn.send_datagram(bytes.clone());
+                                        }
                                     }
                                 }
                             }
@@ -1006,7 +1081,50 @@ fn spawn_reader(mesh: Mesh, conn: Arc<Connection>) {
                             }
                         }
                     }
+                    Ok(Wire::Ring { from }) => {
+                        // Входящий звонок: первый ринг выигрывает. Если уже
+                        // занято (наш звонок/другой ринг) — сразу шлём RingEnd,
+                        // чтобы звонящий не висел в ожидании.
+                        let mut inc = mesh.incoming.lock().unwrap();
+                        if inc.is_none() {
+                            *inc = Some(from);
+                            drop(inc);
+                            emit(MeshEvent::Ring { from });
+                        } else {
+                            drop(inc);
+                            let _ = conn.send_datagram(bytes::Bytes::from(
+                                encode(&Wire::RingEnd { from: mesh.my_id }),
+                            ));
+                        }
+                    }
+                    Ok(Wire::RingAck { from }) => {
+                        // Ответ на наш звонок: стейт ставим, если звонок не занят
+                        // (устаревший ack после отмены — игнор).
+                        let mut call = mesh.call.lock().unwrap();
+                        if call.is_none() {
+                            *call = Some(from);
+                            emit(MeshEvent::RingAck { from });
+                        }
+                    }
+                    Ok(Wire::RingEnd { from }) => {
+                        // Звонок закончен/отклонён — чистим состояние.
+                        let mut call = mesh.call.lock().unwrap();
+                        if *call == Some(from) {
+                            *call = None;
+                        }
+                        drop(call);
+                        let mut inc = mesh.incoming.lock().unwrap();
+                        if *inc == Some(from) {
+                            *inc = None;
+                        }
+                        emit(MeshEvent::RingEnd { from });
+                    }
                     Ok(Wire::VoiceFrame { from, payload, .. }) => {
+                        // Во время звонка играем только голос собеседника.
+                        let call = *mesh.call.lock().unwrap();
+                        if call.is_some() && call != Some(from) {
+                            continue; // чужой голос во время звонка — молча дропаем
+                        }
                         tracing::debug!("voice: принял {} байт от {}", payload.len(), short_id(from));
                         if let Ok(n) = decoder.decode(&payload, &mut buf) {
                             // sender клонируем до await — MutexGuard не Send
@@ -1023,6 +1141,58 @@ fn spawn_reader(mesh: Mesh, conn: Arc<Connection>) {
                         drop_conn(&mesh, pid, &conn);
                     }
                     break;
+                }
+            }
+        }
+    });
+}
+
+// ─────────────── звуки: бипи уведомлений и рингтон (синусы, без файлов) ───────────────
+
+/// Синусный тон 48 кГц (моно) с плавным fade по краям — без щелчков.
+fn beep_tone(freq: f32, dur: Duration) -> Vec<f32> {
+    let sr = mc_audio::SAMPLE_RATE as f32;
+    let n = (sr * dur.as_secs_f32()) as usize;
+    let fade = (n / 20).max(1) as f32; // 5% края — fade против щелчка
+    (0..n)
+        .map(|i| {
+            let rise = (i as f32 / fade).min(1.0);
+            let fall = ((n - i) as f32 / fade).min(1.0);
+            let t = i as f32 / sr;
+            (t * freq * std::f32::consts::TAU).sin() * rise.min(fall) * 0.25
+        })
+        .collect()
+}
+
+/// Короткий бип «пришло сообщение» (из update — главный поток, не рантайм).
+fn notify_beep(out_tx: &Arc<Mutex<mpsc::Sender<Vec<f32>>>>) {
+    if let Ok(tx) = out_tx.lock() {
+        let _ = tx.blocking_send(beep_tone(880.0, Duration::from_millis(120)));
+    }
+}
+
+/// Рингтон: два тона + пауза, по кругу; пока incoming = Some — фонит,
+/// иначе молча выходит. Отдельный std-поток (не таск рантайма).
+fn spawn_ringtone(
+    out_tx: Arc<Mutex<mpsc::Sender<Vec<f32>>>>,
+    incoming: Arc<Mutex<Option<PeerId>>>,
+) {
+    std::thread::spawn(move || {
+        loop {
+            if incoming.lock().unwrap().is_none() {
+                return;
+            }
+            for (freq, dur_ms) in [(1000.0f32, 350u64), (1300.0, 350)] {
+                let tone = beep_tone(freq, Duration::from_millis(dur_ms));
+                if let Ok(tx) = out_tx.lock() {
+                    let _ = tx.blocking_send(tone);
+                }
+                // Пауза 1с шагами по 50мс — ответ/отклонение заметно быстро.
+                for _ in 0..20 {
+                    std::thread::sleep(Duration::from_millis(50));
+                    if incoming.lock().unwrap().is_none() {
+                        return;
+                    }
                 }
             }
         }
@@ -1192,6 +1362,18 @@ struct App {
     my_founder: bool,
     input: String,
     muted: bool,
+    /// Активный звонок (пир): баннер «Идём звонок» + «Завершить».
+    call: Option<PeerId>,
+    /// Исходящий звонок: Ring отправлен, ждём RingAck («Отменить звонок»).
+    calling: Option<PeerId>,
+    /// Входящий звонок: рингтон, «Ответить/Отклонить».
+    incoming: Option<PeerId>,
+    /// Когда зазвонил входящий — авто-отмена через 30с (Tick).
+    ring_since: Option<Instant>,
+    /// Тосты на экране: (текст, момент создания) — тухнут через 5с.
+    toasts: Vec<(String, Instant)>,
+    /// Мьют микрофона до звонка — вернуть после завершения (без персиста).
+    muted_before_call: Option<bool>,
     mic_level: f32,
     mic_devices: Vec<String>,
     spk_devices: Vec<String>,
@@ -1283,6 +1465,18 @@ enum Message {
     /// Основатель выдаёт ✅ выбранному пиру.
     VouchPeer(PeerId),
     OpenChat(usize),
+    /// Позвонить пиру (личка): Ring + ожидание ответа.
+    CallPeer(PeerId),
+    /// Ответить на входящий звонок (RingAck).
+    AnswerCall,
+    /// Отклонить входящий звонок (RingEnd).
+    DeclineCall,
+    /// Отменить исходящий звонок (RingEnd).
+    CancelCall,
+    /// Завершить активный звонок (RingEnd).
+    EndCall,
+    /// Удалить текущий чат (личка/группа) — только локально.
+    DeleteChat,
     OpenDm(PeerId),
     CreateGroup,
     GroupCodeChanged(String),
@@ -1478,6 +1672,12 @@ impl App {
             my_founder,
             input: String::new(),
             muted: my_muted,
+            call: None,
+            calling: None,
+            incoming: None,
+            ring_since: None,
+            toasts: Vec::new(),
+            muted_before_call: None,
             mic_level: 0.0,
             mic_devices,
             spk_devices,
@@ -1526,6 +1726,37 @@ impl App {
         self.active_chat = i;
         self.chats[i].unread = 0;
         self.menu_open = false;
+    }
+
+    /// Тост на экране (тухнет через 5с — чистит Tick).
+    fn toast(&mut self, text: impl Into<String>) {
+        self.toasts.push((text.into(), Instant::now()));
+        if self.toasts.len() > 3 {
+            self.toasts.remove(0);
+        }
+    }
+
+    /// Отображаемое имя пира (баннер/тосты).
+    fn peer_name(&self, id: PeerId) -> String {
+        self.peers
+            .get(&id)
+            .map(|ps| ps.name.clone())
+            .unwrap_or_else(|| short_id(id))
+    }
+
+    /// Завершение звонка/ринга: сброс всего стейта + возврат мьюта микрофона.
+    /// mic_mute.txt не трогаем — там и так состояние «до звонка».
+    fn end_call(&mut self) {
+        *self.mesh.call.lock().unwrap() = None;
+        *self.mesh.incoming.lock().unwrap() = None;
+        self.call = None;
+        self.calling = None;
+        self.incoming = None;
+        self.ring_since = None;
+        if let Some(m) = self.muted_before_call.take() {
+            self.muted = m;
+            self.mesh.mute.store(m, Ordering::Relaxed);
+        }
     }
 
     fn chat_title(&self, id: &ChatId) -> String {
@@ -1828,6 +2059,74 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             app.qr_open = false;
             app.qr_data = None;
             app.invite = None;
+            iced::Task::none()
+        }
+        Message::CallPeer(peer_id) => {
+            // Звонок только когда всё свободно.
+            if app.call.is_none() && app.calling.is_none() && app.incoming.is_none() {
+                if app.mesh.send_ring(peer_id) {
+                    app.calling = Some(peer_id);
+                } else {
+                    app.toast("пир оффлайн — звонок не состоялся");
+                }
+            }
+            iced::Task::none()
+        }
+        Message::AnswerCall => {
+            if let Some(peer) = app.incoming.take() {
+                app.ring_since = None;
+                *app.mesh.incoming.lock().unwrap() = None; // рингтон утихнет
+                *app.mesh.call.lock().unwrap() = Some(peer);
+                if app.mesh.send_ring_ack(peer) {
+                    app.call = Some(peer);
+                    // Во время звонка микрофон сам включается (без персиста).
+                    app.muted_before_call = Some(app.muted);
+                    app.muted = false;
+                    app.mesh.mute.store(false, Ordering::Relaxed);
+                    app.open_chat(ChatId::Dm(peer));
+                    app.screen = Screen::Chat;
+                    app.qr_open = false;
+                    app.qr_data = None;
+                    app.invite = None;
+                } else {
+                    app.end_call();
+                    app.toast("звонок не состоялся — пир оффлайн");
+                }
+            }
+            iced::Task::none()
+        }
+        Message::DeclineCall => {
+            if let Some(peer) = app.incoming.take() {
+                app.mesh.send_ring_end(peer);
+                app.end_call();
+            }
+            iced::Task::none()
+        }
+        Message::CancelCall => {
+            if let Some(peer) = app.calling.take() {
+                app.mesh.send_ring_end(peer);
+            }
+            iced::Task::none()
+        }
+        Message::EndCall => {
+            if let Some(peer) = app.call.take() {
+                app.mesh.send_ring_end(peer);
+                app.end_call();
+                app.toast("звонок завершён");
+            }
+            iced::Task::none()
+        }
+        Message::DeleteChat => {
+            // Личка/группа удаляется локально; «Система» не удаляется.
+            if let Some(key) = app.chats.get(app.active_chat).and_then(|c| c.id.key()) {
+                app.chats.remove(app.active_chat);
+                if app.active_chat >= app.chats.len() {
+                    app.active_chat = app.chats.len() - 1; // System всегда на 0
+                }
+                app.chat_names.remove(&key);
+                save_chat_names(&app.chat_names);
+                app.menu_open = false;
+            }
             iced::Task::none()
         }
         Message::CreateGroup => {
@@ -2235,6 +2534,20 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                 }
             }
             app.mic_level *= 0.6;
+            // Тосты тухнут через 5с.
+            app.toasts.retain(|(_, t)| now.duration_since(*t) < Duration::from_secs(5));
+            // Входящий звонок авто-отменяется через 30с.
+            if app.incoming.is_some()
+                && app
+                    .ring_since
+                    .is_some_and(|t| now.duration_since(t) > Duration::from_secs(30))
+            {
+                if let Some(from) = app.incoming.take() {
+                    app.mesh.send_ring_end(from);
+                    app.end_call();
+                    app.toast("звонок пропущен");
+                }
+            }
             iced::Task::none()
         }
         Message::MeshEvent(ev) => {
@@ -2331,6 +2644,10 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     if app.active_chat != chat_idx {
                         app.chats[chat_idx].unread += 1;
                     }
+                    // Уведомление: бип + тост на экране.
+                    notify_beep(&app.mesh.out_tx);
+                    let short_from = app.peer_name(from);
+                    app.toast(format!("💬 {} — новое сообщение", short_from));
                     app.chats[chat_idx].lines.push(ChatLine {
                         who,
                         ts: now_hhmm(),
@@ -2430,6 +2747,54 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                 MeshEvent::Voice { from } => {
                     if let Some(ps) = app.peers.get_mut(&from) {
                         ps.last_spoke = Some(Instant::now());
+                    }
+                }
+                MeshEvent::Ring { from } => {
+                    // Входящий звонок: если заняты — вежливо сбрасываем.
+                    if app.incoming.is_some() || app.calling.is_some() || app.call.is_some() {
+                        let mut inc = app.mesh.incoming.lock().unwrap();
+                        if *inc == Some(from) {
+                            *inc = None;
+                        }
+                        drop(inc);
+                        app.mesh.send_ring_end(from);
+                        return iced::Task::none();
+                    }
+                    app.incoming = Some(from);
+                    app.ring_since = Some(Instant::now());
+                    // Рингтон: отдельный std-поток, слушает mesh.incoming.
+                    spawn_ringtone(app.mesh.out_tx.clone(), app.mesh.incoming.clone());
+                    let name = app.peer_name(from);
+                    app.toast(format!("📞 входящий звонок от {}", name));
+                }
+                MeshEvent::RingAck { from } => {
+                    // Ответ на наш звонок — соединяемся.
+                    if app.calling == Some(from) {
+                        app.calling = None;
+                        app.call = Some(from);
+                        // Во время звонка микрофон сам включается (без персиста).
+                        app.muted_before_call = Some(app.muted);
+                        app.muted = false;
+                        app.mesh.mute.store(false, Ordering::Relaxed);
+                        app.open_chat(ChatId::Dm(from));
+                        app.screen = Screen::Chat;
+                        app.qr_open = false;
+                        app.qr_data = None;
+                        app.invite = None;
+                    } else {
+                        // Устаревший ack (звонок отменён/занят) — чистим mesh.
+                        let mut call = app.mesh.call.lock().unwrap();
+                        if *call == Some(from) {
+                            *call = None;
+                        }
+                    }
+                }
+                MeshEvent::RingEnd { from } => {
+                    // Отклонён/завершён/пир ушёл — если это был наш звонок.
+                    if app.incoming == Some(from) || app.calling == Some(from) || app.call == Some(from) {
+                        app.end_call();
+                        let name = app.peer_name(from);
+                        app.toast(format!("📞 звонок с {} завершён", name));
                     }
                 }
                 MeshEvent::MicLevel(level) => {
@@ -2799,9 +3164,17 @@ fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
     } else {
         space::horizontal().into()
     };
+    // 📞 — только в личке и когда звонок не идёт.
+    let call_btn: Element<'_, Message> = match &app.chats[app.active_chat].id {
+        ChatId::Dm(p) if app.call.is_none() && app.calling.is_none() && app.incoming.is_none() => {
+            ghost_button("📞", Message::CallPeer(*p), s)
+        }
+        _ => space::horizontal().into(),
+    };
     let header = row![
         text(title).size(px(16.0, s)).color(C_HEAD).width(Fill),
         qr_btn,
+        call_btn,
         ghost_button("⋯", Message::ToggleMenu, s),
     ]
     .spacing(px(8.0, s))
@@ -2813,6 +3186,30 @@ fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
         // Переименовать можно личку и группу; у системного лога — нет.
         if app.chats[app.active_chat].id.key().is_some() {
             items.push(ghost_button("Переименовать чат", Message::OpenRename, s).into());
+            // Удалить чат — только локально; пир продолжит писать, чат вернётся.
+            items.push(
+                button(text("Удалить чат".to_string()).size(px(13.0, s)).color(C_DANGER))
+                    .padding(8.0 * s)
+                    .style(move |_theme: &Theme, status: button::Status| {
+                        let background = match status {
+                            button::Status::Hovered => {
+                                Some(Background::Color(Color::from_rgb(0.35, 0.18, 0.18)))
+                            }
+                            button::Status::Pressed => {
+                                Some(Background::Color(Color::from_rgb(0.30, 0.15, 0.15)))
+                            }
+                            _ => None,
+                        };
+                        button::Style {
+                            background,
+                            text_color: C_DANGER,
+                            border: Border::default().rounded(8.0 * s).color(C_BORDER).width(px(1.0, s)),
+                            ..Default::default()
+                        }
+                    })
+                    .on_press(Message::DeleteChat)
+                    .into(),
+            );
         }
         items.push(
             row![
@@ -3606,14 +4003,124 @@ fn view(app: &App) -> Element<'_, Message> {
         Screen::Chat => chat_screen(app, s),
         Screen::Settings => settings_screen(app, s),
     };
-    container(row![sidebar(app, s), main].width(Fill).height(Fill))
-        .width(Fill)
-        .height(Fill)
-        .style(move |_theme| container::Style {
-            background: Some(Background::Color(C_BG)),
-            ..Default::default()
-        })
-        .into()
+
+    // Баннер звонка: входящий / исходящий / активный.
+    let banner: Option<Element<'_, Message>> = if let Some(from) = app.incoming {
+        let name = app.peer_name(from);
+        Some(
+            container(
+                row![
+                    text(format!("📞 Входящий звонок: {}", name)).size(px(13.0, s)).color(C_TEXT),
+                    primary_button("Ответить", Some(Message::AnswerCall), s),
+                    ghost_button("Отклонить", Message::DeclineCall, s),
+                ]
+                .spacing(px(10.0, s))
+                .align_y(Alignment::Center)
+                .width(Fill),
+            )
+            .padding(8.0 * s)
+            .width(Fill)
+            .style(move |_theme: &Theme| container::Style {
+                background: Some(Background::Color(Color::from_rgb(0.16, 0.28, 0.20))),
+                border: Border::default().rounded(8.0 * s).color(C_SUCCESS),
+                ..Default::default()
+            })
+            .into(),
+        )
+    } else if let Some(peer) = app.calling {
+        let name = app.peer_name(peer);
+        Some(
+            container(
+                row![
+                    text(format!("📞 Звонок: {}…", name)).size(px(13.0, s)).color(C_TEXT).width(Fill),
+                    ghost_button("Отменить", Message::CancelCall, s),
+                ]
+                .spacing(px(10.0, s))
+                .align_y(Alignment::Center)
+                .width(Fill),
+            )
+            .padding(8.0 * s)
+            .width(Fill)
+            .style(move |_theme: &Theme| container::Style {
+                background: Some(Background::Color(C_CARD)),
+                border: Border::default().rounded(8.0 * s).color(C_BORDER),
+                ..Default::default()
+            })
+            .into(),
+        )
+    } else if let Some(peer) = app.call {
+        let name = app.peer_name(peer);
+        Some(
+            container(
+                row![
+                    text(format!("🔊 Идём звонок с {}", name)).size(px(13.0, s)).color(C_TEXT).width(Fill),
+                    primary_button("Завершить", Some(Message::EndCall), s),
+                ]
+                .spacing(px(10.0, s))
+                .align_y(Alignment::Center)
+                .width(Fill),
+            )
+            .padding(8.0 * s)
+            .width(Fill)
+            .style(move |_theme: &Theme| container::Style {
+                background: Some(Background::Color(Color::from_rgb(0.16, 0.22, 0.32))),
+                border: Border::default().rounded(8.0 * s).color(C_PRIMARY),
+                ..Default::default()
+            })
+            .into(),
+        )
+    } else {
+        None
+    };
+
+    // Тосты: поверх контента, сверху.
+    let toasts: Option<Element<'_, Message>> = if app.toasts.is_empty() {
+        None
+    } else {
+        let items: Vec<Element<'_, Message>> = app
+            .toasts
+            .iter()
+            .map(|(t, _)| {
+                text(t.as_str())
+                    .size(px(12.0, s))
+                    .color(C_TEXT)
+                    .into()
+            })
+            .collect();
+        Some(
+            container(Column::from_vec(items).spacing(px(4.0, s)))
+                .padding(8.0 * s)
+                .style(move |_theme: &Theme| container::Style {
+                    background: Some(Background::Color(C_CARD)),
+                    border: Border::default().rounded(8.0 * s).color(C_BORDER),
+                    ..Default::default()
+                })
+                .into(),
+        )
+    };
+
+    let mut top = column![].spacing(px(8.0, s));
+    if let Some(b) = banner {
+        top = top.push(b);
+    }
+    if let Some(t) = toasts {
+        top = top.push(t);
+    }
+
+    container(
+        column![top, row![sidebar(app, s), main].width(Fill).height(Fill)]
+            .spacing(px(8.0, s))
+            .padding(px(8.0, s))
+            .width(Fill)
+            .height(Fill),
+    )
+    .width(Fill)
+    .height(Fill)
+    .style(move |_theme| container::Style {
+        background: Some(Background::Color(C_BG)),
+        ..Default::default()
+    })
+    .into()
 }
 
 fn run_gui(mesh: Mesh) -> iced::Result {

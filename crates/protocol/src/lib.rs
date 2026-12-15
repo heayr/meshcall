@@ -96,6 +96,12 @@ pub enum Message {
     Vouch { v: FounderVouch },
     /// Аудиокадр, уже закодированный в Opus.
     VoiceFrame { from: PeerId, seq: u32, payload: Vec<u8> },
+    /// Входящий звонок: пир зовёт нас в голосовой звонок (личка).
+    Ring { from: PeerId },
+    /// Ответ на звонок — обе стороны переходят в режим звонка.
+    RingAck { from: PeerId },
+    /// Звонок закончен или отклонён (так же — при обрыве соединения).
+    RingEnd { from: PeerId },
 }
 
 /// Куда адресовано сообщение: личка или группа.
@@ -322,6 +328,20 @@ mod tests {
                 assert_eq!(msg_id, 8);
             }
             _ => panic!("wrong variant"),
+        }
+        // звонок: ring -> ack -> end roundtrip
+        for msg in [
+            Message::Ring { from: id },
+            Message::RingAck { from: other },
+            Message::RingEnd { from: id },
+        ] {
+            let back = decode(&encode(&msg)).unwrap();
+            match back {
+                Message::Ring { from } => assert_eq!(from, id),
+                Message::RingAck { from } => assert_eq!(from, other),
+                Message::RingEnd { from } => assert_eq!(from, id),
+                _ => panic!("wrong variant"),
+            }
         }
     }
 
