@@ -55,6 +55,8 @@ enum MeshEvent {
     /// Пир — основатель: валидный vouche пришёл в Hello.
     FounderVouch { peer_id: PeerId },
     PeerJoined { peer_id: PeerId, name: String },
+    /// Пир сменил имя (повторный hello с другим display_name) — обновляем в списке.
+    PeerRenamed { peer_id: PeerId, name: String },
     PeerLeft { peer_id: PeerId },
     Voice { from: PeerId },
     MicLevel(f32),
@@ -628,7 +630,10 @@ async fn setup(args: Args) -> Result<Mesh> {
     // аудио: захват -> opus-пакеты; уровень микрофона -> события UI.
     // ВАЖНО: стримы держим в AudioCtl внутри Mesh — дропнутый cpal::Stream
     // убивает захват/воспроизведение (баг: локальные let в setup умирали).
-    let mute = Arc::new(AtomicBool::new(false));
+    // Микрофон по дефолту ВЫКЛ: случайный эфир аудио недопустим, пользователь
+    // включает сам; выбор запоминается в config dir.
+    let mic_muted_default = read_saved_device("mic_mute.txt").map(|s| s != "0").unwrap_or(true);
+    let mute = Arc::new(AtomicBool::new(mic_muted_default));
     let (pkt_tx, mut pkt_rx) = mpsc::channel::<Vec<u8>>(64);
     let (level_tx, mut level_rx) = mpsc::channel::<f32>(8);
     // устройство: --mic/--spk приоритетнее сохранённого в config dir
@@ -902,6 +907,13 @@ fn spawn_reader(mesh: Mesh, conn: Arc<Connection>) {
                         }
                         if mesh.greeted.lock().unwrap().insert(pid) {
                             emit(MeshEvent::PeerJoined {
+                                peer_id: pid,
+                                name: display_name,
+                            });
+                        } else {
+                            // Повторный hello от уже известного пира (смена имени,
+                            // второе соединение): обновляем имя в списке.
+                            emit(MeshEvent::PeerRenamed {
                                 peer_id: pid,
                                 name: display_name,
                             });
@@ -1320,6 +1332,7 @@ impl App {
             .unwrap_or_else(|| mc_audio::output_device_name().unwrap_or_default());
         let my_name = mesh.my_name.lock().unwrap().clone();
         let my_founder = mesh.creator.is_some();
+        let my_muted = mesh.mute.load(Ordering::Relaxed);
         Self {
             my_id: mesh.my_id,
             my_name: my_name.clone(),
@@ -1342,7 +1355,7 @@ impl App {
             my_addr_draft: read_saved_device("myaddr.txt").unwrap_or_default(),
             my_founder,
             input: String::new(),
-            muted: false,
+            muted: my_muted,
             mic_level: 0.0,
             mic_devices,
             spk_devices,
@@ -1489,6 +1502,10 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
         Message::ToggleMic => {
             app.muted = !app.muted;
             app.mesh.mute.store(app.muted, Ordering::Relaxed);
+            save_device(
+                "mic_mute.txt",
+                Some(if app.muted { "1" } else { "0" }),
+            );
             if app.muted {
                 app.mic_level = 0.0;
             }
@@ -1838,11 +1855,14 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                 save_device("name.txt", Some(&name));
                 *app.mesh.my_name.lock().unwrap() = name.clone();
                 app.my_name = name.clone();
+                // Разослать свежий hello всем текущим соединениям — новое имя
+                // увидят все, кто сейчас онлайн (не только новые подключения).
+                app.mesh.resend_hellos();
                 app.chat_mut().push(ChatLine {
                     who: "система".into(),
                     ts: now_hhmm(),
                     system: true,
-                    text: format!("имя сохранено: @{name} (новое имя увидят новые соединения)"),
+                    text: format!("имя сохранено: @{name} (разослано всем онлайн)"),
                     mine: false,
                 sent_at: None,
                 msg_id: None,
@@ -2101,6 +2121,33 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                             is_founder: false,
                         },
                     );
+                }
+                MeshEvent::PeerRenamed { peer_id, name } => {
+                    // Смена имени проходит тот же фильтр, что и при join:
+                    // запрещённое имя (имперсонация, мат) — разрываем соединение.
+                    if let Some(reason) = name_blocked(&name) {
+                        let idx = app.ensure_chat(ChatId::System);
+                        ban_peer(app, peer_id, &name, &reason, idx);
+                        return iced::Task::none();
+                    }
+                    if let Some(ps) = app.peers.get_mut(&peer_id) {
+                        if ps.name != name {
+                            let old = std::mem::replace(&mut ps.name, name.clone());
+                            let idx = app.ensure_chat(ChatId::System);
+                            if let Some(c) = app.chats.get_mut(idx) {
+                                c.lines.push(ChatLine {
+                                    who: "система".into(),
+                                    ts: now_hhmm(),
+                                    system: true,
+                                    text: format!("@{old} сменил имя на @{name}"),
+                                    mine: false,
+                                    sent_at: None,
+                                    msg_id: None,
+                                });
+                            }
+                            trim_chat_at(app, idx);
+                        }
+                    }
                 }
                 MeshEvent::FounderVouch { peer_id } => {
                     if let Some(ps) = app.peers.get_mut(&peer_id) {
@@ -2673,13 +2720,17 @@ fn chat_row(title: &str, unread: u32, active: bool, idx: usize, s: f32) -> Eleme
 }
 
 /// Строка пира: кликабельная — открывает личку с этим пиром.
-fn peer_row(ps: &PeerState, id: PeerId, s: f32) -> Element<'static, Message> {
+fn peer_row(ps: &PeerState, id: PeerId, dup: bool, s: f32) -> Element<'static, Message> {
     let speaking = ps.last_spoke.is_some();
-    let name = if ps.is_founder {
+    let mut name = if ps.is_founder {
         format!("✅ {}", ps.name)
     } else {
         ps.name.clone()
     };
+    if dup {
+        // Имя не уникально в сети — показываем короткий id, чтобы отличать.
+        name = format!("{name} ({})", short_id(id));
+    }
     button(
         row![
             text(if speaking { "●" } else { "○" })
@@ -3010,7 +3061,19 @@ fn sidebar(app: &App, s: f32) -> Element<'_, Message> {
             .color(C_MUTED)
             .into()]
     } else {
-        peers.iter().map(|(pid, ps)| peer_row(ps, **pid, s)).collect()
+        // Двойники: два пира с одинаковым ником — помечаем коротким id,
+        // чтобы нельзя было «встать» на чужое имя и притворяться тобой.
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for (_, ps) in peers.iter() {
+            *counts.entry(ps.name.to_lowercase()).or_default() += 1;
+        }
+        peers
+            .iter()
+            .map(|(pid, ps)| {
+                let dup = counts.get(&ps.name.to_lowercase()).copied().unwrap_or(0) > 1;
+                peer_row(ps, **pid, dup, s)
+            })
+            .collect()
     };
     let peer_count = peers.len();
     let peer_list =

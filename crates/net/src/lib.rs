@@ -52,17 +52,36 @@ pub fn gen_identity() -> Result<IdentityCerts> {
     })
 }
 
+/// QUIC-транспорт для mesh: PING-keepalive каждые 10s + idle-таймаут 120s.
+/// Дефолт quinn рвёт простое соединение через 30s — mesh разваливался без
+/// трафика (имена/чат не доходили до пиров). Пинги держят связь вечно,
+/// а смерть пира обнаруживается за ~2 минуты.
+fn keep_alive_transport() -> quinn::TransportConfig {
+    let mut tc = quinn::TransportConfig::default();
+    tc.keep_alive_interval(Some(Duration::from_secs(10)));
+    if let Ok(it) = Duration::from_secs(120).try_into() {
+        tc.max_idle_timeout(Some(it));
+    }
+    tc
+}
+
 pub fn server_config(cert_der: Vec<u8>, key_der: Vec<u8>) -> Result<ServerConfig> {
     let chain = vec![CertificateDer::from(cert_der)];
     let key = PrivateKeyDer::try_from(key_der).map_err(|e| anyhow::anyhow!("невалидный ключ: {e}"))?;
-    Ok(ServerConfig::with_single_cert(chain, key)?)
+    let mut sc = ServerConfig::with_single_cert(chain, key)?;
+    // транспорт для ВХОДЯЩИХ соединений
+    sc.transport = std::sync::Arc::new(keep_alive_transport());
+    Ok(sc)
 }
 
 /// Клиент, доверяющий конкретному сертификату пира (root store из одного якоря).
 pub fn client_config_for_cert(cert_der: &[u8]) -> Result<ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(CertificateDer::from(cert_der.to_vec()))?;
-    Ok(ClientConfig::with_root_certificates(std::sync::Arc::new(roots))?)
+    let mut cc = ClientConfig::with_root_certificates(std::sync::Arc::new(roots))?;
+    // транспорт для ИСХОДЯЩИХ соединений
+    cc.transport_config(std::sync::Arc::new(keep_alive_transport()));
+    Ok(cc)
 }
 
 /// QUIC endpoint для приёма входящих соединений.
