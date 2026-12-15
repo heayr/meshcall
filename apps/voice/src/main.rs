@@ -24,6 +24,8 @@ use mc_net::{
 use mc_protocol::{decode, encode, PeerId};
 use mc_protocol::Message as Wire; // GUI свой Message — не конфликтует
 use quinn::{Connection, Endpoint};
+
+mod recovery;
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -185,7 +187,9 @@ struct Mesh {
     out_tx: Arc<Mutex<mpsc::Sender<Vec<f32>>>>,
     mute: Arc<AtomicBool>,
     my_id: PeerId,
-    my_name: String,
+    /// Имя шарится по Arc<Mutex>: GUI может менять его на лету,
+    /// все Hello-сообщения читают актуальное значение.
+    my_name: Arc<Mutex<String>>,
     audio: AudioCtl,
 }
 
@@ -285,6 +289,27 @@ fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Все файлы идентичности из config dir — для recovery-экспорта.
+fn identity_files() -> Result<Vec<(String, Vec<u8>)>> {
+    let dir = config_dir()?;
+    let mut files = Vec::new();
+    for name in ["peer.id", "ca.crt", "ca.key", "node.crt", "node.key"] {
+        files.push((name.to_string(), std::fs::read(dir.join(name))?));
+    }
+    Ok(files)
+}
+
+/// Записать файлы идентичности из recovery-кода (перезапись config dir).
+fn write_identity_files(files: &[(String, Vec<u8>)]) -> Result<()> {
+    let dir = config_dir()?;
+    std::fs::create_dir_all(&dir)?;
+    for (name, data) in files {
+        std::fs::write(dir.join(name), data)
+            .with_context(|| format!("запись {}", name))?;
+    }
+    Ok(())
+}
+
 /// Есть ли устройство с таким именем и нужной способностью (input/output).
 fn device_available(name: &str, input: bool, output: bool) -> bool {
     mc_audio::list_devices()
@@ -340,11 +365,18 @@ struct Args {
 
 fn parse_args() -> Args {
     let args: Vec<String> = std::env::args().collect();
-    let name = args
+    let explicit_name = args
         .iter()
         .position(|a| a == "--name")
-        .and_then(|i| args.get(i + 1).cloned())
-        .unwrap_or_else(|| "anonymous".into());
+        .and_then(|i| args.get(i + 1).cloned());
+    // нет --name: берём сохранённое имя из config dir (GUI его туда пишет)
+    let name = match explicit_name {
+        Some(n) => {
+            save_device("name.txt", Some(&n)); // CLI-имя тоже запоминается
+            n
+        }
+        None => read_saved_device("name.txt").unwrap_or_else(|| "anonymous".into()),
+    };
     let port: u16 = args
         .iter()
         .position(|a| a == "--port")
@@ -476,7 +508,7 @@ async fn setup(args: Args) -> Result<Mesh> {
         out_tx,
         mute,
         my_id,
-        my_name: args.name.clone(),
+        my_name: Arc::new(Mutex::new(args.name.clone())),
         audio,
     };
 
@@ -520,7 +552,7 @@ async fn setup(args: Args) -> Result<Mesh> {
                         let conn = Arc::new(conn);
                         let hello = encode(&Wire::Hello {
                             peer_id: mesh_in.my_id,
-                            display_name: mesh_in.my_name.clone(),
+                            display_name: mesh_in.my_name.lock().unwrap().clone(),
                         });
                         let _ = conn.send_datagram(bytes::Bytes::from(hello));
                         spawn_reader(mesh_in.clone(), conn);
@@ -657,7 +689,7 @@ async fn dial_and_spawn(mesh: &Mesh, endpoint: &Endpoint, peer: &DiscoveredPeer)
     mesh.addr_peer.lock().unwrap().insert(peer.addr, peer.id);
     let hello = encode(&Wire::Hello {
         peer_id: mesh.my_id,
-        display_name: mesh.my_name.clone(),
+        display_name: mesh.my_name.lock().unwrap().clone(),
     });
     let _ = conn.send_datagram(bytes::Bytes::from(hello));
     spawn_reader(mesh.clone(), conn);
@@ -771,6 +803,7 @@ struct ChatLine {
 struct App {
     mesh: Mesh,
     my_name: String,
+    name_draft: String,
     my_id: PeerId,
     peers: HashMap<PeerId, PeerState>,
     chat: Vec<ChatLine>,
@@ -781,6 +814,8 @@ struct App {
     spk_devices: Vec<String>,
     mic_selected: String,
     spk_selected: String,
+    recover_pass: String,
+    recover_code: String,
 }
 
 #[derive(Clone)]
@@ -792,6 +827,12 @@ enum Message {
     MeshEvent(MeshEvent),
     MicDevice(String),
     SpkDevice(String),
+    NameChanged(String),
+    SaveName,
+    RecoverPassChanged(String),
+    RecoverCodeChanged(String),
+    ExportRecovery,
+    ImportRecovery,
 }
 
 impl App {
@@ -821,9 +862,11 @@ impl App {
             .unwrap()
             .clone()
             .unwrap_or_else(|| mc_audio::output_device_name().unwrap_or_default());
+        let my_name = mesh.my_name.lock().unwrap().clone();
         Self {
             my_id: mesh.my_id,
-            my_name: mesh.my_name.clone(),
+            my_name: my_name.clone(),
+            name_draft: my_name,
             mesh,
             peers: HashMap::new(),
             chat: Vec::new(),
@@ -834,6 +877,8 @@ impl App {
             spk_devices,
             mic_selected,
             spk_selected,
+            recover_pass: String::new(),
+            recover_code: String::new(),
         }
     }
 }
@@ -900,6 +945,100 @@ fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         });
                         trim_chat(app);
                     }
+                }
+            }
+            iced::Task::none()
+        }
+        Message::NameChanged(s) => {
+            app.name_draft = s;
+            iced::Task::none()
+        }
+        Message::SaveName => {
+            let name = app.name_draft.trim().to_string();
+            if name.is_empty() {
+                app.chat.push(ChatLine {
+                    who: "система".into(),
+                    text: "имя не может быть пустым".into(),
+                    mine: false,
+                });
+                trim_chat(app);
+            } else {
+                save_device("name.txt", Some(&name));
+                *app.mesh.my_name.lock().unwrap() = name.clone();
+                app.my_name = name.clone();
+                app.chat.push(ChatLine {
+                    who: "система".into(),
+                    text: format!("имя сохранено: @{name} (новое имя увидят новые соединения)"),
+                    mine: false,
+                });
+                trim_chat(app);
+            }
+            iced::Task::none()
+        }
+        Message::RecoverPassChanged(s) => {
+            app.recover_pass = s;
+            iced::Task::none()
+        }
+        Message::RecoverCodeChanged(s) => {
+            app.recover_code = s;
+            iced::Task::none()
+        }
+        Message::ExportRecovery => {
+            let result = identity_files().and_then(|files| {
+                let refs: Vec<(&str, &[u8])> = files
+                    .iter()
+                    .map(|(n, d)| (n.as_str(), d.as_slice()))
+                    .collect();
+                recovery::encrypt(&app.recover_pass, &refs)
+            });
+            match result {
+                Ok(code) => {
+                    app.recover_code = code;
+                    app.chat.push(ChatLine {
+                        who: "система".into(),
+                        text: "recovery-код готов — сохрани его вместе с козырьком в надёжном месте".into(),
+                        mine: false,
+                    });
+                    trim_chat(app);
+                }
+                Err(e) => {
+                    app.chat.push(ChatLine {
+                        who: "система".into(),
+                        text: format!("экспорт не удался: {e}"),
+                        mine: false,
+                    });
+                    trim_chat(app);
+                }
+            }
+            iced::Task::none()
+        }
+        Message::ImportRecovery => {
+            match recovery::decrypt_with(&app.recover_code, &app.recover_pass) {
+                Ok(files) => match write_identity_files(&files) {
+                    Ok(()) => {
+                        app.chat.push(ChatLine {
+                            who: "система".into(),
+                            text: "идентичность восстановлена — Перезапусти приложение, чтобы она применилась".into(),
+                            mine: false,
+                        });
+                        trim_chat(app);
+                    }
+                    Err(e) => {
+                        app.chat.push(ChatLine {
+                            who: "система".into(),
+                            text: format!("запись файлов не удалась: {e}"),
+                            mine: false,
+                        });
+                        trim_chat(app);
+                    }
+                },
+                Err(e) => {
+                    app.chat.push(ChatLine {
+                        who: "система".into(),
+                        text: format!("импорт не удался: {e}"),
+                        mine: false,
+                    });
+                    trim_chat(app);
                 }
             }
             iced::Task::none()
@@ -978,10 +1117,8 @@ fn view(app: &App) -> Element<'_, Message> {
 
     // ── шапка ──
     let header = column![
-        text(app.my_name.clone()).size(20),
-        text(format!("id: {} — P2P mesh, без серверов", short_id(app.my_id)))
-            .size(12)
-            .color(gray),
+        text(format!("@{} #{}", app.my_name, short_id(app.my_id))).size(20),
+        text("P2P mesh, без серверов").size(12).color(gray),
     ]
     .spacing(2);
 
@@ -1092,6 +1229,55 @@ fn view(app: &App) -> Element<'_, Message> {
     .spacing(8)
     .align_y(Alignment::Center);
 
+    // ── имя (настройки) ──
+    let name_row = row![
+        text("имя:").size(13).color(gray),
+        text_input("твой ник…", &app.name_draft)
+            .on_input(Message::NameChanged)
+            .on_submit(Message::SaveName)
+            .width(Fill),
+        button("Сохранить")
+            .on_press_maybe(if app.name_draft.trim().is_empty() {
+                None
+            } else {
+                Some(Message::SaveName)
+            }),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    // ── recovery: экспорт/импорт идентичности ──
+    let pass_input = text_input("козырёк восстановления…", &app.recover_pass)
+        .on_input(Message::RecoverPassChanged)
+        .secure(true)
+        .width(Fill);
+    let code_input = text_input("mc1:… (код восстановления)", &app.recover_code)
+        .on_input(Message::RecoverCodeChanged)
+        .width(Fill);
+    let export_btn = button("Экспорт").on_press_maybe(
+        if app.recover_pass.trim().is_empty() {
+            None
+        } else {
+            Some(Message::ExportRecovery)
+        },
+    );
+    let import_btn = button("Импорт").on_press_maybe(
+        if app.recover_code.trim().is_empty() || app.recover_pass.trim().is_empty() {
+            None
+        } else {
+            Some(Message::ImportRecovery)
+        },
+    );
+    let recover_row = row![
+        text("recovery:").size(13).color(gray),
+        pass_input,
+        export_btn,
+        import_btn,
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let recover_code_row = row![code_input];
+
     column![
         header,
         iced::widget::rule::horizontal(1.0),
@@ -1101,6 +1287,9 @@ fn view(app: &App) -> Element<'_, Message> {
         mic_row,
         mic_pick,
         spk_pick,
+        name_row,
+        recover_row,
+        recover_code_row,
     ]
     .padding(Padding::new(16.0))
     .spacing(14)
@@ -1119,7 +1308,7 @@ fn run_gui(mesh: Mesh) -> iced::Result {
     .title("meshcall")
     .subscription(subscription)
     .theme(|_: &App| Theme::Dark)
-    .window_size(Size::new(560.0, 720.0))
+    .window_size(Size::new(560.0, 820.0))
     .centered()
     .run()
 }
