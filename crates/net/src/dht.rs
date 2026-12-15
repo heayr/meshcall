@@ -6,12 +6,13 @@
 //! sha256("meshcall:v1"). Запись хранится с наблюдаемым source-IP отправителя —
 //! так dial работает и за NAT (наблюдаемый публичный адрес).
 //!
-//! MVP-оговорки: без подписей анонсов (фаза 3 — ed25519), queries последовательные,
-//! relay для симметричных NAT не реализован, таблица маршрутизации плоская с LRU.
+//! MVP-оговорки: queries последовательные, relay для симметричных NAT не реализован,
+//! таблица маршрутизации плоская с LRU. Анонсы подписаны ed25519 (фаза 3).
 
 use anyhow::Result;
 use mc_protocol::{
     DhtMsg, DhtRecord, DhtReqKind, DhtRespKind, NodeInfo, PeerId, frame_decode, frame_encode,
+    identity::{IdentityKey, SignedAnnounce},
     node_key, xor_distance,
 };
 use rand::Rng;
@@ -152,6 +153,8 @@ impl Table {
 /// Что нужно узлу для участия в DHT.
 pub struct DhtOptions {
     pub my_id: PeerId,
+    /// ed25519-ключ: подпись анонсов (id = sha256(pubkey) ключа).
+    pub identity_key: IdentityKey,
     pub quic_port: u16,
     pub ca_cert_der: Vec<u8>,
     pub dht_port: u16,
@@ -166,6 +169,7 @@ pub struct DhtOptions {
 /// датаграммы из канала (и в lookup, и в главном цикле) — без борро-конфликтов.
 pub struct DhtNode {
     my_id: PeerId,
+    identity_key: IdentityKey,
     quic_port: u16,
     ca_cert_der: Vec<u8>,
     my_ip: Vec<u8>,
@@ -207,6 +211,7 @@ impl DhtNode {
 
         Ok(Self {
             my_id: opts.my_id,
+            identity_key: opts.identity_key,
             quic_port: opts.quic_port,
             ca_cert_der: opts.ca_cert_der,
             my_ip,
@@ -253,7 +258,7 @@ impl DhtNode {
         Ok(())
     }
 
-    /// Наша запись для анонсов.
+    /// Наша запись для анонсов (подписывается ed25519-ключом в send_announce_to).
     fn my_record(&self) -> DhtRecord {
         DhtRecord {
             peer_id: self.my_id,
@@ -275,10 +280,10 @@ impl DhtNode {
                     DhtReqKind::Announce { record } => {
                         self.ingest_announce(&record, from);
                         // Быстрое встречное обнаружение: если пир новый — сразу
-                        // анонсим ему себя. Ограничено: ответ приходит, когда пир
-                        // уже в таблице, повторного эха нет.
+                        // анонсим ему себя (подписанный). Ограничено: ответ приходит,
+                        // когда пир уже в таблице, повторного эха нет.
                         if is_new {
-                            self.send_announce_to(from).await;
+                            self.send_signed_announce_to(from).await;
                         }
                     }
                 }
@@ -313,30 +318,37 @@ impl DhtNode {
 
     /// Сохраняем чужую запись + отдаём пира в mesh (dial).
     /// ip перезаписываем наблюдаемым source-IP — адрес, по которому реально достучаться.
-    fn ingest_announce(&mut self, record: &DhtRecord, from: SocketAddr) {
-        if record.peer_id == self.my_id || record.expired() {
+    /// Запись должна быть подписана ed25519-ключом, соответствующим peer_id.
+    fn ingest_announce(&mut self, signed: &SignedAnnounce, from: SocketAddr) {
+        if signed.record.peer_id == self.my_id || signed.record.expired() {
             return; // эхо себя / просрочка
         }
-        let mut rec = record.clone();
+        if let Err(e) = signed.verify() {
+            tracing::debug!("dht: анонс {} отклонён: {e}", signed.record.peer_id);
+            return;
+        }
+        let mut rec = signed.record.clone();
         rec.ip = ip_to_bytes(from.ip());
         let peer_id = rec.peer_id;
-        self.records.insert(node_key(&peer_id), rec);
+        self.records.insert(node_key(&peer_id), rec.clone());
         tracing::debug!("dht: запись {} от {} ({} узлов в таблице)", peer_id, from, self.table.len());
 
         let peer = DiscoveredPeer {
-            id: record.peer_id,
-            addr: SocketAddr::new(from.ip(), record.quic_port),
-            cert: record.ca_cert.clone(),
+            id: rec.peer_id,
+            addr: SocketAddr::new(from.ip(), rec.quic_port),
+            cert: rec.ca_cert.clone(),
         };
         if self.found_tx.try_send(peer).is_err() {
             tracing::debug!("dht: пир не доставлен в mesh (канал полон/закрыт)");
         }
     }
 
-    async fn send_announce_to(&self, to: SocketAddr) {
+    async fn send_signed_announce_to(&self, to: SocketAddr) {
         let msg = DhtMsg::Query {
             src: self.my_id,
-            req: DhtReqKind::Announce { record: self.my_record() },
+            req: DhtReqKind::Announce {
+                record: SignedAnnounce::sign(&self.identity_key, &self.my_record()),
+            },
         };
         self.send(&frame_encode(&msg), to).await;
     }
@@ -344,7 +356,7 @@ impl DhtNode {
     /// Периодический анонс себя всем из таблицы (продление TTL + живость).
     async fn announce_all(&self) {
         for addr in self.table.all_addrs() {
-            self.send_announce_to(addr).await;
+            self.send_signed_announce_to(addr).await;
         }
         if self.table.len() > 0 {
             tracing::debug!("dht: анонс отправлен {} узлам", self.table.len());
@@ -364,8 +376,12 @@ impl DhtNode {
             return;
         }
         for addr in self.bootstrap.clone() {
-            let rec = self.my_record();
-            let announce = DhtMsg::Query { src: self.my_id, req: DhtReqKind::Announce { record: rec } };
+            let announce = DhtMsg::Query {
+                src: self.my_id,
+                req: DhtReqKind::Announce {
+                    record: SignedAnnounce::sign(&self.identity_key, &self.my_record()),
+                },
+            };
             let _ = self.socket.send_to(&frame_encode(&announce), addr).await;
 
             let token = random_token();

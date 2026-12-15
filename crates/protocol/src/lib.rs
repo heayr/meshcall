@@ -1,6 +1,7 @@
 //! Протокол meshcall: идентификаторы, сообщения, кодирование.
 
 pub mod govban;
+pub mod identity;
 pub mod illicit;
 pub mod links;
 pub mod profanity;
@@ -167,7 +168,8 @@ pub enum DhtReqKind {
     /// Namespace не гоняем по wire — он детерминирован (meshcall:v1).
     FindNode { target_id: PeerId, token: u32 },
     /// Объявить свою запись (gossip: получатель хранит + пересылает дальше).
-    Announce { record: DhtRecord },
+    /// record подписан ed25519-ключом пира (id = sha256(pubkey)).
+    Announce { record: crate::identity::SignedAnnounce },
 }
 
 /// Ответы DHT.
@@ -254,6 +256,32 @@ mod tests {
         }
         // обрезанный кадр — ошибка, не паника
         assert!(frame_decode::<DhtMsg>(&q[..q.len() / 2]).is_err());
+    }
+
+    #[test]
+    fn signed_announce_frame_roundtrip() {
+        use crate::identity::{IdentityKey, SignedAnnounce};
+        let key = IdentityKey::generate();
+        let rec = DhtRecord {
+            peer_id: key.peer_id(),
+            ip: vec![127, 0, 0, 1],
+            quic_port: 4433,
+            ca_cert: vec![0xde, 0xad, 0xbe, 0xef],
+            expires_unix: 1_900_000_000,
+        };
+        let signed = SignedAnnounce::sign(&key, &rec);
+        let frame = frame_encode(&DhtMsg::Query {
+            src: key.peer_id(),
+            req: DhtReqKind::Announce { record: signed },
+        });
+        match frame_decode::<DhtMsg>(&frame).unwrap() {
+            DhtMsg::Query { src, req: DhtReqKind::Announce { record } } => {
+                assert_eq!(src, key.peer_id());
+                assert_eq!(record.record, rec);
+                assert!(record.verify().is_ok());
+            }
+            other => panic!("не тот вариант: {other:?}"),
+        }
     }
 
     #[test]
