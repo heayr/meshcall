@@ -63,7 +63,7 @@ docs/design/          GPT_DESIGN_SPEC.md (источник истины), DECISI
 - Десктоп: `cargo build --release -p meshcall` (бинарь `meshcall`); нативный запуск на `DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000`.
 - Тесты UI: Xvfb `:99`, копия `~/.local/bin/meshcall-test`, отдельный конфиг, `env -u WAYLAND_DISPLAY`. Скриншоты: `DISPLAY=:99 scrot`; окно 960×800 на :99 → origin (160,0); кириллица xdotool не печатает.
 - Android: `android/build-apk.sh` (нужны ANDROID_HOME/NDK 27, build-tools 35; подпись debug-кейстом). minSdk 26 (AAudio). `Makefile`: `make apk`, `make install`, `make run`, `make logs`, `make wifi`.
-- Known Android-риск: на Nothing Phone APK запускается, но чёрный экран + спиннер; logcat — ошибки Adreno/gralloc (`Unknown Format 0`, `Gralloc4 isSupported failed`, `HighHardwareBuffer failed`); отложено по просьбе пользователя.
+- Android на реальном устройстве проверен (2026-12-16, Nothing Phone P2131D000753, Adreno 642L): APK рендерит UI через wgpu/Vulkan, QUIC :4433, AAudio микрофон/динамик, compact-оболочка (rail + burger + chat-SCREEN с composer/QR/⋮), discovery находит пиров. Старые gralloc/Adreno-ошибки не воспроизводятся. Логи — `adb logcat -s meshcall` (cfg-gated `logcat::Writer` в `lib.rs`, tracing → `__android_log_write`; десктопный путь не тронут).
 
 ## Текущее состояние (2026-12-16)
 - Редизайн по GPT_DESIGN_SPEC завершён и проверен на Xvfb; решения и отклонения iced-0.14 — в `docs/design/DECISIONS.md`.
@@ -71,3 +71,4 @@ docs/design/          GPT_DESIGN_SPEC.md (источник истины), DECISI
 - Неиспользуемая зависимость `futures` удалена.
 - 2026-12-16: UI переделан под референс (3-колоночный layout, cyan-бабблы, карточные настройки); `OpenChat` возвращает `Screen::Chat`.
 - 2026-12-16: устранён джиттер вёрстки: баннеры/тосты — оверлей `Stack` (desktop поверх базы, compact поверх main-area под top-bar, drawer поверх тостов); фикс-слоты в `chat_row` (бейдж 20 px, right_col 56 px, ts 16 px) и в шапке чата (слот звонка 40 px у Dm всегда). Проверено на Xvfb :99: тост не сдвигает контент, клики проходят под оверлеем, после протухания тоста вёрстка = база.
+- 2026-12-16: Android APK работает на реальном устройстве: добавлен `logcat::Writer` (tracing → `__android_log_write`, tag `meshcall`, edition-2024 `unsafe extern`); APK (30M, minSdk 26) установлен и проверен скриншотами — рендер, тач, чаты, discovery. `android_logger` не нужен (это логгер crate `log`, а у нас `tracing`).

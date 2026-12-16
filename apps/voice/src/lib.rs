@@ -105,6 +105,18 @@ fn run_gui(mesh: Mesh) -> iced::Result {
 /// Точка входа приложения. На десктопе вызывается из `main.rs`,
 /// на Android — из `android_main` (NativeActivity glue).
 pub fn run() -> Result<()> {
+    #[cfg(target_os = "android")]
+    tracing_subscriber::fmt()
+        // Без RUST_LOG на устройстве — info (иначе ничего не видно).
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .with_ansi(false)
+        .with_writer(logcat::Writer)
+        .init();
+
+    #[cfg(not(target_os = "android"))]
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
@@ -193,6 +205,93 @@ mod tests {
     }
 }
 // ─────────────── Android ───────────────
+
+/// Логкат-райтер для `tracing_subscriber`: NativeActivity не имеет stderr,
+/// поэтому логи приложения видны только через `__android_log_write`.
+/// Без этого отладка (wgpu/surface/audio) на устройстве невозможна.
+#[cfg(target_os = "android")]
+mod logcat {
+    use std::ffi::{c_char, c_int};
+
+    #[link(name = "android")]
+    unsafe extern "C" {
+        fn __android_log_write(prio: c_int, tag: *const c_char, text: *const c_char) -> c_int;
+    }
+
+    // Приоритеты logcat (system/core/include/android/log.h).
+    const DEBUG: c_int = 3;
+    const INFO: c_int = 4;
+    const WARN: c_int = 5;
+    const ERROR: c_int = 6;
+
+    pub struct Writer;
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Writer {
+        type Writer = Writer;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            Writer
+        }
+    }
+
+    impl std::io::Write for Writer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            // Дробим по '\n': каждая неполная/полная строка — отдельное
+            // сообщение logcat (лимит ~4000 байт на строку).
+            let mut start = 0;
+            for (i, &b) in buf.iter().enumerate() {
+                if b == b'\n' {
+                    if start < i {
+                        send(&buf[start..i]);
+                    }
+                    start = i + 1;
+                }
+            }
+            if start < buf.len() {
+                send(&buf[start..]);
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn send(line: &[u8]) {
+        let mut text = line;
+        if text.len() > 4000 {
+            // Обрезаем по границе символа (не рвать UTF-8): откатываемся,
+            // пока не перестанем стоять на continuation-байте (10xxxxxx).
+            let mut end = 4000;
+            while end > 0 && (text[end] & 0xC0) == 0x80 {
+                end -= 1;
+            }
+            text = &text[..end];
+        }
+        let mut buf = text.to_vec();
+        buf.push(0);
+        let tag = b"meshcall\0";
+        unsafe {
+            __android_log_write(priority_of(text), tag.as_ptr().cast(), buf.as_ptr().cast());
+        }
+    }
+
+    /// Уровень — из заголовочной строки fmt («…Z ERROR meshcall: …»);
+    /// тело сообщения (отступ) уходит как INFO.
+    fn priority_of(line: &[u8]) -> c_int {
+        let head = &line[..line.len().min(64)];
+        if head.windows(6).any(|w| w == b"ERROR") {
+            ERROR
+        } else if head.windows(5).any(|w| w == b" WARN") {
+            WARN
+        } else if head.windows(6).any(|w| w == b"DEBUG") {
+            DEBUG
+        } else {
+            INFO
+        }
+    }
+}
 
 /// Кладём [`AndroidApp`] в глобальный стор вендорного iced_winit —
 /// его event loop обязан привязать его через `with_android_app`
