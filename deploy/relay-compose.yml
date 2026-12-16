@@ -1,0 +1,27 @@
+# Деплой relay на VPS (Debian 12 + Traefik).
+# Предусловия: существующая docker-сеть Traefik (ниже — `proxy`; подставить
+# фактическое имя: docker network ls), домен ms.nologs.website уже указывает
+# на VPS, сертификат Traefik уже выдан.
+#
+# Запуск:  docker build -f crates/relay/Dockerfile -t meshcall-relay ..
+#          docker compose -f deploy/relay-compose.yml up -d
+#
+# Наружу новых портов нет: Traefik :443 → router ms.nologs.website/relay → relay:8787.
+services:
+  relay:
+    image: meshcall-relay
+    restart: unless-stopped
+    networks:
+      - proxy
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=proxy
+      # WSS: wss://ms.nologs.website/relay → relay:8787
+      - traefik.http.routers.meshcall-relay.rule=Host(`ms.nologs.website`) && PathPrefix(`/relay`)
+      - traefik.http.routers.meshcall-relay.entrypoints=websecure
+      - traefik.http.routers.meshcall-relay.tls=true
+      - traefik.http.services.meshcall-relay.loadbalancer.server.port=8787
+
+networks:
+  proxy:
+    external: true

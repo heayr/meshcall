@@ -4,6 +4,7 @@ members = [
     "crates/protocol",
     "crates/net",
     "crates/audio",
+    "crates/relay",
     "apps/voice",
 ]
 
@@ -23,6 +24,11 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 bytes = "1"
 sha2 = "0.10"
+# Ретранслятор через VPS: WebSocket поверх 443 (Traefik) — гарантированный
+# путь вне LAN. rustls+webpki: без системного хранилища сертификатов (Android).
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3"
+serde_json = "1"
 argon2 = "0.5"
 chacha20poly1305 = "0.10"
 base64 = "0.22"
@@ -39,3 +45,8 @@ iced = { version = "0.14", features = ["tokio", "fira-sans", "image"] }
 # на Android. Вендорная копия + 2 cfg-правку в vendor/iced_winit.
 # На десктопе-сборках поведение идентично upstream.
 iced_winit = { path = "vendor/iced_winit" }
+# Android: winit 0.30.13 не обрабатывает IME-текст (InputEvent::TextEvent),
+# не ставит inputType для клавиатуры (остаётся TYPE_NULL) и игнорирует
+# ContentRectChanged (клавиатура перекрывает композер). Вендорная копия
+# с 3 правками в src/platform_impl/android/mod.rs.
+winit = { path = "vendor/winit" }

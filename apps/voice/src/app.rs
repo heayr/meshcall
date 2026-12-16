@@ -25,8 +25,18 @@ pub(crate) struct ChatLine {
     pub(crate) mine: bool,
     /// Когда отправлено — окно удаления 60 секунд (только свои сообщения).
     pub(crate) sent_at: Option<Instant>,
+    /// Unix-время отправки (сек) — только свои сообщения; переживает перезапуск.
+    pub(crate) sent_unix: Option<u64>,
     /// Wire-id сообщения — для удаления и удалённого removal.
     pub(crate) msg_id: Option<u64>,
+}
+
+/// Unix-время (сек) — для персиста sent_unix.
+pub(crate) fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Текущее время как "HH:MM" (локальное, кроссплатформенно через `time`).
@@ -58,6 +68,16 @@ impl ChatId {
             ChatId::System => None,
             ChatId::Dm(p) => Some(ChatTag::Personal(*p)),
             ChatId::Group(g) => Some(ChatTag::Group(g.clone())),
+        }
+    }
+
+    /// Из persisted-ключа (chats.json): dm:<hex> / group:<code>.
+    pub(crate) fn from_key(key: &str) -> Option<ChatId> {
+        let (kind, rest) = key.split_once(':')?;
+        match kind {
+            "dm" => PeerId::from_hex(rest).map(ChatId::Dm),
+            "group" if !rest.is_empty() => Some(ChatId::Group(rest.to_string())),
+            _ => None,
         }
     }
 
@@ -196,6 +216,79 @@ pub(crate) fn save_chat_names(names: &HashMap<String, String>) {
     save_device("chatnames.txt", Some(&lines.join("\n")));
 }
 
+/// Загрузить чаты с диска (chats.json). System-чат всегда на индексе 0.
+/// Битый/отсутствующий файл — просто пустой список (кроме System).
+pub(crate) fn load_chats() -> Vec<ChatMeta> {
+    let mut chats = vec![ChatMeta {
+        id: ChatId::System,
+        lines: Vec::new(),
+        unread: 0,
+    }];
+    let saved = match load_chats_file() {
+        Some(s) => s,
+        None => return chats,
+    };
+    for c in saved {
+        let id = match ChatId::from_key(&c.key) {
+            Some(id) => id,
+            None => continue, // неизвестный ключ — пропускаем
+        };
+        let lines = c
+            .lines
+            .iter()
+            .map(|l| ChatLine {
+                who: l.who.clone(),
+                ts: l.ts.clone(),
+                system: l.system,
+                text: l.text.clone(),
+                mine: l.mine,
+                sent_at: None,
+                sent_unix: l.sent_unix,
+                msg_id: l.msg_id,
+            })
+            .collect();
+        chats.push(ChatMeta {
+            id,
+            lines,
+            unread: c.unread,
+        });
+    }
+    chats
+}
+
+/// Сохранить чаты на диск (chats.json): все, кроме System.
+pub(crate) fn persist_chats(app: &App) {
+    let saved: Vec<SavedChat> = app
+        .chats
+        .iter()
+        .filter(|c| !matches!(c.id, ChatId::System))
+        .filter_map(|c| {
+            let key = c.id.key()?;
+            let lines = c
+                .lines
+                .iter()
+                .map(|l| SavedLine {
+                    who: l.who.clone(),
+                    ts: l.ts.clone(),
+                    system: l.system,
+                    text: l.text.clone(),
+                    mine: l.mine,
+                    sent_unix: l.sent_unix,
+                    msg_id: l.msg_id,
+                })
+                .collect();
+            Some(SavedChat {
+                key,
+                unread: c.unread,
+                lines,
+            })
+        })
+        .collect();
+    if let Err(e) = save_chats_file(&saved) {
+        tracing::warn!("chats.json: {e}");
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum Message {
     InputChanged(String),
@@ -224,6 +317,9 @@ pub(crate) enum Message {
     ToggleNewChat,
     /// Закрыть drawer (тап по подложке, выбор чата/экрана).
     CloseDrawer,
+    /// Системная клавиша «Назад» (Android): закрыть оверлей/экран,
+    /// в корне — свернуть приложение.
+    Back,
     /// Удалить своё сообщение (<60с): индекс строки в текущем чате.
     DeleteLine(usize),
     /// Показ/скрытие QR-панели (QR + ссылка-приглашение) в текущем чате.
@@ -318,11 +414,7 @@ impl App {
             name_draft: my_name,
             mesh,
             peers: HashMap::new(),
-            chats: vec![ChatMeta {
-                id: ChatId::System,
-                lines: Vec::new(),
-                unread: 0,
-            }],
+            chats: load_chats(),
             active_chat: 0,
             menu_open: false,
             qr_open: false,

@@ -1,0 +1,23 @@
+[package]
+name = "mc_relay"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+mc_protocol = { path = "../protocol" }
+
+tokio = { workspace = true }
+tokio-tungstenite = { workspace = true }
+futures-util = { workspace = true }
+bincode = { workspace = true }
+serde = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+sha2 = { workspace = true }
+rand = { workspace = true }
+ed25519-dalek = "3.0.0"
+
+[[bin]]
+name = "meshcall-relay"
+path = "src/main.rs"

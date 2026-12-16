@@ -280,6 +280,41 @@ pub(crate) fn icon_ghost_button(
         .into()
 }
 
+/// Кнопка-иконка с активным состоянием (toggle): при `active` — мягкая
+/// подложка. Используется для QR в шапке чата (тап открывает/закрывает).
+pub(crate) fn icon_toggle_button(
+    icon_bytes: &'static [u8],
+    icon_size: f32,
+    active: bool,
+    msg: Message,
+    s: f32,
+) -> Element<'static, Message> {
+    button(icon(icon_bytes, icon_size, s))
+        .width(px(40.0, s))
+        .height(px(40.0, s))
+        .padding(0.0)
+        .style(move |_theme: &Theme, status: button::Status| {
+            let background = if active {
+                Some(Background::Color(C_ACCENT_SOFT))
+            } else {
+                match status {
+                    button::Status::Hovered | button::Status::Pressed => {
+                        Some(Background::Color(C_SURFACE_HOVER))
+                    }
+                    _ => None,
+                }
+            };
+            button::Style {
+                background,
+                text_color: C_TEXT_SECONDARY,
+                border: Border::default().rounded(12.0 * s),
+                ..Default::default()
+            }
+        })
+        .on_press(msg)
+        .into()
+}
+
 /// Вторичная кнопка для форм/панелей.
 pub(crate) fn util_button(label: &str, msg: Message, s: f32) -> Element<'static, Message> {
     button(text(label.to_string()).size(px(13.0, s)).font(F_MEDIUM).color(C_TEXT))

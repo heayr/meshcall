@@ -7,6 +7,7 @@ P2P-звонилка/мессенджер без сервера: QUIC + DHT + LA
 Cargo.toml            workspace: crates/*, apps/voice; [patch.crates-io] iced_winit → vendor/iced_winit
 crates/protocol/      identity (188), govban (486), illicit (258), links (66), profanity (243), lib (495)
 crates/net/           lib (231), dht (556) — QUIC/P2P/DHT
+crates/relay/         mc_relay — сервер-ретранслятор (bin `meshcall-relay`, WSS на 127.0.0.1:8787) + envelope-протокол
 crates/audio/         lib.rs (242) — микрофон/воспроизведение (cpal, AAudio на Android)
 apps/voice/           GUI + оркестрация, модульная структура (см. ниже)
 src/main.rs           hello-world-заглушка (реальный вход apps/voice)
@@ -27,7 +28,8 @@ docs/design/          GPT_DESIGN_SPEC.md (источник истины), DECISI
 - `audio_ctl.rs` — `AudioCtl`: захват/воспроизведение, смена устройств.
 - `storage.rs` — config dir, идентичность, сохранённые настройки/устройства.
 - `cli.rs` — `Args`, headless `--cli`.
-- `network.rs` — `Mesh`, QUIC-соединения, discovery/DHT, приём/отправка, голос.
+- `network.rs` — `Mesh`, QUIC-соединения, discovery/DHT, приём/отправка, голос, `relay_tx`, `resend_hellos`.
+- `relay.rs` — клиентская relay-сессия: WSS-подключение, nonce-регистрация, Data-кадры, backoff 1s→30s, Ping 30s + периодический re-broadcast hello.
 - `sounds.rs` — бип уведомлений, рингтон (`bell_tone`).
 - `app.rs` — `App`, `Message`, `PeerState`, `ChatLine`, `ChatId`, `Screen`, чаты/пиры/настройки UI.
 - `invite.rs` — приглашения `meshcall:peer/group`, разбор и ручное подключение.
@@ -56,7 +58,18 @@ docs/design/          GPT_DESIGN_SPEC.md (источник истины), DECISI
 - iced-фичи: `tokio`, `qr_code`, `svg`. Ассеты вшиты `include_bytes!` из `assets/`.
 
 ## Персистентность (config dir, MESHCALL_CONFIG_DIR)
-Голые текстовые файлы: `ui_scale.txt` (0.75..2.0), `chatnames.txt` («ключ имя»), `first/last/phone.txt` (профиль), `myaddr.txt`, `dht_on.txt`, `mic_mute.txt`, `links.txt`, `profanity.txt`. **История чатов — только в памяти** (`CHAT_HISTORY_MAX = 300`).
+Голые текстовые файлы: `ui_scale.txt` (0.75..2.0), `chatnames.txt` («ключ имя»), `first/last/phone.txt` (профиль), `myaddr.txt`, `dht_on.txt`, `mic_mute.txt`, `links.txt`, `profanity.txt`, `relay.txt` (URL ретранслятора, пусто = выключен).
+**История чатов — в `chats.json`** (`SavedLine`/`SavedChat`, JSON-сериализация `ChatLine`; в memory — `CHAT_HISTORY_MAX = 300`, на диск пишется всё). Загружается при старте, persists при изменении чатов (`storage.rs`).
+
+## Ретранслятор (гибрид P2P + relay)
+Любая сеть: QUIC/P2P — оптимизация, relay — гарантированный путь. Домен `ms.nologs.website` → VPS → Traefik :443 → `wss://ms.nologs.website/relay` → relay на 127.0.0.1:8787 (наружу новых портов нет, TLS терминирует Traefik).
+- **Envelope-протокол** (`crates/relay/src/lib.rs`, bincode, на каждое WS-сообщение): клиент→сервер `RelayCtl::{Register{peer_id,pubkey,sig,nonce}, Data{to: Option<PeerId>, frame}}`; сервер→клиент `RelayEvent::{Nonce, Registered, Data{from,frame}, Offline{to}}`. Бродкаст = `Data{to: None}`. Сырые не-envelope кадры сервер молча дропает — **hello едет внутри `Data{to: None}`**.
+- **Auth регистрации**: сервер шлёт `Nonce{32B}`, клиент отвечает `Register` c `sig = identity_key.sign(peer_id||nonce)` + pubkey; сервер проверяет nonce, `sha256(pubkey)==peer_id`, подпись; провал — дроп. Сервер аутентифицирует identity → на relay-стороне Hello **не нужен** TOFU/`register_conn`, только проверка `pid == from`.
+- **Hello-флоу**: после `Registered` — свой hello-бродкаст; на чужой Hello: truncate name(64)/profile, founder-vouch → `FounderVouch`, `greeted.insert(pid)` → `PeerJoined` + unicast hello-ответ (фикс гонки регистрации), иначе `PeerRenamed`.
+- **Self-heal потерянных hello** (гонка запуска: relay регистрируется ~10 мс после старта, GUI-подписки ещё нет, `emit()` в пустой receiver молча дропает): (а) `PeerRenamed` в `update.rs` вставляет пира, если его нет (hello идемпотентен); (б) relay-сессия re-broadcast'ит hello на каждом 30s Ping-тике.
+- **`Offline{to}`**: сначала проверка `mesh.conns` (QUIC жив → игнорировать устаревшее), иначе `mark_offline`.
+- **Маршрутизация отправки**: QUIC сначала; relay-нога по тегу (Personal → `Some(target)` только без QUIC-конна; Group → `None`-бродкаст; дедуп `seen_msgs` гасит дубль); голос — без дедупа, ровно одна нога.
+- Локальный тест: `cargo run -p mc_relay -- 127.0.0.1:8787`, клиенты с `--relay ws://127.0.0.1:8787` (`--no-relay` стирает `relay.txt`).
 
 ## Сборка и тесты
 - Cargo всегда через `env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u all_proxy`.
@@ -72,3 +85,6 @@ docs/design/          GPT_DESIGN_SPEC.md (источник истины), DECISI
 - 2026-12-16: UI переделан под референс (3-колоночный layout, cyan-бабблы, карточные настройки); `OpenChat` возвращает `Screen::Chat`.
 - 2026-12-16: устранён джиттер вёрстки: баннеры/тосты — оверлей `Stack` (desktop поверх базы, compact поверх main-area под top-bar, drawer поверх тостов); фикс-слоты в `chat_row` (бейдж 20 px, right_col 56 px, ts 16 px) и в шапке чата (слот звонка 40 px у Dm всегда). Проверено на Xvfb :99: тост не сдвигает контент, клики проходят под оверлеем, после протухания тоста вёрстка = база.
 - 2026-12-16: Android APK работает на реальном устройстве: добавлен `logcat::Writer` (tracing → `__android_log_write`, tag `meshcall`, edition-2024 `unsafe extern`); APK (30M, minSdk 26) установлен и проверен скриншотами — рендер, тач, чаты, discovery. `android_logger` не нужен (это логгер crate `log`, а у нас `tracing`).
+- 2026-12-16: **Персистентность чатов** — `chats.json` в config dir, загрузка при старте + persist при изменениях. Проверено: после рестарта история восстанавливается с непрочитанными.
+- 2026-12-16: **Ретранслятор** (см. раздел выше): сервер `crates/relay/` + клиент `apps/voice/src/relay.rs`, флаг `--relay`/`--no-relay` (persist в `relay.txt`). E2E на Xvfb :99 с локальным сервером: два инстанса без QUIC-конна увидели друг друга через relay, Personal-чат доставлен (`hello relay test`), persistence подтверждён рестартом, голосовой звонок Ring→RingAck→активен→завершён прошёл целиком по relay.
+- Осталось: деплой relay на VPS (ждёт явного согласия), IME на телефоне (патчи vendor/winit Android не проверены), видео-звонки (следующая фаза после голоса).

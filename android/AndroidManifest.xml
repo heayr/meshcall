@@ -19,6 +19,7 @@
 
     <application
         android:label="MeshCall"
+        android:debuggable="true"
         android:icon="@drawable/ic_launcher"
         android:extractNativeLibs="false"
         android:usesCleartextTraffic="false">

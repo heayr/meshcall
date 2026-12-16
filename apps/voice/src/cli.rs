@@ -18,6 +18,8 @@ pub(crate) struct Args {
     pub(crate) cli: bool,
     pub(crate) mic: Option<String>,
     pub(crate) spk: Option<String>,
+    /// Relay URL (--relay / сохранённый relay.txt); --no-relay выключает.
+    pub(crate) relay: Option<String>,
 }
 
 pub(crate) fn parse_args() -> Args {
@@ -99,6 +101,19 @@ pub(crate) fn parse_args() -> Args {
         .iter()
         .position(|a| a == "--spk")
         .and_then(|i| args.get(i + 1).cloned());
+    // relay: --relay <url> запоминается в relay.txt; --no-relay стирает его.
+    let no_relay = args.iter().any(|a| a == "--no-relay");
+    let relay_cli = args
+        .iter()
+        .position(|a| a == "--relay")
+        .and_then(|i| args.get(i + 1).cloned())
+        .filter(|s| s.starts_with("ws://") || s.starts_with("wss://"));
+    if let Some(url) = &relay_cli {
+        save_device("relay.txt", Some(url));
+    } else if no_relay {
+        save_device("relay.txt", Some(""));
+    }
+    let relay = relay_cli;
     Args {
         name,
         port,
@@ -111,6 +126,7 @@ pub(crate) fn parse_args() -> Args {
         cli,
         mic,
         spk,
+        relay,
     }
 }
 

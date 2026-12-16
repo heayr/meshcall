@@ -15,9 +15,14 @@ pub(crate) fn subscription(_app: &App) -> iced::Subscription<Message> {
         iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick),
         iced::event::listen_with(window_events),
         {
-            use iced::keyboard::{Event as KeyboardEvent, Key, Modifiers};
+            use iced::keyboard::{Event as KeyboardEvent, Key, Modifiers, key::Named};
             iced::keyboard::listen().filter_map(|event| {
                 if let KeyboardEvent::KeyPressed { key, modifiers, .. } = event {
+                    if key == Key::Named(Named::BrowserBack)
+                        || key == Key::Named(Named::Escape)
+                    {
+                        return Some(Message::Back);
+                    }
                     if modifiers.contains(Modifiers::CTRL) {
                         if let Key::Character(c) = key {
                             match c.as_str() {

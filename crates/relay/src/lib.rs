@@ -1,0 +1,98 @@
+//! Протокол ретранслятора: конверты клиент <-> сервер VPS (WebSocket, bincode).
+//!
+//! Сервер маршрутизирует только по `to` (peer id) и широковещательным кадрам,
+//! не вникая в содержимое (там те же Wire::Message, что ходят по QUIC).
+//!
+//! Auth — nonce-challenge: при подключении сервер шлёт `Nonce`(32 байта),
+//! клиент отвечает `Register { peer_id, pubkey, sig, nonce }`, где
+//! `sig = identity_key.sign(peer_id || nonce)`. Сервер проверяет:
+//!   1. `sha256(pubkey) == peer_id`;
+//!   2. `IdentityKey::verify(pubkey, peer_id||nonce, sig)`.
+//! Без секретного ключа никто не зарегистрируется под чужим peer_id, и
+//! повторный Register из другой сессии невалиден (nonce другой).
+//!
+//! Фрейминг: WebSocket-сообщение = bincode-конверт целиком (границы сообщений
+//! даёт сам WS, length-префикс не нужен).
+
+use anyhow::{Result, bail};
+use bincode::Options;
+use mc_protocol::identity::IdentityKey;
+use mc_protocol::PeerId;
+use serde::{Deserialize, Serialize};
+
+/// Клиент -> сервер.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RelayCtl {
+    /// Регистрация после Nonce; `sig` — подпись над `peer_id || nonce`.
+    Register {
+        peer_id: PeerId,
+        pubkey: [u8; 32],
+        sig: Vec<u8>,
+        nonce: [u8; 32],
+    },
+    /// Кадр (bincode Wire::Message). `to = None` — broadcast всем, кроме
+    /// отправителя (hello, групповые сообщения, resend_hellos).
+    Data { to: Option<PeerId>, frame: Vec<u8> },
+}
+
+/// Сервер -> клиент.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RelayEvent {
+    /// Нонс на подключении: ответить Register'ом.
+    Nonce { nonce: [u8; 32] },
+    /// Регистрация прошла (в т.ч. после reconnect — сервер заменил сессию).
+    Registered,
+    /// Кадр от аутентифицированного пира (`from` — peer id отправителя).
+    Data { from: PeerId, frame: Vec<u8> },
+    /// Получатель был оффлайн на момент отправки (не зарегистрирован).
+    /// Клиент игнорирует, если QUIC-соединение с ним живо (устаревшее событие).
+    Offline { to: PeerId },
+}
+
+/// Лимит конверта: QUIC-кадр (64 КиБ) + накладные расходы конверта.
+pub const MAX_RELAY_LEN: usize = mc_protocol::MAX_FRAME_LEN + 4096;
+
+/// Клиент-side: собрать Register (подпись над peer_id||nonce) и закодировать.
+pub fn register_frame(key: &IdentityKey, peer_id: PeerId, nonce: [u8; 32]) -> Result<Vec<u8>> {
+    let mut payload = Vec::with_capacity(64);
+    payload.extend_from_slice(&peer_id.0);
+    payload.extend_from_slice(&nonce);
+    let sig = key.sign(&payload);
+    encode(&RelayCtl::Register {
+        peer_id,
+        pubkey: key.public(),
+        sig: sig.to_bytes().to_vec(),
+        nonce,
+    })
+}
+
+pub fn encode(e: &RelayCtl) -> Result<Vec<u8>> {
+    let b = bincode::serialize(e)?;
+    if b.len() > MAX_RELAY_LEN {
+        bail!("relay envelope too big: {}", b.len());
+    }
+    Ok(b)
+}
+
+/// Сервер-side: закодировать событие (None — не влезло в лимит).
+pub fn encode_event(e: &RelayEvent) -> Option<Vec<u8>> {
+    bincode::serialize(e).ok().filter(|b| b.len() <= MAX_RELAY_LEN)
+}
+
+pub fn decode_ctl(bytes: &[u8]) -> Result<RelayCtl> {
+    bounded_deserialize(bytes)
+}
+
+pub fn decode_event(bytes: &[u8]) -> Result<RelayEvent> {
+    bounded_deserialize(bytes)
+}
+
+fn bounded_deserialize<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    if bytes.len() > MAX_RELAY_LEN {
+        bail!("relay envelope too big: {}", bytes.len());
+    }
+    let opts = bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .with_limit(MAX_RELAY_LEN as u64);
+    Ok(opts.deserialize(bytes)?)
+}

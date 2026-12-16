@@ -18,8 +18,13 @@ path = "src/main.rs"
 mc_protocol = { path = "../../crates/protocol" }
 mc_net = { path = "../../crates/net" }
 mc_audio = { path = "../../crates/audio" }
+mc_relay = { path = "../../crates/relay" }
 
 tokio = { workspace = true }
+tokio-tungstenite = { workspace = true }
+futures-util = { workspace = true }
+serde_json = { workspace = true }
+serde = { workspace = true }
 quinn = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }

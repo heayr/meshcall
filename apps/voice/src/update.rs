@@ -9,6 +9,23 @@ use std::time::Instant;
 use mc_protocol::{illicit, links, profanity};
 
 pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
+    // Персист: чаты пишем на диск только при изменениях, переписки.
+    let dirty = matches!(
+        &msg,
+        Message::Send
+            | Message::DeleteLine(_)
+            | Message::DeleteChat
+            | Message::MeshEvent(MeshEvent::Chat { .. })
+            | Message::MeshEvent(MeshEvent::Deleted { .. })
+    );
+    let task = update_inner(app, msg);
+    if dirty {
+        persist_chats(app);
+    }
+    task
+}
+
+fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
     match msg {
         Message::InputChanged(s) => {
             app.input = s;
@@ -35,6 +52,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         ),
                         mine: false,
                     sent_at: None,
+                    sent_unix: None,
                     msg_id: None,
                     });
                     trim_chat(app);
@@ -52,6 +70,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         ),
                         mine: false,
                     sent_at: None,
+                    sent_unix: None,
                     msg_id: None,
                     });
                     trim_chat(app);
@@ -65,6 +84,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         text: "сообщение заблокировано: ссылка без разрешения юзера (разрешите отправку ссылок в меню «...»)".into(),
                         mine: false,
                     sent_at: None,
+                    sent_unix: None,
                     msg_id: None,
                     });
                     trim_chat(app);
@@ -83,6 +103,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         text,
                         mine: true,
                         sent_at: Some(Instant::now()),
+                        sent_unix: Some(now_unix()),
                         msg_id: Some(msg_id),
                     });
                     app.input.clear();
@@ -182,6 +203,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         ),
                         mine: false,
                         sent_at: None,
+                        sent_unix: None,
                         msg_id: None,
                     });
                 }
@@ -202,6 +224,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         text: format!("подключение не вышло: {e}"),
                         mine: false,
                         sent_at: None,
+                        sent_unix: None,
                         msg_id: None,
                     });
                 }
@@ -249,6 +272,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     text: format!("{name} — поручительство выдано"),
                     mine: false,
                     sent_at: None,
+                    sent_unix: None,
                     msg_id: None,
                 });
                 trim_chat_at(app, idx);
@@ -261,6 +285,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     text: format!("пир офлайн — vouche не выдан ({name})"),
                     mine: false,
                     sent_at: None,
+                    sent_unix: None,
                     msg_id: None,
                 });
                 trim_chat_at(app, idx);
@@ -404,6 +429,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         text: "ключ основателя создан — при подключении вас пометят галочкой".into(),
                         mine: false,
                     sent_at: None,
+                    sent_unix: None,
                     msg_id: None,
                     });
                     trim_chat(app);
@@ -416,6 +442,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         text: format!("не удалось создать ключ основателя: {e}"),
                         mine: false,
                     sent_at: None,
+                    sent_unix: None,
                     msg_id: None,
                     });
                     trim_chat(app);
@@ -454,6 +481,33 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             app.drawer_open = false;
             iced::Task::none()
         }
+        Message::Back => {
+            // Сначала закрываем верхний слой: QR → меню → переименование →
+            // новый чат → drawer. Затем экран настроек → чаты. В компактной
+            // оболочке «Назад» из чата открывает список чатов (drawer).
+            // В корне — сворачиваем приложение (moveTaskToBack на Android).
+            if app.qr_open {
+                app.qr_open = false;
+            } else if app.menu_open {
+                app.menu_open = false;
+            } else if app.rename_open {
+                app.rename_open = false;
+            } else if app.new_chat_open {
+                app.new_chat_open = false;
+            } else if app.drawer_open {
+                app.drawer_open = false;
+            } else if app.screen == Screen::Settings {
+                app.screen = Screen::Chat;
+            } else if matches!(
+                ui::theme::breakpoint_for(app.win_size.width),
+                ui::theme::Breakpoint::Compact | ui::theme::Breakpoint::Medium
+            ) {
+                app.drawer_open = true;
+            } else {
+                move_task_to_back();
+            }
+            iced::Task::none()
+        }
         Message::ScaleUp => {
             app.ui_scale = (app.ui_scale + 0.05).clamp(0.75, 2.0);
             save_device("ui_scale.txt", Some(&format!("{:.2}", app.ui_scale)));
@@ -489,6 +543,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                             text: format!("микрофон не переключился: {e}"),
                             mine: false,
                         sent_at: None,
+                        sent_unix: None,
                         msg_id: None,
                         });
                         trim_chat(app);
@@ -512,6 +567,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                             text: format!("динамики не переключились: {e}"),
                             mine: false,
                         sent_at: None,
+                        sent_unix: None,
                         msg_id: None,
                         });
                         trim_chat(app);
@@ -534,6 +590,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     text: "имя не может быть пустым".into(),
                     mine: false,
                 sent_at: None,
+                sent_unix: None,
                 msg_id: None,
                 });
                 trim_chat(app);
@@ -547,6 +604,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     text: format!("нельзя поставить такое имя: {reason}"),
                     mine: false,
                 sent_at: None,
+                sent_unix: None,
                 msg_id: None,
                 });
                 trim_chat(app);
@@ -564,6 +622,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     text: format!("имя сохранено: @{name} (разослано всем онлайн)"),
                     mine: false,
                 sent_at: None,
+                sent_unix: None,
                 msg_id: None,
                 });
                 trim_chat(app);
@@ -611,6 +670,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                 ),
                 mine: false,
                 sent_at: None,
+                sent_unix: None,
                 msg_id: None,
             });
             trim_chat(app);
@@ -672,6 +732,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         text: "DHT включён — ищем пиров в интернете".into(),
                         mine: false,
                         sent_at: None,
+                        sent_unix: None,
                         msg_id: None,
                     });
                     trim_chat(app);
@@ -684,6 +745,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         text: format!("DHT не включён: {e:#}"),
                         mine: false,
                         sent_at: None,
+                        sent_unix: None,
                         msg_id: None,
                     });
                     trim_chat(app);
@@ -717,6 +779,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         text: "recovery-код готов — сохрани его вместе с козырьком в надёжном месте".into(),
                         mine: false,
                     sent_at: None,
+                    sent_unix: None,
                     msg_id: None,
                     });
                     trim_chat(app);
@@ -729,6 +792,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         text: format!("экспорт не удался: {e}"),
                         mine: false,
                     sent_at: None,
+                    sent_unix: None,
                     msg_id: None,
                     });
                     trim_chat(app);
@@ -747,6 +811,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                             text: "идентичность восстановлена — Перезапусти приложение, чтобы она применилась".into(),
                             mine: false,
                         sent_at: None,
+                        sent_unix: None,
                         msg_id: None,
                         });
                         trim_chat(app);
@@ -759,6 +824,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                             text: format!("запись файлов не удалась: {e}"),
                             mine: false,
                         sent_at: None,
+                        sent_unix: None,
                         msg_id: None,
                         });
                         trim_chat(app);
@@ -772,6 +838,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         text: format!("импорт не удался: {e}"),
                         mine: false,
                     sent_at: None,
+                    sent_unix: None,
                     msg_id: None,
                     });
                     trim_chat(app);
@@ -862,6 +929,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                                     ),
                                     mine: false,
                                 sent_at: None,
+                                sent_unix: None,
                                 msg_id: None,
                                 });
                             }
@@ -902,6 +970,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                                 ),
                                 mine: false,
                             sent_at: None,
+                            sent_unix: None,
                             msg_id: None,
                             });
                             trim_chat_at(app, chat_idx);
@@ -932,6 +1001,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         text,
                         mine: false,
                         sent_at: None,
+                        sent_unix: None,
                         msg_id: Some(id),
                     });
                     trim_chat_at(app, chat_idx);
@@ -991,6 +1061,21 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                         ban_peer(app, peer_id, &name, &reason, idx);
                         return iced::Task::none();
                     }
+                    // Идемпотентный hello: если PeerJoined потерялся (GUI ещё
+                    // не подписан на события в момент приёма), повторный hello
+                    // добавляет пира.
+                    if !app.peers.contains_key(&peer_id) {
+                        app.peers.insert(
+                            peer_id,
+                            PeerState {
+                                name,
+                                last_spoke: None,
+                                is_founder: false,
+                                profile,
+                            },
+                        );
+                        return iced::Task::none();
+                    }
                     if let Some(ps) = app.peers.get_mut(&peer_id) {
                         if profile.is_some() {
                             ps.profile = profile;
@@ -1006,6 +1091,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                                     text: format!("@{old} сменил имя на @{name}"),
                                     mine: false,
                                     sent_at: None,
+                                    sent_unix: None,
                                     msg_id: None,
                                 });
                             }

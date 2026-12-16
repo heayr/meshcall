@@ -10,8 +10,18 @@ use iced::widget::{
     button, column, container, row, space, text, Column, Stack,
 };
 use iced::{
-    Alignment, Background, Border, Color, Element, Fill, Pixels, Theme,
+    Alignment, Background, Border, Color, Element, Fill, Padding, Pixels, Theme,
 };
+
+/// Отступ сверху под системную зону Android (вырез/статус-бар):
+/// NativeActivity рисует под cutout, без отступа шапка залезает под камеру.
+pub(crate) fn top_inset(s: f32) -> f32 {
+    if cfg!(target_os = "android") {
+        26.0 * s
+    } else {
+        0.0
+    }
+}
 
 pub(crate) fn view(app: &App) -> Element<'_, Message> {
     let s = app.ui_scale;
@@ -122,7 +132,12 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     } else {
         Some(
             container(Column::from_vec(top_items).spacing(px(8.0, s)))
-                .padding(8.0 * s)
+                .padding(Padding {
+                    top: 8.0 * s + top_inset(s),
+                    right: 8.0 * s,
+                    bottom: 8.0 * s,
+                    left: 8.0 * s,
+                })
                 .into(),
         )
     };
@@ -199,10 +214,15 @@ pub(crate) fn compact_shell<'a>(
                 .into()
         }
     };
-    let col = column![top_bar(app, s), main_area]
-        .spacing(px(4.0, s))
-        .width(Fill)
-        .height(Fill);
+    let col = match app.screen {
+        // У чата своя шапка в compact (бургер + аватар + название + иконки) —
+        // отдельный top-bar не нужен, экономим ~56 px на телефоне.
+        Screen::Chat => column![main_area].width(Fill).height(Fill),
+        Screen::Settings => column![top_bar(app, s), main_area]
+            .spacing(px(4.0, s))
+            .width(Fill)
+            .height(Fill),
+    };
     let content: Element<'_, Message> = container(col)
         .width(Fill)
         .height(Fill)
@@ -229,8 +249,8 @@ pub(crate) fn compact_shell<'a>(
         .into()
 }
 
-/// Top-bar Compact: бургер + заголовок экрана/чата.
-pub(crate) fn top_bar(app: &App, s: f32) -> Element<'_, Message> {
+/// Кнопка-бургер (открыть drawer) — в top-bar настроек и в шапке чата.
+pub(crate) fn burger_button(s: f32) -> Element<'static, Message> {
     let bar = move |color: Color| {
         container(space::horizontal())
             .width(px(20.0, s))
@@ -241,7 +261,7 @@ pub(crate) fn top_bar(app: &App, s: f32) -> Element<'_, Message> {
                 ..Default::default()
             })
     };
-    let burger = button(
+    button(
         column![bar(C_TEXT), bar(C_TEXT), bar(C_TEXT)]
             .spacing(px(4.5, s))
             .align_x(Alignment::Center),
@@ -263,7 +283,13 @@ pub(crate) fn top_bar(app: &App, s: f32) -> Element<'_, Message> {
             ..Default::default()
         }
     })
-    .on_press(Message::ToggleDrawer);
+    .on_press(Message::ToggleDrawer)
+    .into()
+}
+
+/// Top-bar Compact: бургер + заголовок экрана (настройки).
+pub(crate) fn top_bar(app: &App, s: f32) -> Element<'_, Message> {
+    let burger = burger_button(s);
 
     container(
         row![
@@ -277,7 +303,12 @@ pub(crate) fn top_bar(app: &App, s: f32) -> Element<'_, Message> {
         .align_y(Alignment::Center)
         .width(Fill),
     )
-    .padding([6.0 * s, 12.0 * s])
+    .padding(Padding {
+        top: 6.0 * s + top_inset(s),
+        right: 12.0 * s,
+        bottom: 6.0 * s,
+        left: 12.0 * s,
+    })
     .width(Fill)
     .style(move |_theme| container::Style {
         background: Some(Background::Color(C_PANEL)),

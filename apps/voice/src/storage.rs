@@ -2,6 +2,7 @@
 
 use crate::*;
 use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use mc_net::{gen_identity, IdentityCerts};
@@ -251,4 +252,44 @@ pub(crate) fn load_bootstraps(cli: &[String]) -> Result<Vec<SocketAddr>> {
                 .with_context(|| format!("битый bootstrap в {}", path.display()))
         })
         .collect()
+}
+
+// ─────────────── чаты: chats.json (переживают перезапуск) ───────────────
+
+/// Сохранённая строка чата (JSON в chats.json).
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SavedLine {
+    pub(crate) who: String,
+    pub(crate) ts: String,
+    pub(crate) system: bool,
+    pub(crate) text: String,
+    pub(crate) mine: bool,
+    /// unix-время отправки — только свои сообщения (окно удаления 60с).
+    pub(crate) sent_unix: Option<u64>,
+    /// Wire-id — для удаления и удалённого removal.
+    pub(crate) msg_id: Option<u64>,
+}
+
+/// Сохранённый чат: ключ (ChatId::key) -> unread + строки.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SavedChat {
+    pub(crate) key: String,
+    pub(crate) unread: u32,
+    pub(crate) lines: Vec<SavedLine>,
+}
+
+/// Загрузить чаты с диска (chats.json). None — файла нет/битый.
+pub(crate) fn load_chats_file() -> Option<Vec<SavedChat>> {
+    let dir = config_dir().ok()?;
+    let bytes = std::fs::read(dir.join("chats.json")).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Сохранить чаты на диск (chats.json). System-чат не сохраняется.
+pub(crate) fn save_chats_file(chats: &[SavedChat]) -> anyhow::Result<()> {
+    let dir = config_dir()?;
+    std::fs::create_dir_all(&dir)?;
+    let json = serde_json::to_vec(chats)?;
+    std::fs::write(dir.join("chats.json"), json)?;
+    Ok(())
 }

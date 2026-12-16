@@ -31,6 +31,7 @@ pub(crate) fn ban_peer(app: &mut App, peer_id: PeerId, name: &str, reason: &str,
                 text: format!("заблокирован аккаунт «{name}»: {reason}"),
                 mine: false,
             sent_at: None,
+            sent_unix: None,
             msg_id: None,
             });
         }

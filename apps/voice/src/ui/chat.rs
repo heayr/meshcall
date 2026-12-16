@@ -3,12 +3,13 @@
 use crate::*;
 use super::theme::*;
 use super::widgets::*;
+use super::shell::{burger_button, top_inset};
 use iced::widget::{
     button, center, column, container, qr_code, row, scrollable, space, text, text_input,
     Column, Row,
 };
 use iced::{
-    Alignment, Background, Border, Color, Element, Fill, Pixels, Theme,
+    Alignment, Background, Border, Color, Element, Fill, Padding, Pixels, Theme,
 };
 
 /// Строка чата. `max_w` — макс. ширина пузыря в spec-px (70% ленты, кап 680).
@@ -117,6 +118,10 @@ pub(crate) fn chat_line(
 }
 
 pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
+    let compact = matches!(
+        ui::theme::breakpoint_for(app.win_size.width),
+        ui::theme::Breakpoint::Compact | ui::theme::Breakpoint::Medium
+    );
     let chat_meta = &app.chats[app.active_chat];
     let chat_id = &chat_meta.id;
     let title = app.chat_title(chat_id);
@@ -151,22 +156,10 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
             .into(),
         _ => container(space::horizontal()).width(px(4.0, s)).into(),
     };
+    // QR — toggle-кнопка: тап открывает панель, повторный тап закрывает
+    // (плюс Escape и системный back — см. subscription.rs / Message::Back).
     let qr_slot: Element<'_, Message> = if chat_id.has_qr() {
-        if app.qr_open {
-            container(icon(ICON_QR, 18.0, s))
-                .width(px(40.0, s))
-                .height(px(40.0, s))
-                .center_x(px(40.0, s))
-                .center_y(px(40.0, s))
-                .style(move |_theme: &Theme| container::Style {
-                    background: Some(Background::Color(C_ACCENT_SOFT)),
-                    border: Border::default().rounded(12.0 * s),
-                    ..Default::default()
-                })
-                .into()
-        } else {
-            icon_ghost_button(ICON_QR, 18.0, Message::ToggleQr, s)
-        }
+        icon_toggle_button(ICON_QR, 18.0, app.qr_open, Message::ToggleQr, s)
     } else {
         container(space::horizontal()).width(px(4.0, s)).into()
     };
@@ -176,35 +169,50 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
     } else {
         space::horizontal().width(px(0.0, s)).into()
     };
-    let header_row = row![
-        avatar_auto(&title, 42.0, s),
-        column![
-            text(title.clone()).size(px(16.0, s)).font(F_SEMIBOLD).color(C_TEXT),
-            row![
-                dot,
-                text(status_line.to_string())
-                    .size(px(12.0, s))
-                    .color(status_color),
-            ]
-            .spacing(px(6.0, s))
-            .align_y(Alignment::Center),
+    let title_col: Element<'_, Message> = column![
+        text(title.clone()).size(px(16.0, s)).font(F_SEMIBOLD).color(C_TEXT),
+        row![
+            dot,
+            text(status_line.to_string())
+                .size(px(12.0, s))
+                .color(status_color),
         ]
-        .spacing(px(2.0, s))
-        .width(Fill),
-        call_btn,
-        qr_slot,
-        icon_ghost_button(ICON_MORE, 18.0, Message::ToggleMenu, s),
+        .spacing(px(6.0, s))
+        .align_y(Alignment::Center),
     ]
-    .spacing(px(4.0, s))
-    .align_y(Alignment::Center)
-    .width(Fill);
+    .spacing(px(2.0, s))
+    .width(Fill)
+    .into();
+
+    let mut header_cells: Vec<Element<'_, Message>> = Vec::new();
+    if compact {
+        header_cells.push(burger_button(s));
+    }
+    header_cells.push(avatar_auto(&title, if compact { 36.0 } else { 42.0 }, s));
+    header_cells.push(title_col);
+    header_cells.push(call_btn);
+    header_cells.push(qr_slot);
+    header_cells.push(icon_ghost_button(ICON_MORE, 18.0, Message::ToggleMenu, s));
+    let header_row = Row::from_vec(header_cells)
+        .spacing(px(if compact { 2.0 } else { 4.0 }, s))
+        .align_y(Alignment::Center)
+        .width(Fill);
 
     let header: Element<'_, Message> = container(
         column![header_row, subtle_rule(s)]
-            .spacing(px(12.0, s))
+            .spacing(px(if compact { 8.0 } else { 12.0 }, s))
             .width(Fill),
     )
-    .padding([12.0 * s, 20.0 * s])
+    .padding(if compact {
+        Padding {
+            top: top_inset(s) + 8.0 * s,
+            right: 12.0 * s,
+            bottom: 8.0 * s,
+            left: 10.0 * s,
+        }
+    } else {
+        Padding::from([12.0 * s, 20.0 * s])
+    })
     .width(Fill)
     .style(move |_theme| container::Style {
         background: Some(Background::Color(C_PANEL)),
@@ -386,7 +394,11 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
                                 .size(px(11.0, s))
                                 .color(Color::from_rgb(0.25, 0.25, 0.30))
                                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-                                .width(px(320.0, s)),
+                                .width(Pixels(if compact {
+                                    (app.win_size.width - 56.0).max(160.0)
+                                } else {
+                                    320.0 * s
+                                })),
                             copy_link_button("Копировать ссылку", s),
                         ]
                         .spacing(px(6.0, s))
@@ -394,7 +406,11 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
                         .width(Fill),
                     )
                     .padding(12.0 * s)
-                    .width(px(360.0, s))
+                    .width(if compact {
+                        Pixels((app.win_size.width - 20.0).max(200.0))
+                    } else {
+                        px(360.0, s)
+                    })
                     .style(move |_theme: &Theme| container::Style {
                         background: Some(Background::Color(Color::WHITE)),
                         border: Border::default().rounded(14.0 * s),
@@ -407,10 +423,6 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
         };
 
     // Ширина ленты для расчёта max-width пузыря.
-    let compact = matches!(
-        ui::theme::breakpoint_for(app.win_size.width),
-        ui::theme::Breakpoint::Compact | ui::theme::Breakpoint::Medium
-    );
     let feed_w = if compact {
         app.win_size.width - 32.0
     } else {
@@ -425,7 +437,7 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
     if let Some(r) = rename_row {
         body = body.push(
             container(r)
-                .padding([0.0, 20.0 * s])
+                .padding([0.0, if compact { 10.0 * s } else { 20.0 * s }])
                 .width(Fill),
         );
     }
@@ -471,7 +483,11 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
         .height(Fill)
         .anchor_bottom();
         container(chat)
-            .padding([20.0 * s, 24.0 * s])
+            .padding(if compact {
+                Padding::from([10.0 * s, 10.0 * s])
+            } else {
+                Padding::from([20.0 * s, 24.0 * s])
+            })
             .width(Fill)
             .height(Fill)
             .into()
@@ -481,8 +497,12 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
         body = body.push(
             container(q)
                 .width(Fill)
-                .padding([8.0 * s, 20.0 * s])
-                .align_x(iced::alignment::Horizontal::Left),
+                .padding([8.0 * s, if compact { 10.0 * s } else { 20.0 * s }])
+                .align_x(if compact {
+                    iced::alignment::Horizontal::Center
+                } else {
+                    iced::alignment::Horizontal::Left
+                }),
         );
     }
     body = body.push(feed);
@@ -492,8 +512,12 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
         let field = text_input("Написать сообщение…", &app.input)
             .on_input(Message::InputChanged)
             .on_submit(Message::Send)
-            .padding([13.0 * s, 16.0 * s])
-            .size(px(14.0, s))
+            .padding(if compact {
+                [15.0 * s, 14.0 * s]
+            } else {
+                [13.0 * s, 16.0 * s]
+            })
+            .size(px(if compact { 15.0 } else { 14.0 }, s))
             .width(Fill)
             .style(move |_theme: &Theme, status: text_input::Status| {
                 let (border_color, border_width) = match status {
@@ -526,14 +550,18 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
                 s,
             ),
         ]
-        .spacing(px(8.0, s))
+        .spacing(px(if compact { 6.0 } else { 8.0 }, s))
         .align_y(Alignment::Center)
         .width(Fill);
 
         body = body.push(
             container(
                 container(input_row)
-                    .padding([10.0 * s, 20.0 * s])
+                    .padding(if compact {
+                        Padding::from([8.0 * s, 8.0 * s])
+                    } else {
+                        Padding::from([10.0 * s, 20.0 * s])
+                    })
                     .width(Fill),
             )
             .width(Fill)

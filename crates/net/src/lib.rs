@@ -129,6 +129,15 @@ pub async fn broadcast_discover(
     if discovery_port != DISCOVERY_PORT {
         let _ = socket.send_to(msg.as_bytes(), ("255.255.255.255", DISCOVERY_PORT)).await;
     }
+    // subnet-directed broadcast: 255.255.255.255 с проводного интерфейса
+    // не маршрутизируется в Wi-Fi-подсеть (и наоборот) — шлём и на
+    // directed broadcast каждой подсети, где есть наш адрес.
+    for target in subnet_broadcasts() {
+        let _ = socket.send_to(msg.as_bytes(), (target, discovery_port)).await;
+        if discovery_port != DISCOVERY_PORT {
+            let _ = socket.send_to(msg.as_bytes(), (target, DISCOVERY_PORT)).await;
+        }
+    }
     // loopback: инстансы на одной машине (255.255.255.255 туда не ходит)
     let _ = socket.send_to(msg.as_bytes(), ("127.0.0.1", discovery_port)).await;
     if discovery_port != DISCOVERY_PORT {
@@ -179,6 +188,47 @@ fn parse_here(from: std::net::SocketAddr, rest: &str) -> Option<DiscoveredPeer> 
     })
 }
 
+/// Directed-broadcast адреса всех IPv4-подсетей, где есть наш адрес
+/// (например 192.168.3.255 для 192.168.3.23/24). Нужны, когда интерфейс
+/// проводной, а пир — в Wi-Fi-подсеть: limited broadcast (255.255.255.255)
+/// через маршрутизацию не ходит, directed broadcast — ходит внутри подсети.
+/// Источник: /proc/net/route (Linux/Android, без зависимостей; на других ОС
+/// пусто — discovery работает через limited broadcast + DHT).
+fn subnet_broadcasts() -> Vec<std::net::Ipv4Addr> {
+    let mut out = Vec::new();
+    let Ok(table) = std::fs::read_to_string("/proc/net/route") else {
+        return out;
+    };
+    for (i, line) in table.lines().skip(1).enumerate() {
+        // Destination / Gateway / Flags / … / Mask (6-я колонка), hex LE
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 6 || i == 0 {
+            continue;
+        }
+        let mask = match u32::from_str_radix(cols[5], 16) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        // /proc/net/route отдаёт mask little-endian; 0.0.0.0 и 255.255.255.255
+        // (host-маршруты) broadcast не дают.
+        let mask = u32::from_be(mask.to_le());
+        if mask == 0 || mask == 0xFFFF_FFFF {
+            continue;
+        }
+        // broadcast = network | !mask
+        let dest = match u32::from_str_radix(cols[0], 16) {
+            Ok(d) => u32::from_be(d.to_le()),
+            Err(_) => continue,
+        };
+        let b = std::net::Ipv4Addr::from(dest | !mask);
+        // не loopback, не дубликаты
+        if !b.is_loopback() && !out.contains(&b) {
+            out.push(b);
+        }
+    }
+    out
+}
+
 fn hex_decode(s: &str) -> Option<Vec<u8>> {
     if s.len() % 2 != 0 {
         return None;
@@ -209,24 +259,29 @@ pub async fn discovery_listener(
     found_tx: tokio::sync::mpsc::Sender<DiscoveredPeer>,
 ) -> Result<()> {
     let socket = tokio::net::UdpSocket::bind(("0.0.0.0", discovery_port)).await?;
-    tracing::debug!("discovery: забиндился на 0.0.0.0:{discovery_port}");
+    tracing::info!("discovery: listener забиндился на 0.0.0.0:{discovery_port}");
     let mut buf = [0u8; 4096];
     loop {
-        let (len, from) = socket.recv_from(&mut buf).await?;
-        let text = String::from_utf8_lossy(&buf[..len]);
-        tracing::debug!("discovery: {len} байт от {from}: {text}");
-        if text.starts_with("DISCOVER|") {
-            let reply = format!("HERE|{}|{}|{}", my_id.to_hex(), my_quic_port, my_cert_hex);
-            match socket.send_to(reply.as_bytes(), from).await {
-                Ok(n) => tracing::debug!("discovery: ответ {n} байт -> {from}"),
-                Err(e) => tracing::warn!("discovery: ответ не удался: {e}"),
-            }
-        } else if let Some(rest) = text.strip_prefix("HERE|") {
-            if let Some(peer) = parse_here(from, rest) {
-                if peer.id != my_id {
-                    let _ = found_tx.send(peer).await;
+        // recv_from ошибкой НЕ убиваем луп: логируем и продолжаем
+        match socket.recv_from(&mut buf).await {
+            Ok((len, from)) => {
+                let text = String::from_utf8_lossy(&buf[..len]);
+                tracing::info!("discovery: {len} байт от {from}: {text}");
+                if text.starts_with("DISCOVER|") {
+                    let reply = format!("HERE|{}|{}|{}", my_id.to_hex(), my_quic_port, my_cert_hex);
+                    match socket.send_to(reply.as_bytes(), from).await {
+                        Ok(n) => tracing::info!("discovery: ответ {n} байт -> {from}"),
+                        Err(e) => tracing::warn!("discovery: ответ не удался: {e}"),
+                    }
+                } else if let Some(rest) = text.strip_prefix("HERE|") {
+                    if let Some(peer) = parse_here(from, rest) {
+                        if peer.id != my_id {
+                            let _ = found_tx.send(peer).await;
+                        }
+                    }
                 }
             }
+            Err(e) => tracing::warn!("discovery: recv_from ошибка: {e} — продолжаю"),
         }
     }
 }

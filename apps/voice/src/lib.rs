@@ -30,6 +30,7 @@ mod events;
 mod invite;
 mod moderation;
 mod network;
+mod relay;
 mod recovery;
 mod sounds;
 mod storage;
@@ -298,8 +299,47 @@ mod logcat {
 /// (на Android AndroidApp не глобальное состояние).
 #[cfg(target_os = "android")]
 fn set_android_app(app: winit::platform::android::activity::AndroidApp) {
+    let _ = ANDROID_APP.set(app.clone());
     iced_winit::set_android_app(app);
 }
+
+#[cfg(target_os = "android")]
+static ANDROID_APP: std::sync::OnceLock<winit::platform::android::activity::AndroidApp> =
+    std::sync::OnceLock::new();
+
+/// Свернуть приложение (Android back на корневом экране): `moveTaskToBack(true)`.
+#[cfg(target_os = "android")]
+pub(crate) fn move_task_to_back() {
+    use jni::{JValue, jni_sig, jni_str, objects::JObject};
+
+    let Some(app) = ANDROID_APP.get().cloned() else {
+        return;
+    };
+    let app_for_java = app.clone();
+    app.run_on_java_main_thread(Box::new(move || {
+        let Ok(vm) = jni::JavaVM::singleton() else {
+            return;
+        };
+        let _ = vm.with_top_local_frame(|env: &mut jni::Env| -> jni::errors::Result<()> {
+            let activity = unsafe {
+                JObject::from_raw(
+                    env,
+                    app_for_java.activity_as_ptr() as jni::sys::jobject,
+                )
+            };
+            env.call_method(
+                &activity,
+                jni_str!("moveTaskToBack"),
+                jni_sig!("(Z)Z"),
+                &[JValue::Bool(true)],
+            )?;
+            Ok(())
+        });
+    }));
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn move_task_to_back() {}
 
 /// Точка входа Android: вызывается glue-кодом android-activity из
 /// `ANativeActivity_onCreate` (NativeActivity) вместо `main`.

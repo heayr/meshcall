@@ -6,6 +6,7 @@ use mc_audio::{OpusDecoder, FRAME_SAMPLES};
 use mc_net::{broadcast_discover, dial, discovery_listener, listen, DiscoveredPeer};
 use mc_protocol::identity::IdentityKey;
 use mc_protocol::{decode, encode, ChatTag, FounderVouch, Message as Wire, PeerId, Profile};
+use mc_relay::RelayCtl;
 use quinn::{Connection, Endpoint};
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
@@ -38,6 +39,8 @@ pub(crate) struct Mesh {
     pub(crate) vouch: Arc<Mutex<Option<FounderVouch>>>,
     /// Дедуп чата: peer -> уже виденные id сообщений.
     pub(crate) seen_msgs: Arc<Mutex<HashMap<PeerId, HashSet<u64>>>>,
+    /// Relay: sender WSS-конвертов (None — relay выключен).
+    pub(crate) relay_tx: Option<mpsc::Sender<RelayCtl>>,
     /// QUIC endpoint (клон): ручные dial-ы по ссылке-приглашению.
     pub(crate) endpoint: Endpoint,
     /// Мой CA-сертификат (hex): вшиваем в ссылки-приглашения — пинит пира.
@@ -75,10 +78,11 @@ impl Mesh {
                 let _ = conn.send_datagram(bytes.clone());
             }
         }
+        self.relay_chat_leg(&chat, &text, id);
         id
     }
 
-    /// Удалить своё сообщение: всем пирам, чтобы исчезло у всех.
+    /// Удалить своё сообщение: всем пирам + relay-ветка.
     pub(crate) fn send_delete(&self, chat: &ChatTag, id: u64) {
         let msg = encode(&Wire::Delete {
             from: self.my_id,
@@ -91,21 +95,83 @@ impl Mesh {
                 let _ = conn.send_datagram(bytes.clone());
             }
         }
+        if let ChatTag::Personal(p) = chat {
+            if let Some(tx) = &self.relay_tx {
+                let frame = encode(&Wire::Delete {
+                    from: self.my_id,
+                    chat: chat.clone(),
+                    id,
+                });
+                let _ = tx.try_send(RelayCtl::Data { to: Some(*p), frame });
+            }
+        }
     }
 
     /// Отправить сообщение одному пиру (звонок: Ring/RingAck/RingEnd).
-    /// false — пир оффлайн (соединений нет).
+    /// false — пир оффлайн (соединений нет и relay выключен).
     pub(crate) fn send_call_msg(&self, peer: PeerId, msg: &Wire) -> bool {
         let conns = self.conns.lock().unwrap();
-        let list = match conns.get(&peer) {
-            Some(l) => l,
+        if let Some(list) = conns.get(&peer) {
+            let bytes = bytes::Bytes::from(encode(msg));
+            for conn in list {
+                let _ = conn.send_datagram(bytes.clone());
+            }
+            return true;
+        }
+        drop(conns);
+        // нет прямого соединения — звонки идут через relay (Data с to)
+        self.relay_call_msg(peer, msg)
+    }
+
+    /// Звонковый Wire через relay; false если relay выключен.
+    fn relay_call_msg(&self, peer: PeerId, msg: &Wire) -> bool {
+        let tx = match &self.relay_tx {
+            Some(t) => t,
             None => return false,
         };
-        let bytes = bytes::Bytes::from(encode(msg));
-        for conn in list {
-            let _ = conn.send_datagram(bytes.clone());
+        let frame = encode(msg);
+        if tx
+            .try_send(RelayCtl::Data {
+                to: Some(peer),
+                frame,
+            })
+            .is_err()
+        {
+            tracing::warn!("relay: звонок не встал в очередь");
+            return false;
         }
         true
+    }
+
+    /// Leg чата через relay: личка — только если нет прямого QUIC-соединения
+    /// с получателем; группа — бродкаст Data{to: None}. Дубликаты с QUIC-веткой
+    /// гасит seen_msgs у получателя.
+    pub(crate) fn relay_chat_leg(&self, chat: &ChatTag, text: &str, id: u64) {
+        let to = match chat {
+            ChatTag::Personal(p) => {
+                if *p == self.my_id {
+                    return;
+                }
+                if self.conns.lock().unwrap().contains_key(p) {
+                    return; // есть прямой QUIC — relay не нужен
+                }
+                Some(*p)
+            }
+            ChatTag::Group(_) => None, // бродкаст всем зарегистрированным
+        };
+        let tx = match &self.relay_tx {
+            Some(t) => t,
+            None => return,
+        };
+        let frame = encode(&Wire::Chat {
+            from: self.my_id,
+            chat: chat.clone(),
+            text: text.to_string(),
+            id,
+        });
+        if tx.try_send(RelayCtl::Data { to, frame }).is_err() {
+            tracing::warn!("relay: chat-leg не встал в очередь");
+        }
     }
 
     /// Позвонить пиру (Ring).
@@ -138,6 +204,19 @@ impl Mesh {
                 let _ = conn.send_datagram(bytes::Bytes::from(msg.clone()));
             }
             return true;
+        }
+        drop(conns);
+        // нет прямого соединения — vouche через relay
+        if let Some(tx) = &self.relay_tx {
+            if tx
+                .try_send(RelayCtl::Data {
+                    to: Some(target),
+                    frame: msg,
+                })
+                .is_ok()
+            {
+                return true;
+            }
         }
         false
     }
@@ -183,11 +262,16 @@ impl Mesh {
 
     /// Разослать свежий Hello всем текущим соединениям (после создания creator.key).
     pub(crate) fn resend_hellos(&self) {
-        let bytes = bytes::Bytes::from(self.hello_bytes());
+        let hello = self.hello_bytes();
+        let bytes = bytes::Bytes::from(hello.clone());
         for list in self.conns.lock().unwrap().values() {
             for conn in list {
                 let _ = conn.send_datagram(bytes.clone());
             }
+        }
+        // relay-бродкаст: hello видят и relay-only пиры
+        if let Some(tx) = &self.relay_tx {
+            let _ = tx.try_send(RelayCtl::Data { to: None, frame: hello });
         }
     }
 }
@@ -208,30 +292,130 @@ pub(crate) fn drop_conn(mesh: &Mesh, peer_id: PeerId, conn: &Arc<Connection>) {
         list.retain(|c| !Arc::ptr_eq(c, conn));
         if list.is_empty() {
             conns.remove(&peer_id);
-            mesh.greeted.lock().unwrap().remove(&peer_id);
-            // Пир исчез — звонок/входящий ринг с ним закончились.
-            let was_calling = {
-                let mut call = mesh.call.lock().unwrap();
-                let was = *call == Some(peer_id);
-                if was {
-                    *call = None;
-                }
-                was
-            };
-            let was_incoming = {
-                let mut inc = mesh.incoming.lock().unwrap();
-                let was = *inc == Some(peer_id);
-                if was {
-                    *inc = None;
-                }
-                was
-            };
-            if was_calling || was_incoming {
-                emit(MeshEvent::RingEnd { from: peer_id });
-            }
-            emit(MeshEvent::PeerLeft { peer_id });
+            drop(conns);
+            mark_offline(mesh, peer_id);
         }
     }
+}
+
+/// Пир оффлайн (все соединения упали или relay сказал Offline): чистим
+/// greeted, рвём звонок/входящий, эмитим PeerLeft.
+pub(crate) fn mark_offline(mesh: &Mesh, peer_id: PeerId) {
+    mesh.greeted.lock().unwrap().remove(&peer_id);
+    // Пир исчез — звонок/входящий ринг с ним закончились.
+    let was_calling = {
+        let mut call = mesh.call.lock().unwrap();
+        let was = *call == Some(peer_id);
+        if was {
+            *call = None;
+        }
+        was
+    };
+    let was_incoming = {
+        let mut inc = mesh.incoming.lock().unwrap();
+        let was = *inc == Some(peer_id);
+        if was {
+            *inc = None;
+        }
+        was
+    };
+    if was_calling || was_incoming {
+        emit(MeshEvent::RingEnd { from: peer_id });
+    }
+    emit(MeshEvent::PeerLeft { peer_id });
+}
+
+// ─────────────── dispatch: общий для QUIC-ридера и relay-сессии ───────────────
+
+/// Chat: дедуп по (from, id) — QUIC и relay могут доставить дубликаты.
+pub(crate) fn handle_chat(mesh: &Mesh, from: PeerId, chat: ChatTag, text: String, id: u64) {
+    let mut seen = mesh.seen_msgs.lock().unwrap();
+    if seen.entry(from).or_default().insert(id) {
+        if seen.len() > 5000 {
+            seen.clear();
+        }
+        emit(MeshEvent::Chat { from, chat, text, id });
+    }
+}
+
+pub(crate) fn handle_delete(mesh: &Mesh, from: PeerId, chat: ChatTag, id: u64) {
+    // mesh нужен для future-логики (offline-check); пока только emit.
+    let _ = mesh;
+    emit(MeshEvent::Deleted { from, chat, id });
+}
+
+/// Vouch от основателя: проверяем подпись, сохраняем, рассылаем свежие hello.
+pub(crate) fn handle_vouch(mesh: &Mesh, v: FounderVouch) {
+    if v.target == mesh.my_id && v.verify() {
+        let fresh = mesh
+            .vouch
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|old| old.ts != v.ts)
+            .unwrap_or(true);
+        *mesh.vouch.lock().unwrap() = Some(v);
+        if fresh {
+            save_vouch(mesh.vouch.lock().unwrap().as_ref().unwrap());
+            mesh.resend_hellos();
+            tracing::info!("основатель выдал нам галочку ✅");
+        }
+    }
+}
+
+/// Входящий Ring: если занято — сразу RingEnd (send_ring_end сам выбирает
+/// QUIC-или-relay).
+pub(crate) fn handle_ring(mesh: &Mesh, from: PeerId) {
+    let mut inc = mesh.incoming.lock().unwrap();
+    if inc.is_none() {
+        *inc = Some(from);
+        drop(inc);
+        emit(MeshEvent::Ring { from });
+    } else {
+        drop(inc);
+        let _ = mesh.send_ring_end(from);
+    }
+}
+
+pub(crate) fn handle_ring_ack(mesh: &Mesh, from: PeerId) {
+    // Состояние call ставит UI и только если это ответ на НАШ звонок.
+    let _ = mesh;
+    emit(MeshEvent::RingAck { from });
+}
+
+/// Звонок закончен/отклонён — чистим состояние.
+pub(crate) fn handle_ring_end(mesh: &Mesh, from: PeerId) {
+    let mut call = mesh.call.lock().unwrap();
+    if *call == Some(from) {
+        *call = None;
+    }
+    drop(call);
+    let mut inc = mesh.incoming.lock().unwrap();
+    if *inc == Some(from) {
+        *inc = None;
+    }
+    emit(MeshEvent::RingEnd { from });
+}
+
+/// Голос: играем только собеседника в активном звонке.
+pub(crate) async fn handle_voice(
+    mesh: &Mesh,
+    from: PeerId,
+    payload: &[u8],
+    decoder: &mut OpusDecoder,
+    buf: &mut [f32],
+) {
+    let call = *mesh.call.lock().unwrap();
+    if call != Some(from) {
+        return; // нет звонка или чужой голос — молча дропаем
+    }
+    tracing::debug!("voice: принял {} байт от {}", payload.len(), short_id(from));
+    if let Ok(n) = decoder.decode(payload, buf) {
+        // sender клонируем до await — MutexGuard не Send
+        let tx = mesh.out_tx.lock().unwrap().clone();
+        let _ = tx.send(buf[..n].to_vec()).await;
+    }
+    emit(MeshEvent::Voice { from });
 }
 
 // ─────────────── сеть: вся сетевая машина живёт здесь ───────────────
@@ -240,7 +424,7 @@ pub(crate) async fn setup(args: Args) -> Result<Mesh> {
     let (my_id, certs, identity_key) = load_identity()?;
     // в discovery передаётся CA-сертификат (якорь доверия), не leaf
     let cert_hex = hex_encode(&certs.ca_cert_der);
-    tracing::info!("я: {} [{my_id}], QUIC-порт {}", args.name, args.port);
+    tracing::info!("я: {} [{my_id}], QUIC-порт {}, discovery-порт {} (build: heartbeat)", args.name, args.port, args.discovery_port);
 
     let endpoint = listen(args.port, certs.leaf_cert_der.clone(), certs.leaf_key_der.clone())?;
 
@@ -303,7 +487,7 @@ pub(crate) async fn setup(args: Args) -> Result<Mesh> {
     // Создаём ДО Mesh — mesh держит клин (dht_found_tx), чтобы канал жил вечно.
     let (found_tx, mut found_rx) = mpsc::channel::<DiscoveredPeer>(32);
 
-    let mesh = Mesh {
+    let mut mesh = Mesh {
         conns: Arc::new(Mutex::new(HashMap::new())),
         addr_peer: Arc::new(Mutex::new(HashMap::new())),
         cert_peer: Arc::new(Mutex::new(HashMap::new())),
@@ -318,6 +502,7 @@ pub(crate) async fn setup(args: Args) -> Result<Mesh> {
         creator: load_creator_key().map(Arc::new),
         vouch: Arc::new(Mutex::new(load_vouch())),
         seen_msgs: Arc::new(Mutex::new(HashMap::new())),
+        relay_tx: None,
         profile: Arc::new(Mutex::new(load_profile())),
         call: Arc::new(Mutex::new(None)),
         incoming: Arc::new(Mutex::new(None)),
@@ -328,10 +513,37 @@ pub(crate) async fn setup(args: Args) -> Result<Mesh> {
         dht_found_tx: found_tx.clone(),
     };
 
+    // relay (WSS через Traefik :443): гарантированный путь, когда нет
+    // прямого QUIC-соединения. URL: --relay или сохранённый relay.txt.
+    let relay_url = args.relay.clone().or_else(|| {
+        read_saved_device("relay.txt")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    });
+    if let Some(url) = relay_url {
+        let (tx, rx) = mpsc::channel::<RelayCtl>(128);
+        mesh.relay_tx = Some(tx); // ДО clone — иначе сессия живёт без sender
+        crate::relay::spawn(mesh.clone(), &url, rx);
+        tracing::info!("relay: {url}");
+    }
+
     // уровень микрофона -> события UI (throttled в capture до 10 Гц)
     tokio::spawn(async move {
         while let Some(level) = level_rx.recv().await {
             emit(MeshEvent::MicLevel(level));
+        }
+    });
+
+    // heartbeat: доказывает, что runtime жив и поллит таски. На телефоне был
+    // случай: сокеты открыты (uid в /proc/net/udp), но пакеты дропаются —
+    // таски не читают, runtime замирает. heartbeat в logcat = runtime жив.
+    tokio::spawn(async {
+        let mut n = 0u32;
+        let mut tick = tokio::time::interval(Duration::from_secs(5));
+        loop {
+            tick.tick().await;
+            n += 1;
+            tracing::info!("net: heartbeat #{n}");
         }
     });
 
@@ -356,6 +568,7 @@ pub(crate) async fn setup(args: Args) -> Result<Mesh> {
         let endpoint = endpoint.clone();
         let mesh_in = mesh.clone();
         tokio::spawn(async move {
+            tracing::info!("net: QUIC acceptor запущен");
             loop {
                 let incoming = match endpoint.accept().await {
                     Some(i) => i,
@@ -425,6 +638,7 @@ pub(crate) async fn setup(args: Args) -> Result<Mesh> {
                             )
                             .await
                             {
+                                tracing::info!("dialer: rebroadcast — найдено {} пиров", peers.len());
                                 for peer in peers {
                                     try_dial(&mesh_d, &endpoint, &peer, &mut seen).await;
                                 }
@@ -446,15 +660,18 @@ pub(crate) async fn setup(args: Args) -> Result<Mesh> {
                                     seq: 0,
                                     payload: pkt,
                                 });
-                                let bytes = bytes::Bytes::from(msg);
                                 // Голос только в звонке: без активного звонка кадры дропаем.
                                 let call = *mesh_d.call.lock().unwrap();
                                 if let Some(peer) = call {
                                     tracing::debug!("voice: {} байт -> звонок {}", pkt_len, short_id(peer));
                                     if let Some(list) = mesh_d.conns.lock().unwrap().get(&peer) {
+                                        let bytes = bytes::Bytes::from(msg.clone());
                                         for conn in list {
                                             let _ = conn.send_datagram(bytes.clone());
                                         }
+                                    } else if let Some(tx) = &mesh_d.relay_tx {
+                                        // Нет прямого соединения — голос через relay.
+                                        let _ = tx.try_send(RelayCtl::Data { to: Some(peer), frame: msg });
                                     }
                                 }
                                 // нет звонка — молча дропаем, никто ничего не слышит
@@ -579,98 +796,38 @@ pub(crate) fn spawn_reader(mesh: Mesh, conn: Arc<Connection>) {
                         if Some(from) != peer_id {
                             continue; // чужой from — дроп
                         }
-                        // дедуп: одна и та же фраза может прийти дубликатами.
-                        let mut seen = mesh.seen_msgs.lock().unwrap();
-                        if seen.entry(from).or_default().insert(id) {
-                            if seen.len() > 5000 {
-                                seen.clear();
-                            }
-                            emit(MeshEvent::Chat { from, chat, text, id });
-                        }
+                        handle_chat(&mesh, from, chat, text, id);
                     }
                     Ok(Wire::Delete { from, chat, id }) => {
                         if Some(from) != peer_id {
                             continue; // чужой from — дроп
                         }
-                        emit(MeshEvent::Deleted { from, chat, id });
+                        handle_delete(&mesh, from, chat, id);
                     }
-                    Ok(Wire::Vouch { v }) => {
-                        // Основатель пометил нас: проверяем подпись и привязку,
-                        // сохраняем на диск и рассылаем свежие hello со ✅.
-                        if v.target == mesh.my_id && v.verify() {
-                            let fresh = mesh
-                                .vouch
-                                .lock()
-                                .unwrap()
-                                .as_ref()
-                                .map(|old| old.ts != v.ts)
-                                .unwrap_or(true);
-                            *mesh.vouch.lock().unwrap() = Some(v);
-                            if fresh {
-                                save_vouch(mesh.vouch.lock().unwrap().as_ref().unwrap());
-                                mesh.resend_hellos();
-                                tracing::info!("основатель выдал нам галочку ✅");
-                            }
-                        }
-                    }
+                    Ok(Wire::Vouch { v }) => handle_vouch(&mesh, v),
                     Ok(Wire::Ring { from }) => {
                         if Some(from) != peer_id {
                             continue; // чужой from — дроп
                         }
-                        // Входящий звонок: первый ринг выигрывает. Если уже
-                        // занято (наш звонок/другой ринг) — сразу шлём RingEnd,
-                        // чтобы звонящий не висел в ожидании.
-                        let mut inc = mesh.incoming.lock().unwrap();
-                        if inc.is_none() {
-                            *inc = Some(from);
-                            drop(inc);
-                            emit(MeshEvent::Ring { from });
-                        } else {
-                            drop(inc);
-                            let _ = conn.send_datagram(bytes::Bytes::from(
-                                encode(&Wire::RingEnd { from: mesh.my_id }),
-                            ));
-                        }
+                        handle_ring(&mesh, from);
                     }
                     Ok(Wire::RingAck { from }) => {
                         if Some(from) != peer_id {
                             continue; // чужой from — дроп
                         }
-                        // Состояние call ставит UI и только если это ответ на НАШ звонок.
-                        emit(MeshEvent::RingAck { from });
+                        handle_ring_ack(&mesh, from);
                     }
                     Ok(Wire::RingEnd { from }) => {
                         if Some(from) != peer_id {
                             continue; // чужой from — дроп
                         }
-                        // Звонок закончен/отклонён — чистим состояние.
-                        let mut call = mesh.call.lock().unwrap();
-                        if *call == Some(from) {
-                            *call = None;
-                        }
-                        drop(call);
-                        let mut inc = mesh.incoming.lock().unwrap();
-                        if *inc == Some(from) {
-                            *inc = None;
-                        }
-                        emit(MeshEvent::RingEnd { from });
+                        handle_ring_end(&mesh, from);
                     }
                     Ok(Wire::VoiceFrame { from, payload, .. }) => {
                         if Some(from) != peer_id {
                             continue; // чужой from — дроп
                         }
-                        // Играем только голос собеседника в активном звонке.
-                        let call = *mesh.call.lock().unwrap();
-                        if call != Some(from) {
-                            continue; // нет звонка или чужой голос — молча дропаем
-                        }
-                        tracing::debug!("voice: принял {} байт от {}", payload.len(), short_id(from));
-                        if let Ok(n) = decoder.decode(&payload, &mut buf) {
-                            // sender клонируем до await — MutexGuard не Send
-                            let tx = mesh.out_tx.lock().unwrap().clone();
-                            let _ = tx.send(buf[..n].to_vec()).await;
-                        }
-                        emit(MeshEvent::Voice { from });
+                        handle_voice(&mesh, from, &payload, &mut decoder, &mut buf).await;
                     }
                     Err(e) => tracing::debug!("decode: {e}"),
                 },

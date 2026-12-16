@@ -4,12 +4,13 @@ use crate::*;
 use std::collections::HashMap;
 use super::theme::*;
 use super::widgets::*;
+use super::shell::top_inset;
 use iced::widget::{
     button, column, container, image, progress_bar, row,
     scrollable, space, text, text_input, Column, Row,
 };
 use iced::{
-    Alignment, Background, Border, Color, Element, Fill, Pixels, Theme,
+    Alignment, Background, Border, Color, Element, Fill, Padding, Pixels, Theme,
 };
 
 fn truncate_chars(src: &str, max: usize) -> String {
@@ -154,6 +155,7 @@ fn chat_row(
     active: bool,
     idx: usize,
     s: f32,
+    touch: bool,
 ) -> Element<'static, Message> {
     // Бейдж всегда в фикс-слоте 20 px — right_col не меняет ширину при
     // появлении непрочитанных (preview не переносится, высота строки стабильна).
@@ -214,7 +216,10 @@ fn chat_row(
         .align_y(Alignment::Center)
         .width(Fill),
     )
-    .padding([8.0 * s, 8.0 * s])
+    .padding([
+        if touch { 12.0 } else { 8.0 } * s,
+        8.0 * s,
+    ])
     .width(Fill)
     .on_press(Message::OpenChat(idx))
     .style(move |_theme: &Theme, status: button::Status| {
@@ -234,7 +239,7 @@ fn chat_row(
     .into()
 }
 
-fn peer_row(ps: &PeerState, id: PeerId, dup: bool, s: f32) -> Element<'static, Message> {
+fn peer_row(ps: &PeerState, id: PeerId, dup: bool, s: f32, touch: bool) -> Element<'static, Message> {
     let speaking = ps.last_spoke.is_some();
     let mut name = ps.name.clone();
     if dup {
@@ -307,7 +312,10 @@ fn peer_row(ps: &PeerState, id: PeerId, dup: bool, s: f32) -> Element<'static, M
         .width(Fill)
         .align_y(Alignment::Center),
     )
-    .padding([7.0 * s, 8.0 * s])
+    .padding([
+        if touch { 12.0 } else { 7.0 } * s,
+        8.0 * s,
+    ])
     .width(Fill)
     .on_press(Message::OpenDm(id))
     .style(move |_theme: &Theme, status: button::Status| button::Style {
@@ -423,8 +431,14 @@ fn new_chat_panel(app: &App, s: f32) -> Element<'_, Message> {
 // ─────────────── колонка чатов ───────────────
 
 pub(crate) fn chat_list_panel(app: &App, s: f32, width: Pixels) -> Element<'_, Message> {
-    // Шапка: мой аватар + имя + подпись, справа «+».
-    let header = row![
+    // Сенсорный режим (Compact/Medium): крупнее строки и поля, шестерёнка
+    // настроек в шапке (в drawer рейки нет).
+    let touch = matches!(
+        ui::theme::breakpoint_for(win_size_width(app)),
+        ui::theme::Breakpoint::Compact | ui::theme::Breakpoint::Medium
+    );
+    // Шапка: мой аватар + имя + подпись, справа «+» и (на сенсоре) настройки.
+    let mut header_cells: Vec<Element<'_, Message>> = vec![
         avatar_auto(&app.my_name, 40.0, s),
         column![
             text(truncate_chars(&app.my_name, 18))
@@ -441,12 +455,22 @@ pub(crate) fn chat_list_panel(app: &App, s: f32, width: Pixels) -> Element<'_, M
             ],
         ]
         .spacing(px(1.0, s))
-        .width(Fill),
+        .width(Fill)
+        .into(),
         icon_ghost_button(ICON_PLUS, 18.0, Message::ToggleNewChat, s),
-    ]
-    .spacing(px(10.0, s))
-    .align_y(Alignment::Center)
-    .width(Fill);
+    ];
+    if touch {
+        header_cells.push(icon_ghost_button(
+            ICON_NAV_SETTINGS,
+            18.0,
+            Message::SwitchScreen(Screen::Settings),
+            s,
+        ));
+    }
+    let header = Row::from_vec(header_cells)
+        .spacing(px(if touch { 4.0 } else { 10.0 }, s))
+        .align_y(Alignment::Center)
+        .width(Fill);
 
     // Поиск.
     let search = container(
@@ -454,8 +478,8 @@ pub(crate) fn chat_list_panel(app: &App, s: f32, width: Pixels) -> Element<'_, M
             icon(ICON_SEARCH, 16.0, s),
             text_input("Поиск чатов и людей…", &app.search_query)
                 .on_input(Message::SearchChanged)
-                .padding([9.0 * s, 8.0 * s])
-                .size(px(13.0, s))
+                .padding(if touch { [12.0 * s, 8.0 * s] } else { [9.0 * s, 8.0 * s] })
+                .size(px(if touch { 14.0 } else { 13.0 }, s))
                 .width(Fill)
                 .style(move |_theme: &Theme, _status: text_input::Status| {
                     iced::widget::text_input::Style {
@@ -473,7 +497,7 @@ pub(crate) fn chat_list_panel(app: &App, s: f32, width: Pixels) -> Element<'_, M
         .width(Fill),
     )
     .width(Fill)
-    .height(px(40.0, s))
+    .height(px(if touch { 48.0 } else { 40.0 }, s))
     .padding([0.0, 10.0 * s])
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(C_SURFACE_INPUT)),
@@ -529,6 +553,7 @@ pub(crate) fn chat_list_panel(app: &App, s: f32, width: Pixels) -> Element<'_, M
                     i == app.active_chat,
                     i,
                     s,
+                    touch,
                 )
             })
             .collect();
@@ -600,7 +625,7 @@ pub(crate) fn chat_list_panel(app: &App, s: f32, width: Pixels) -> Element<'_, M
             }
             for (pid, ps) in peers.iter() {
                 let dup = counts.get(&ps.name.to_lowercase()).copied().unwrap_or(0) > 1;
-                middle.push(peer_row(ps, **pid, dup, s));
+                middle.push(peer_row(ps, **pid, dup, s, touch));
             }
         }
         middle.push(section_label(&format!("ЧАТЫ · {}", chat_rows.len()), s));
@@ -688,24 +713,27 @@ pub(crate) fn chat_list_panel(app: &App, s: f32, width: Pixels) -> Element<'_, M
     .into()
 }
 
-/// Compact-drawer: рейка + список чатов внутри заданной ширины.
+/// Compact-drawer: только список чатов во всю ширину (без рейки —
+/// настройки открываются шестерёнкой в шапке списка).
 pub(crate) fn drawer_sidebar(app: &App, s: f32, width: f32) -> Element<'_, Message> {
-    let rail_w = 56.0 * s;
-    let list_w = Pixels((width - rail_w).max(180.0));
-    container(
-        row![
-            rail(app, s, rail_w),
-            chat_list_panel(app, s, list_w),
-        ]
-        .width(Fill)
-        .height(Fill),
-    )
-    .width(Pixels(width))
-    .height(Fill)
-    .style(move |_theme| container::Style {
-        background: Some(Background::Color(C_PANEL)),
-        border: Border::default().width(px(1.0, s)).color(C_BORDER),
-        ..Default::default()
-    })
-    .into()
+    container(chat_list_panel(app, s, Pixels(width)))
+        .width(Pixels(width))
+        .height(Fill)
+        .padding(Padding {
+            top: top_inset(s),
+            ..Default::default()
+        })
+        .style(move |_theme| container::Style {
+            background: Some(Background::Color(C_PANEL)),
+            border: Border::default()
+                .width(px(1.0, s))
+                .color(C_BORDER)
+                .rounded(iced::border::Radius::new(px(0.0, s)).top_right(px(16.0, s)).bottom_right(px(16.0, s))),
+            ..Default::default()
+        })
+        .into()
+}
+
+fn win_size_width(app: &App) -> f32 {
+    app.win_size.width
 }
