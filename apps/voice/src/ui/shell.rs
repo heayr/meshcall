@@ -232,21 +232,47 @@ pub(crate) fn compact_shell<'a>(
         })
         .into();
 
-    if !app.drawer_open {
-        return content;
-    }
+    // Нижняя навигационная панель (Telegram-style): 3 таба внизу экрана.
+    let bottom_bar: Element<'_, Message> = container(
+        row![
+            bottom_tab_button(app.bottom_tab == 0, 0, s),
+            bottom_tab_button(app.bottom_tab == 1, 1, s),
+            bottom_tab_button(app.bottom_tab == 2, 2, s),
+        ]
+        .spacing(px(2.0, s))
+        .align_y(Alignment::Center)
+    )
+    .width(Fill)
+    .height(px(44.0, s))
+    .style(move |_theme: &Theme| container::Style {
+        background: Some(Background::Color(C_SURFACE_RAISED)),
+        ..Default::default()
+    })
+    .into();
 
-    let drawer_w =
-        ui::theme::DRAWER_MAX.min(ui::theme::DRAWER_WIDTH_FRACTION * app.win_size.width);
-    Stack::from_vec(vec![content])
+    if !app.drawer_open {
+        // Возвращаем контент с нижней панелью внизу экрана.
+        Stack::from_vec(vec![
+            content,
+            container(bottom_bar).width(Fill).height(Fill).into(),
+        ])
         .width(Fill)
         .height(Fill)
-        .push(
-            row![drawer_sidebar(app, s, drawer_w), scrim()]
-                .width(Fill)
-                .height(Fill),
-        )
         .into()
+    } else {
+        //Drawer открыт — нижняя панель под drawer'ом.
+        let drawer_w =
+            ui::theme::DRAWER_MAX.min(ui::theme::DRAWER_WIDTH_FRACTION * app.win_size.width);
+        Stack::from_vec(vec![content])
+            .width(Fill)
+            .height(Fill)
+            .push(
+                row![drawer_sidebar(app, s, drawer_w), scrim()]
+                    .width(Fill)
+                    .height(Fill),
+            )
+            .into()
+    }
 }
 
 /// Кнопка-бургер (открыть drawer) — в top-bar настроек и в шапке чата.
@@ -342,4 +368,40 @@ pub(crate) fn screen_title(app: &App) -> String {
             None => "Чат".to_string(),
         },
     }
+}
+
+/// Кнопка нижнего таба (Telegram-style).
+fn bottom_tab_button(
+    is_active: bool,
+    tab_index: usize,
+    s: f32,
+) -> Element<'static, Message> {
+    let labels = ["Чаты", "Группы", "Настройки"];
+    let active_bg = Color::from_rgb(0.12, 0.28, 0.20);
+    let inactive_bg = Color::from_rgb(0.0, 0.0, 0.0);
+    let active_fg = Color::from_rgb(0.18, 0.88, 0.34);
+    let inactive_fg = Color::from_rgb(0.6, 0.6, 0.6);
+
+    button(
+        text(labels[tab_index].to_string())
+            .size(px(11.0, s))
+            .color(if is_active { active_fg } else { inactive_fg }),
+    )
+    .width(Fill)
+    .height(px(44.0, s))
+    .style(move |_theme: &Theme, status: button::Status| {
+        let (background, text_color) = if is_active {
+            (active_bg, active_fg)
+        } else {
+            (inactive_bg, inactive_fg)
+        };
+        button::Style {
+            background: Some(Background::Color(background)),
+            text_color,
+            border: Border::default().rounded(0.0),
+            ..Default::default()
+        }
+    })
+    .on_press(Message::BottomTabSelected(tab_index))
+    .into()
 }

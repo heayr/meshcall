@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Manifest для Android-сборки meshcall (NativeActivity, без Kotlin/Java).
+  Manifest для Android-сборки meshcall.
 
-  Собирается не Gradle, а android/build-apk.sh: aapt2 link + zip + zipalign
-  + apksigner. .so кладёт cargo-ndk (см. шаг 1 в скрипте).
+  Activity — MeshActivity ( extends NativeActivity, Java JNI-мост IME:
+  невидимый фокусируемый MeshEdit + commitText/delete/editor-action → Rust).
+  Собирается не Gradle, а android/build-apk.sh: javac+d8 → classes.dex,
+  cargo-ndk → libmeshcall.so, aapt2 link + zip + zipalign + apksigner.
 
   minSdk 26 обязателен: cpal использует AAudio (libaaudio.so есть в NDK
   только начиная с API 26).
@@ -25,11 +27,13 @@
         android:usesCleartextTraffic="false">
 
         <activity
-            android:name="android.app.NativeActivity"
+            android:name=".MeshActivity"
+            android:launchMode="singleTop"
             android:screenOrientation="fullSensor"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|density|uiMode"
             android:exported="true"
-            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+            android:windowSoftInputMode="stateHidden|adjustResize"
+            android:theme="@android:style/Theme.Black.NoTitleBar">
 
             <!-- Имя грузимой библиотеки: libmeshcall.so (cdylib из apps/voice). -->
             <meta-data

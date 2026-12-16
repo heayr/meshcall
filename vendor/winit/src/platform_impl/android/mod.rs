@@ -6,9 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use android_activity::input::{
-    ImeOptions, InputEvent, InputType, KeyAction, Keycode, MotionAction, TextInputAction,
-};
+use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction, TextInputAction};
 use android_activity::{
     AndroidApp, AndroidAppWaker, ConfigurationRef, InputStatus, MainEvent, Rect,
 };
@@ -39,6 +37,46 @@ static HAS_FOCUS: AtomicBool = AtomicBool::new(true);
 /// Последний полный текст поля, пришедший из Android IME (`TextEvent` несёт
 /// всё содержимое поля, а не дельту). Сравниваем и шлём iced только дельту.
 static IME_TEXT: Mutex<String> = Mutex::new(String::new());
+
+/// Показать/спрятать софт-клавиатуру через статические методы
+/// `org.meshcall.MeshActivity.showKeyboard()/hideKeyboard()`.
+///
+/// Почему Java main thread: native-потоки не могут найти классы приложения
+/// через FindClass (см. документацию `jni::Env::load_class`), а у главного
+/// потока TCCL — PathClassLoader приложения. `run_on_java_main_thread`
+/// гарантирует исполнение на main thread; `with_top_local_frame` создаёт
+/// JNI-фрейм (нужен для `assert_top` в call_static_method).
+fn ime_java_call(app: &AndroidApp, show: bool) {
+    app.run_on_java_main_thread(Box::new(move || {
+        let vm = match jni::JavaVM::singleton() {
+            Ok(vm) => vm,
+            Err(e) => {
+                warn!("ime: JavaVM::singleton: {e}");
+                return;
+            }
+        };
+        let _ = vm.with_top_local_frame(|env: &mut jni::Env<'_>| -> jni::errors::Result<()> {
+            let class = env.load_class(jni::jni_str!("org.meshcall.MeshActivity"))?;
+            // jni_str! требует литералы — два отдельных sites для show/hide.
+            if show {
+                let _ = env.call_static_method(
+                    &class,
+                    jni::jni_str!("showKeyboard"),
+                    jni::jni_sig!("()V"),
+                    &[],
+                )?;
+            } else {
+                let _ = env.call_static_method(
+                    &class,
+                    jni::jni_str!("hideKeyboard"),
+                    jni::jni_sig!("()V"),
+                    &[],
+                )?;
+            }
+            Ok(())
+        });
+    }));
+}
 
 /// Returns the minimum `Option<Duration>`, taking into account that `None`
 /// equates to an infinite timeout, not a zero timeout (so can't just use
@@ -1016,23 +1054,20 @@ impl Window {
 
     pub fn set_ime_cursor_area(&self, _position: Position, _size: Size) {}
 
-    pub fn set_ime_allowed(&self, allowed: bool) {
-        if allowed {
-            // Android по умолчанию даёт IME тип TYPE_NULL (ввод невозможен,
-            // Gboard не шлёт TextEvent) — явно ставим текстовый класс.
-            self.app.set_ime_editor_info(
-                InputType::TYPE_CLASS_TEXT,
-                TextInputAction::Done,
-                ImeOptions::empty(),
-            );
-            self.app.show_soft_input(true);
-        } else {
-            *IME_TEXT.lock().unwrap() = String::new();
-            self.app.hide_soft_input(true);
-        }
-    }
 
     pub fn set_ime_purpose(&self, _purpose: ImePurpose) {}
+
+    pub fn set_ime_allowed(&self, allowed: bool) {
+        // При скрытии сбрасываем буфер IME_TEXT (иначе следующий показ
+        // пришлёт "дельту" от старого полного текста).
+        if !allowed {
+            *IME_TEXT.lock().unwrap() = String::new();
+        }
+        // Показ/скрытие — через Java MeshActivity ( JNI-мост; 1x1 MeshEdit
+        // на DecorView даёт IME InputConnection, EditorInfo ставит сам Java-код).
+        ime_java_call(&self.app, allowed);
+    }
+
 
     pub fn focus_window(&self) {}
 

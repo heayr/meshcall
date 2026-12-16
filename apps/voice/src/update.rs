@@ -17,6 +17,8 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             | Message::DeleteChat
             | Message::MeshEvent(MeshEvent::Chat { .. })
             | Message::MeshEvent(MeshEvent::Deleted { .. })
+            // Отправка по кнопке «готово» на Android-клавиатуре.
+            | Message::ImeEvent(crate::ime_bridge::ImeEvent::EditorAction(2 | 6 | 7))
     );
     let task = update_inner(app, msg);
     if dirty {
@@ -27,6 +29,45 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
 
 fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
     match msg {
+        Message::BottomTabSelected(tab_index) => {
+            app.bottom_tab = tab_index;
+            // Смена таба меняет главный экран.
+            match tab_index {
+                0 => app.screen = Screen::Chat,
+                1 => app.screen = Screen::Chat, // Groups shown in chat list
+                2 => app.screen = Screen::Settings,
+                _ => {},
+            }
+            iced::Task::none()
+        }
+        // Android IME (JNI-мост): Gboard шлёт текст через MeshInputConnection →
+        // nativeCommitText/nativeDeleteSurrounding/nativeEditorAction → шина IME_EVENTS
+        // → subscription → сюда. winit TextEvent-путь на Android мёртв (IME не идёт
+        // в нативную очередь ввода), JNI — единственный живой канал.
+        Message::ImeEvent(e) => match e {
+            crate::ime_bridge::ImeEvent::Commit(s) => {
+                app.input.push_str(&s);
+                iced::Task::none()
+            }
+            crate::ime_bridge::ImeEvent::Delete { before, after } => {
+                // Курсор всегда в конце строки (MeshEdit не держит текст, IME не
+                // отслеживает позицию): before/after — UTF-16 единицы с хвоста.
+                let _ = after;
+                let mut units: Vec<u16> = app.input.encode_utf16().collect();
+                let n = (before.max(0) as usize).min(units.len());
+                units.truncate(units.len() - n);
+                app.input = String::from_utf16_lossy(&units);
+                iced::Task::none()
+            }
+            // EditorInfo: DONE=2, GO=6, SEND=7 — кнопка «отправить» на клавиатуре.
+            crate::ime_bridge::ImeEvent::EditorAction(action) => {
+                if matches!(action, 2 | 6 | 7) {
+                    update_inner(app, Message::Send)
+                } else {
+                    iced::Task::none()
+                }
+            }
+        },
         Message::InputChanged(s) => {
             app.input = s;
             iced::Task::none()

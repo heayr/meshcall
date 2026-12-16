@@ -12,6 +12,13 @@ pub(crate) fn subscription(_app: &App) -> iced::Subscription<Message> {
                 .filter_map(|r| r.ok())
                 .map(Message::MeshEvent)
         }),
+        // Android IME (JNI-мост): мёртвая шина на desktop, безвредна.
+        iced::Subscription::run(|| {
+            use tokio_stream::StreamExt;
+            BroadcastStream::new(ime_sender().subscribe())
+                .filter_map(|r| r.ok())
+                .map(Message::ImeEvent)
+        }),
         iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick),
         iced::event::listen_with(window_events),
         {

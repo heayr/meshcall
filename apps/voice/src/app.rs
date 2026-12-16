@@ -112,6 +112,8 @@ pub(crate) struct App {
     /// Отдельные чаты: системный лог, личка по пирам, группы по коду.
     pub(crate) chats: Vec<ChatMeta>,
     pub(crate) active_chat: usize,
+    /// Текущий активный нижний таб (0 — Чаты, 1 — Группы, 2 — Настройки).
+    pub(crate) bottom_tab: usize,
     /// раскрыто подменю «⋯» в шапке чата
     pub(crate) menu_open: bool,
     /// QR-панель в текущем чате открыта
@@ -375,7 +377,10 @@ pub(crate) enum Message {
     SearchChanged(String),
     /// DHT: черновик bootstrap-узла + включение (односторонее за сессию).
     DhtBootChanged(String),
+    ImeEvent(ImeEvent),
     ToggleDht,
+    /// Смена нижнего таба навигации (Telegram-style).
+    BottomTabSelected(usize),
 }
 
 impl App {
@@ -416,6 +421,7 @@ impl App {
             peers: HashMap::new(),
             chats: load_chats(),
             active_chat: 0,
+            bottom_tab: 0,
             menu_open: false,
             qr_open: false,
             qr_data: None,

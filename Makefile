@@ -17,7 +17,7 @@ SHELL := /bin/bash
 ANDROID_HOME ?= $(HOME)/Android/Sdk
 ADB := $(ANDROID_HOME)/platform-tools/adb
 PKG := org.meshcall
-ACTIVITY := android.app.NativeActivity
+ACTIVITY := .MeshActivity
 OUT := dist/android
 ABI ?= arm64-v8a
 

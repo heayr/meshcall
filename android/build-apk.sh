@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Сборка Android APK meshcall без Gradle/Kotlin/Java-кода:
+# Сборка Android APK meshcall без Gradle (Java: MeshActivity — JNI-мост IME):
 #   cargo-ndk -> libmeshcall.so  (release, arm64-v8a)
 #   aapt2     -> base.apk        (манифест, без ресурсов/иконки — alpha)
 #   zip -0    -> .so внутрь APK  (extractNativeLibs=false => без сжатия)
@@ -51,14 +51,18 @@ echo "== 2/5: aapt2 link (манифест + ресурсы: drawable/ic_launche
     --version-code 1 --version-name "0.1.0-alpha.1" \
     -o "$OUT/base.apk" "$OUT/res.zip"
 
-echo "== 3/6: минимальный classes.dex (NativeActivity без Java-кода, но сканер пакетов требует dex)"
+echo "== 3/6: classes.dex (MeshActivity.java — Java JNI-мост IME)"
 D8="$ANDROID_HOME/build-tools/$BUILD_TOOLS/d8"
-mkdir -p "$OUT/dex/src" "$OUT/dex/out"
-cat > "$OUT/dex/src/Empty.java" <<'EOF'
-public final class Empty {}
-EOF
-"$JAVA_HOME/bin/javac" --release 8 -d "$OUT/dex/src" "$OUT/dex/src/Empty.java"
-"$D8" --min-api "$MIN_SDK" --output "$OUT/dex/out" "$OUT/dex/src/Empty.class" >/dev/null 2>&1
+rm -rf "$OUT/dex"
+mkdir -p "$OUT/dex/classes" "$OUT/dex/out"
+"$JAVA_HOME/bin/javac" --release 8 -classpath "$ANDROID_JAR" \
+    -d "$OUT/dex/classes" android/MeshActivity.java
+# Все .class (включая вложенные MeshEdit/MeshInputConnection и анонимные Runnable) —
+# d8 не принимает каталог, только файлы.
+CLASSES=$(find "$OUT/dex/classes" -name '*.class')
+"$D8" --min-api "$MIN_SDK" --lib "$ANDROID_JAR" --output "$OUT/dex/out" \
+    $CLASSES >/dev/null
+[ -f "$OUT/dex/out/classes.dex" ] || { echo "d8 не создал classes.dex" >&2; exit 1; }
 (cd "$OUT/dex/out" && zip -0 -q "$OUT_ABS/base.apk" classes.dex)
 
 echo "== 4/6: .so внутрь APK (store, путь lib/<abi>/ — требование PackageManager)"
