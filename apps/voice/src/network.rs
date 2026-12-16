@@ -15,6 +15,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 
+/// Дефолтный ретранслятор (VPS): wss через Traefik :443. Выключается --no-relay.
+pub(crate) const DEFAULT_RELAY_URL: &str = "wss://ms.nologs.website/relay";
+
 #[derive(Clone)]
 pub(crate) struct Mesh {
     /// peer -> соединения (может быть несколько: inbound + outbound)
@@ -514,12 +517,27 @@ pub(crate) async fn setup(args: Args) -> Result<Mesh> {
     };
 
     // relay (WSS через Traefik :443): гарантированный путь, когда нет
-    // прямого QUIC-соединения. URL: --relay или сохранённый relay.txt.
-    let relay_url = args.relay.clone().or_else(|| {
-        read_saved_device("relay.txt")
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-    });
+    // прямого QUIC-соединения. URL: --relay или сохранённый relay.txt;
+    // relay.txt отсутствует (первая загрузка) → дефолтный VPS-ретранслятор,
+    // пустое содержимое → выключен явно (--no-relay). read_saved_device
+    // не годится: он стирает пустую строку в None.
+    let relay_url: Option<String> = match args.relay.clone() {
+        Some(u) => Some(u),
+        None => match config_dir() {
+            Ok(dir) => match std::fs::read_to_string(dir.join("relay.txt")) {
+                Ok(s) => {
+                    let t = s.trim().to_string();
+                    if t.is_empty() {
+                        None
+                    } else {
+                        Some(t)
+                    }
+                }
+                Err(_) => Some(DEFAULT_RELAY_URL.to_string()),
+            },
+            Err(_) => Some(DEFAULT_RELAY_URL.to_string()),
+        },
+    };
     if let Some(url) = relay_url {
         let (tx, rx) = mpsc::channel::<RelayCtl>(128);
         mesh.relay_tx = Some(tx); // ДО clone — иначе сессия живёт без sender

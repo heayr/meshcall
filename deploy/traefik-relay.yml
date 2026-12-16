@@ -1,0 +1,20 @@
+# Traefik router для relay. Деплой: scp в /etc/traefik/conf.d/relay.yml
+# (file-provider Traefik'а merge'ит все .yml из conf.d; watch: true — reload на лету).
+# wss://ms.nologs.website/relay → 127.0.0.1:8787. New ports наружу нет,
+# TLS — существующий серт ms.nologs.website из stores.default.
+# WebSocket Traefik проксирует автоматически (Upgrade hijack).
+http:
+  routers:
+    meshcall-relay-route:
+      entryPoints:
+        - websecure
+      rule: "Host(`ms.nologs.website`) && PathPrefix(`/relay`)"
+      service: meshcall-relay-svc
+      tls: {}
+      priority: 95
+
+  services:
+    meshcall-relay-svc:
+      loadBalancer:
+        servers:
+          - url: "http://127.0.0.1:8787"

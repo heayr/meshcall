@@ -1,0 +1,23 @@
+# meshcall-relay — systemd unit (VPS, Debian 12).
+# Установка:
+#   cargo build --release -p mc_relay
+#   scp target/release/meshcall-relay ms:/tmp/
+#   sudo install -m 755 /tmp/meshcall-relay /usr/local/bin/meshcall-relay
+#   sudo cp deploy/meshcall-relay.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now meshcall-relay
+# Слушает 127.0.0.1:8787 — наружу Traefik проксирует :443 → /relay.
+[Unit]
+Description=Meshcall relay — WSS-ретранслятор чатов/звонков (ms.nologs.website/relay)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mainuser
+ExecStart=/usr/local/bin/meshcall-relay 127.0.0.1:8787
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
