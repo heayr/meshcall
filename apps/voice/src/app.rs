@@ -1,0 +1,447 @@
+//! Состояние приложения: App, Message, чаты, пиры, персистентные настройки UI.
+
+use crate::*;
+use iced::widget::qr_code;
+use iced::Size;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+use mc_protocol::{ChatTag, PeerId, Profile};
+
+pub(crate) struct PeerState {
+    pub(crate) name: String,
+    pub(crate) last_spoke: Option<Instant>,
+    /// пир — основатель (валидный vouche в Hello) — ✅ в списке и чате
+    pub(crate) is_founder: bool,
+    /// публичный профиль (имя/фамилия/телефон из Hello) — может отсутствовать
+    pub(crate) profile: Option<Profile>,
+}
+
+pub(crate) struct ChatLine {
+    pub(crate) who: String,
+    pub(crate) ts: String,
+    pub(crate) system: bool,
+    pub(crate) text: String,
+    pub(crate) mine: bool,
+    /// Когда отправлено — окно удаления 60 секунд (только свои сообщения).
+    pub(crate) sent_at: Option<Instant>,
+    /// Wire-id сообщения — для удаления и удалённого removal.
+    pub(crate) msg_id: Option<u64>,
+}
+
+/// Текущее время как "HH:MM" (локальное, кроссплатформенно через `time`).
+pub(crate) fn now_hhmm() -> String {
+    let now = time::OffsetDateTime::now_local()
+        .unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    format!("{:02}:{:02}", now.hour(), now.minute())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Screen {
+    Chat,
+    Settings,
+}
+
+/// Идентификатор чата: личка по пиру или группа по коду.
+/// «Система» — локальный лог событий (подключения, баны), в сеть не уходит.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum ChatId {
+    System,
+    Dm(PeerId),
+    Group(String),
+}
+
+impl ChatId {
+    /// Сетевой тег для отправки. У «Системы» тега нет — сообщения не уходят.
+    pub(crate) fn tag(&self) -> Option<ChatTag> {
+        match self {
+            ChatId::System => None,
+            ChatId::Dm(p) => Some(ChatTag::Personal(*p)),
+            ChatId::Group(g) => Some(ChatTag::Group(g.clone())),
+        }
+    }
+
+    /// У лички и групп есть QR-приглашение, у системного лога — нет.
+    pub(crate) fn has_qr(&self) -> bool {
+        !matches!(self, ChatId::System)
+    }
+
+    /// Ключ для persisted-имени (chatnames.txt): dm:<hex> или group:<code>.
+    /// У «Системы» ключа нет — её имя не переименовывается.
+    pub(crate) fn key(&self) -> Option<String> {
+        match self {
+            ChatId::System => None,
+            ChatId::Dm(p) => Some(format!("dm:{}", p.to_hex())),
+            ChatId::Group(g) => Some(format!("group:{g}")),
+        }
+    }
+}
+
+pub(crate) struct ChatMeta {
+    pub(crate) id: ChatId,
+    pub(crate) lines: Vec<ChatLine>,
+    pub(crate) unread: u32,
+}
+
+pub(crate) struct App {
+    pub(crate) mesh: Mesh,
+    pub(crate) my_name: String,
+    pub(crate) name_draft: String,
+    pub(crate) my_id: PeerId,
+    pub(crate) peers: HashMap<PeerId, PeerState>,
+    /// Отдельные чаты: системный лог, личка по пирам, группы по коду.
+    pub(crate) chats: Vec<ChatMeta>,
+    pub(crate) active_chat: usize,
+    /// раскрыто подменю «⋯» в шапке чата
+    pub(crate) menu_open: bool,
+    /// QR-панель в текущем чате открыта
+    pub(crate) qr_open: bool,
+    /// Данные QR текущего чата (живут тут — widget borrows them)
+    pub(crate) qr_data: Option<qr_code::Data>,
+    /// Ссылка-приглашение текущего чата (текст под QR, копируется)
+    pub(crate) invite: Option<String>,
+    /// код группы в поле ввода (создать/войти)
+    pub(crate) group_code: String,
+    /// ссылка-приглашение в поле «Подключить» (сайдбар)
+    pub(crate) connect_draft: String,
+    /// Свои имена чатов: ключ (ChatId::key) -> имя (chatnames.txt)
+    pub(crate) chat_names: HashMap<String, String>,
+    /// инлайн-поле переименования открыто (меню «⋯»)
+    pub(crate) rename_open: bool,
+    pub(crate) rename_draft: String,
+    /// поисковый запрос: фильтрует пиров и чаты в сайдбаре
+    pub(crate) search_query: String,
+    /// черновики публичного профиля (настройки)
+    pub(crate) first_draft: String,
+    pub(crate) last_draft: String,
+    pub(crate) phone_draft: String,
+    /// DHT: черновик bootstrap-узла + включён ли (dht_on.txt)
+    pub(crate) dht_boot_draft: String,
+    pub(crate) dht_on: bool,
+    /// мой публичный адрес (host:port) для ссылок-приглашений; None — только LAN
+    pub(crate) my_addr: Option<String>,
+    /// черновик «Мой адрес» в настройках
+    pub(crate) my_addr_draft: String,
+    /// мы основатель (creator.key есть) — ✅ на своих строках
+    pub(crate) my_founder: bool,
+    pub(crate) input: String,
+    pub(crate) muted: bool,
+    /// Активный звонок (пир): баннер «Идём звонок» + «Завершить».
+    pub(crate) call: Option<PeerId>,
+    /// Исходящий звонок: Ring отправлен, ждём RingAck («Отменить звонок»).
+    pub(crate) calling: Option<PeerId>,
+    /// Входящий звонок: рингтон, «Ответить/Отклонить».
+    pub(crate) incoming: Option<PeerId>,
+    /// Когда зазвонил входящий — авто-отмена через 30с (Tick).
+    pub(crate) ring_since: Option<Instant>,
+    /// Тосты на экране: (текст, момент создания) — тухнут через 5с.
+    pub(crate) toasts: Vec<(String, Instant)>,
+    /// Мьют микрофона до звонка — вернуть после завершения (без персиста).
+    pub(crate) muted_before_call: Option<bool>,
+    pub(crate) mic_level: f32,
+    pub(crate) mic_devices: Vec<String>,
+    pub(crate) spk_devices: Vec<String>,
+    pub(crate) mic_selected: String,
+    pub(crate) spk_selected: String,
+    pub(crate) recover_pass: String,
+    pub(crate) recover_code: String,
+    /// забаненные за имперсонацию госорганов — не спамим чат повторами
+    pub(crate) banned: HashSet<PeerId>,
+    /// в настройках чата разрешена нецензурная лексика (мат не прячется и не блокируется)
+    pub(crate) allow_profanity: bool,
+    /// отправка ссылок разрешена юзером (по умолчанию запрещена)
+    pub(crate) allow_links: bool,
+    pub(crate) screen: Screen,
+    /// масштаб интерфейса 0.75..=2.0 (Ctrl+= / Ctrl+- / Ctrl+0)
+    pub(crate) ui_scale: f32,
+    /// Текущий размер окна (логические px) — источник breakpoint'ов.
+    pub(crate) win_size: Size,
+    /// Drawer-навигация открыта (актуальна только на Compact).
+    pub(crate) drawer_open: bool,
+}
+
+/// Масштаб интерфейса: читается из ui_scale.txt, clamp 0.75..=2.0.
+pub(crate) fn load_ui_scale() -> f32 {
+    read_saved_device("ui_scale.txt")
+        .and_then(|s| s.parse::<f32>().ok())
+        .map(|v| v.clamp(0.75, 2.0))
+        .unwrap_or(1.0)
+}
+
+/// Свои имена чатов: chatnames.txt — строки «ключ имя» (режем по первому
+/// пробелу, без serde). Ключи: dm:<hex> / group:<code> — см. ChatId::key.
+pub(crate) fn load_chat_names() -> HashMap<String, String> {
+    read_saved_device("chatnames.txt")
+        .map(|s| {
+            s.lines()
+                .filter_map(|l| {
+                    let (k, v) = l.split_once(' ')?;
+                    let k = k.trim();
+                    let v = v.trim();
+                    (!k.is_empty() && !v.is_empty()).then(|| (k.to_string(), v.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn save_chat_names(names: &HashMap<String, String>) {
+    let mut lines: Vec<String> = names
+        .iter()
+        .map(|(k, v)| format!("{k} {v}"))
+        .collect();
+    lines.sort();
+    save_device("chatnames.txt", Some(&lines.join("\n")));
+}
+
+#[derive(Clone)]
+pub(crate) enum Message {
+    InputChanged(String),
+    Send,
+    ToggleMic,
+    Tick,
+    MeshEvent(MeshEvent),
+    MicDevice(String),
+    SpkDevice(String),
+    NameChanged(String),
+    SaveName,
+    RecoverPassChanged(String),
+    RecoverCodeChanged(String),
+    ExportRecovery,
+    ImportRecovery,
+    CopyName,
+    CopyPeerId,
+    ToggleProfanity,
+    ToggleLinks,
+    ToggleMenu,
+    /// Новый размер окна (логические px) — от подписки на Window::Resized.
+    WindowResized(Size),
+    /// Drawer-навигация (☰) на Compact: открыть/закрыть.
+    ToggleDrawer,
+    /// Закрыть drawer (тап по подложке, выбор чата/экрана).
+    CloseDrawer,
+    /// Удалить своё сообщение (<60с): индекс строки в текущем чате.
+    DeleteLine(usize),
+    /// Показ/скрытие QR-панели (QR + ссылка-приглашение) в текущем чате.
+    ToggleQr,
+    /// Скопировать ссылку-приглашение текущего чата.
+    CopyInvite,
+    /// Черновик поля «Подключить по ссылке» (сайдбар).
+    ConnectChanged(String),
+    /// Подключиться по вставленной ссылке-приглашению.
+    ConnectInvite,
+    /// Итог ручного подключения (async dial).
+    ConnectDone(Result<InviteKind, String>),
+    /// Черновик «Мой адрес» (настройки).
+    MyAddrChanged(String),
+    /// Сохранить «Мой адрес» — подставляется в ссылки-приглашения.
+    MyAddrSave,
+    /// Основатель выдаёт ✅ выбранному пиру.
+    VouchPeer(PeerId),
+    OpenChat(usize),
+    /// Позвонить пиру (личка): Ring + ожидание ответа.
+    CallPeer(PeerId),
+    /// Ответить на входящий звонок (RingAck).
+    AnswerCall,
+    /// Отклонить входящий звонок (RingEnd).
+    DeclineCall,
+    /// Отменить исходящий звонок (RingEnd).
+    CancelCall,
+    /// Завершить активный звонок (RingEnd).
+    EndCall,
+    /// Удалить текущий чат (личка/группа) — только локально.
+    DeleteChat,
+    OpenDm(PeerId),
+    CreateGroup,
+    GroupCodeChanged(String),
+    JoinGroup,
+    CreateFounderKey,
+    SwitchScreen(Screen),
+    ScaleUp,
+    ScaleDown,
+    ScaleReset,
+    ScaleSet(f32),
+    /// Публичный профиль: черновики имя/фамилия/телефон + сохранение.
+    FirstChanged(String),
+    LastChanged(String),
+    PhoneChanged(String),
+    SaveProfile,
+    /// Переименование чата: открыть инлайн-поле / черновик / сохранить.
+    OpenRename,
+    RenameChanged(String),
+    SaveRename,
+    CancelRename,
+    /// Поисковый запрос: фильтрует пиров и чаты в сайдбаре.
+    SearchChanged(String),
+    /// DHT: черновик bootstrap-узла + включение (односторонее за сессию).
+    DhtBootChanged(String),
+    ToggleDht,
+}
+
+impl App {
+    pub(crate) fn new(mesh: Mesh) -> Self {
+        let devices = mc_audio::list_devices();
+        let mic_devices: Vec<String> = devices
+            .iter()
+            .filter(|(_, i, _)| *i)
+            .map(|(n, _, _)| n.clone())
+            .collect();
+        let spk_devices: Vec<String> = devices
+            .iter()
+            .filter(|(_, _, o)| *o)
+            .map(|(n, _, _)| n.clone())
+            .collect();
+        let mic_selected = mesh
+            .audio
+            .mic_device
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| mc_audio::input_device_name().unwrap_or_default());
+        let spk_selected = mesh
+            .audio
+            .spk_device
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| mc_audio::output_device_name().unwrap_or_default());
+        let my_name = mesh.my_name.lock().unwrap().clone();
+        let my_founder = mesh.creator.is_some();
+        let my_muted = mesh.mute.load(Ordering::Relaxed);
+        Self {
+            my_id: mesh.my_id,
+            my_name: my_name.clone(),
+            name_draft: my_name,
+            mesh,
+            peers: HashMap::new(),
+            chats: vec![ChatMeta {
+                id: ChatId::System,
+                lines: Vec::new(),
+                unread: 0,
+            }],
+            active_chat: 0,
+            menu_open: false,
+            qr_open: false,
+            qr_data: None,
+            invite: None,
+            group_code: String::new(),
+            connect_draft: String::new(),
+            my_addr: read_saved_device("myaddr.txt"),
+            my_addr_draft: read_saved_device("myaddr.txt").unwrap_or_default(),
+            my_founder,
+            input: String::new(),
+            muted: my_muted,
+            call: None,
+            calling: None,
+            incoming: None,
+            ring_since: None,
+            toasts: Vec::new(),
+            muted_before_call: None,
+            mic_level: 0.0,
+            mic_devices,
+            spk_devices,
+            mic_selected,
+            spk_selected,
+            recover_pass: String::new(),
+            recover_code: String::new(),
+            banned: HashSet::new(),
+            allow_profanity: read_saved_device("profanity.txt").is_some_and(|s| s == "1"),
+            allow_links: read_saved_device("links.txt").is_some_and(|s| s == "1"),
+            screen: Screen::Chat,
+            ui_scale: load_ui_scale(),
+            // Совпадает с initial size окна в run_gui; дальше — из Resized.
+            win_size: Size::new(960.0, 800.0),
+            drawer_open: false,
+            chat_names: load_chat_names(),
+            rename_open: false,
+            rename_draft: String::new(),
+            search_query: String::new(),
+            first_draft: read_saved_device("first.txt").unwrap_or_default(),
+            last_draft: read_saved_device("last.txt").unwrap_or_default(),
+            phone_draft: read_saved_device("phone.txt").unwrap_or_default(),
+            dht_boot_draft: String::new(),
+            dht_on: read_saved_device("dht_on.txt").is_some_and(|s| s == "1"),
+        }
+    }
+
+    /// Линии активного чата.
+    pub(crate) fn chat_mut(&mut self) -> &mut Vec<ChatLine> {
+        &mut self.chats[self.active_chat].lines
+    }
+
+    /// Индекс чата по id; если нет — создать в конце списка.
+    pub(crate) fn ensure_chat(&mut self, id: ChatId) -> usize {
+        if let Some(i) = self.chats.iter().position(|c| c.id == id) {
+            return i;
+        }
+        self.chats.push(ChatMeta {
+            id,
+            lines: Vec::new(),
+            unread: 0,
+        });
+        self.chats.len() - 1
+    }
+
+    /// Открыть чат и сбросить непрочитанное.
+    pub(crate) fn open_chat(&mut self, id: ChatId) {
+        let i = self.ensure_chat(id);
+        self.active_chat = i;
+        self.chats[i].unread = 0;
+        self.menu_open = false;
+    }
+
+    /// Тост на экране (тухнет через 5с — чистит Tick).
+    pub(crate) fn toast(&mut self, text: impl Into<String>) {
+        self.toasts.push((text.into(), Instant::now()));
+        if self.toasts.len() > 3 {
+            self.toasts.remove(0);
+        }
+    }
+
+    /// Отображаемое имя пира (баннер/тосты).
+    pub(crate) fn peer_name(&self, id: PeerId) -> String {
+        self.peers
+            .get(&id)
+            .map(|ps| ps.name.clone())
+            .unwrap_or_else(|| short_id(id))
+    }
+
+    /// Завершение звонка/ринга: сброс всего стейта + возврат мьюта микрофона.
+    /// mic_mute.txt не трогаем — там и так состояние «до звонка».
+    pub(crate) fn end_call(&mut self) {
+        *self.mesh.call.lock().unwrap() = None;
+        *self.mesh.incoming.lock().unwrap() = None;
+        self.call = None;
+        self.calling = None;
+        self.incoming = None;
+        self.ring_since = None;
+        if let Some(m) = self.muted_before_call.take() {
+            self.muted = m;
+            self.mesh.mute.store(m, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn chat_title(&self, id: &ChatId) -> String {
+        // Свое имя чата важнее автогенерируемого.
+        if let Some(key) = id.key() {
+            if let Some(name) = self.chat_names.get(&key) {
+                return name.clone();
+            }
+        }
+        match id {
+            ChatId::System => "Система".into(),
+            ChatId::Dm(p) => self
+                .peers
+                .get(p)
+                .map(|ps| {
+                    if ps.is_founder {
+                        format!("@{}", ps.name)
+                    } else {
+                        format!("@{}", ps.name)
+                    }
+                })
+                .unwrap_or_else(|| format!("@{}", short_id(*p))),
+            ChatId::Group(g) => format!("чат {}", g),
+        }
+    }
+}

@@ -1,16 +1,18 @@
-//! Аудио-контроллер: управление стримами захвата/воспроизведения, мут, устройства.
-//! Вынесено из lib.rs — отдельная область ответственности.
+//! Аудио-контроллер: стримы захвата/воспроизведения, смена устройств.
 
+use crate::*;
 use anyhow::{Context, Result};
 use cpal::Stream;
-use mc_audio;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
-/// Управление аудио-стримами (микрофон + динамики).
+/// Держит аудио-стримы живыми (важно: дропнутый cpal::Stream убивает захват!)
+/// и умеет менять устройство на летку (respawn стрима).
+/// `out_tx` шарится с Mesh — при смене динамиков канал заменяется, ридеры
+/// продолжают слать в актуальный sender.
 #[derive(Clone)]
-pub struct AudioCtl {
+pub(crate) struct AudioCtl {
     pub(crate) capture: Arc<Mutex<Option<Stream>>>,
     pub(crate) output: Arc<Mutex<Option<Stream>>>,
     pub(crate) mic_device: Arc<Mutex<Option<String>>>,
@@ -22,7 +24,7 @@ pub struct AudioCtl {
 }
 
 impl AudioCtl {
-    pub fn new(
+    pub(crate) fn new(
         capture: Stream,
         output: Stream,
         mic_device: Option<String>,
@@ -44,8 +46,11 @@ impl AudioCtl {
         }
     }
 
-    pub fn set_mic_device(&self, name: Option<String>) -> Result<Option<String>> {
-        drop(self.capture.lock().unwrap().take());
+    /// Сменить микрофон: старый стрим дропается ПЕРЕД открытием нового
+    /// (гарнитура = одно устройство, иначе busy). При ошибке фолбэк на
+    /// дефолт. Возвращает имя фактически используемого устройства.
+    pub(crate) fn set_mic_device(&self, name: Option<String>) -> Result<Option<String>> {
+        drop(self.capture.lock().unwrap().take()); // освобождаем устройство
         let stream = match mc_audio::spawn_capture_with_device(
             self.pkt_tx.clone(),
             self.mute.clone(),
@@ -67,12 +72,16 @@ impl AudioCtl {
         let (stream, effective) = stream;
         *self.mic_device.lock().unwrap() = effective.clone();
         *self.capture.lock().unwrap() = Some(stream);
-        crate::save_device("mic.txt", effective.as_deref());
+        save_device("mic.txt", effective.as_deref());
         Ok(effective)
     }
 
-    pub fn set_spk_device(&self, name: Option<String>) -> Result<Option<String>> {
-        drop(self.output.lock().unwrap().take());
+    /// Сменить динамики: старый стрим дропается ПЕРЕД открытием нового
+    /// (иначе PipeWire ругается "device temporarily busy"). При ошибке
+    /// фолбэк на дефолтное устройство — звук не умирает. Возвращает имя
+    /// фактически используемого устройства (для синхронизации UI).
+    pub(crate) fn set_spk_device(&self, name: Option<String>) -> Result<Option<String>> {
+        drop(self.output.lock().unwrap().take()); // освобождаем устройство
         let (tx, rx) = mpsc::channel::<Vec<f32>>(64);
         let (stream, tx, effective) = match mc_audio::spawn_output_with_device(rx, name.clone()) {
             Ok(s) => (s, tx, name.clone()),
@@ -87,7 +96,7 @@ impl AudioCtl {
         *self.out_tx.lock().unwrap() = tx;
         *self.spk_device.lock().unwrap() = effective.clone();
         *self.output.lock().unwrap() = Some(stream);
-        crate::save_device("spk.txt", effective.as_deref());
+        save_device("spk.txt", effective.as_deref());
         Ok(effective)
     }
 }

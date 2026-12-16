@@ -1,24 +1,49 @@
-//! Парсинг и формирование ссылок-приглашений (`meshcall:peer:...`, `meshcall:group:...`).
+//! Приглашения: формат ссылок meshcall:peer/group, разбор и ручное подключение.
 
-use mc_protocol::PeerId;
+use crate::*;
+use anyhow::{bail, Context, Result};
+use mc_net::dial;
 use std::net::SocketAddr;
+use std::sync::Arc;
+
+/// Ссылка-приглашение чата: `meshcall:peer:<id>[@host:port][?cert=<hex>]`
+/// или `meshcall:group:<code>[@host:port][?cert=<hex>]`. Адрес и сертификат
+/// опциональны: без адреса пир ищется только в LAN (broadcast/DHT), сертификат
+/// пинит пира при прямом dial-е. У лобби приглашений нет.
+pub(crate) fn invite_payload(
+    id: &ChatId,
+    my_id: PeerId,
+    my_addr: Option<&str>,
+    cert_hex: &str,
+) -> Option<String> {
+    let mut payload = match id {
+        ChatId::System => return None,
+        ChatId::Group(code) => format!("meshcall:group:{code}"),
+        ChatId::Dm(_) => format!("meshcall:peer:{}", my_id.to_hex()),
+    };
+    if let Some(addr) = my_addr {
+        payload.push_str(&format!("@{addr}"));
+    }
+    payload.push_str(&format!("?cert={cert_hex}"));
+    Some(payload)
+}
 
 /// Что за приглашение: личный пир или группа.
 #[derive(Clone)]
-pub enum InviteKind {
+pub(crate) enum InviteKind {
     Peer(PeerId),
     Group(String),
 }
 
 /// Разобранная ссылка-приглашение.
-pub struct ParsedInvite {
-    pub kind: InviteKind,
-    pub addr: Option<SocketAddr>,
-    pub cert_der: Option<Vec<u8>>,
+pub(crate) struct ParsedInvite {
+    pub(crate) kind: InviteKind,
+    pub(crate) addr: Option<SocketAddr>,
+    pub(crate) cert_der: Option<Vec<u8>>,
 }
 
-/// Разбор ссылки-приглашения.
-pub fn parse_invite(s: &str) -> anyhow::Result<ParsedInvite> {
+/// Разбор ссылки-приглашения (см. invite_payload про формат).
+pub(crate) fn parse_invite(s: &str) -> Result<ParsedInvite> {
     let s = s.trim();
     let rest = s
         .strip_prefix("meshcall:")
@@ -35,7 +60,8 @@ pub fn parse_invite(s: &str) -> anyhow::Result<ParsedInvite> {
     let mut cert_der = None;
     if let Some(q) = query {
         if let Some(cert) = q.strip_prefix("cert=") {
-            cert_der = Some(hex_decode(cert).context("сертификат в ссылке повреждён (не hex)")?);
+            cert_der =
+                Some(hex_decode(cert).context("сертификат в ссылке повреждён (не hex)")?);
         }
     }
 
@@ -51,40 +77,46 @@ pub fn parse_invite(s: &str) -> anyhow::Result<ParsedInvite> {
         InviteKind::Peer(PeerId::from_hex(pid).context("peer-id в ссылке неверный")?)
     } else if let Some(code) = core.strip_prefix("group:") {
         if code.is_empty() {
-            anyhow::bail!("пустой код чата в ссылке");
+            bail!("пустой код чата в ссылке");
         }
         InviteKind::Group(code.to_string())
     } else {
-        anyhow::bail!("в ссылке нет ни «peer:», ни «group:»");
+        bail!("в ссылке нет ни «peer:», ни «group:»");
     };
-
-    Ok(ParsedInvite { kind, addr, cert_der })
+    Ok(ParsedInvite {
+        kind,
+        addr,
+        cert_der,
+    })
 }
 
-fn hex_decode(hex: &str) -> anyhow::Result<Vec<u8>> {
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
-        .collect::<anyhow::Result<Vec<_>, _>>()
-        .context("неверный hex")
-}
+/// Ручное подключение по ссылке: DNS + dial с таймаутом 10с + hello.
+/// Cert из ссылки — якорь доверия (наш CA пира), без него dial не пройти.
+pub(crate) async fn connect_manual(mesh: Mesh, inv: ParsedInvite) -> Result<InviteKind> {
+    let addr = inv
+        .addr
+        .context("в ссылке нет адреса — такой пир ищется только в LAN")?;
+    let cert_der = inv
+        .cert_der
+        .context("в ссылке нет сертификата — не с чем свериться")?;
 
-/// Формирование payload ссылки-приглашения чата.
-pub fn invite_payload(
-    id: &crate::app_state::ChatId,
-    my_id: PeerId,
-    my_addr: Option<&str>,
-    cert_hex: &str,
-) -> Option<String> {
-    use mc_protocol::ChatTag;
-    let mut payload = match id {
-        crate::app_state::ChatId::System => return None,
-        crate::app_state::ChatId::Group(code) => format!("meshcall:group:{code}"),
-        crate::app_state::ChatId::Dm(_) => format!("meshcall:peer:{}", my_id.to_hex()),
-    };
-    if let Some(addr) = my_addr {
-        payload.push_str(&format!("@{addr}"));
-    }
-    payload.push_str(&format!("?cert={cert_hex}"));
-    Some(payload)
+    // Адрес может быть доменом, не только IP — резолвим.
+    let target = tokio::net::lookup_host(&addr)
+        .await
+        .with_context(|| format!("«{addr}» не резолвится"))?
+        .next()
+        .context("«{addr}» не резолвится")?;
+
+    let conn = tokio::time::timeout(std::time::Duration::from_secs(10), dial(&mesh.endpoint, target, &cert_der))
+        .await
+        .context("пир не ответил за 10 секунд (порт закрыт или фильтруется)")?
+        .with_context(|| format!("не вышло на связи с {target}"))?;
+
+    let conn = Arc::new(conn);
+    let hello = mesh.hello_bytes();
+    let _ = conn.send_datagram(bytes::Bytes::from(hello));
+    // hello-хендлер сам привяжет addr->peer_id и поднимет PeerJoined.
+    spawn_reader(mesh.clone(), conn);
+
+    Ok(inv.kind)
 }

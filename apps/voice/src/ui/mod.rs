@@ -1,4 +1,9 @@
-//! UI-слой: токены, layout, компоненты, экраны.
+//! UI-слой: токены, виджеты, экраны, оболочка.
 //! Сетевая логика (Mesh/QUIC/DHT/audio) сюда не переносится.
 
 pub mod theme;
+pub mod widgets;
+pub mod chat;
+pub mod sidebar;
+pub mod settings;
+pub mod shell;

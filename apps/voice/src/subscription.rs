@@ -1,0 +1,51 @@
+//! Подписки iced: шина событий mesh, тик, ресайз окна, Ctrl+=/-/0.
+
+use crate::*;
+use std::time::Duration;
+use tokio_stream::wrappers::BroadcastStream;
+
+pub(crate) fn subscription(_app: &App) -> iced::Subscription<Message> {
+    iced::Subscription::batch([
+        iced::Subscription::run(|| {
+            use tokio_stream::StreamExt;
+            BroadcastStream::new(EVENTS.get().unwrap().subscribe())
+                .filter_map(|r| r.ok())
+                .map(Message::MeshEvent)
+        }),
+        iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick),
+        iced::event::listen_with(window_events),
+        {
+            use iced::keyboard::{Event as KeyboardEvent, Key, Modifiers};
+            iced::keyboard::listen().filter_map(|event| {
+                if let KeyboardEvent::KeyPressed { key, modifiers, .. } = event {
+                    if modifiers.contains(Modifiers::CTRL) {
+                        if let Key::Character(c) = key {
+                            match c.as_str() {
+                                "+" | "=" => return Some(Message::ScaleUp),
+                                "-" | "_" => return Some(Message::ScaleDown),
+                                "0" => return Some(Message::ScaleReset),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                None
+            })
+        },
+    ])
+}
+
+/// Фильтр runtime-событий: только ресайз окна → Message::WindowResized (UI-only).
+/// Сигнатура listen_with требует fn item, не замыкание.
+pub(crate) fn window_events(
+    event: iced::Event,
+    _status: iced::event::Status,
+    _window: iced::window::Id,
+) -> Option<Message> {
+    match event {
+        iced::Event::Window(iced::window::Event::Resized(size)) => {
+            Some(Message::WindowResized(size))
+        }
+        _ => None,
+    }
+}

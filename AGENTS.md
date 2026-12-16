@@ -10,7 +10,9 @@
 **Правило обновления:** после каждого существенного этапа (шаг редизайна, рефакторинг, новый экран) обнови соответствующий файл выше, чтобы следующая сессия продолжала с актуального состояния, а не пересобирала знание с нуля.
 
 ## Постоянные правила
-- UI целиком в `apps/voice/src/lib.rs` (~4470 строк). Редизайн: менять вёрстку/Message/хелперы; **не трогать** `App.mesh`, сетевые ветки `update`, `crates/net`, `crates/protocol`, `crates/audio`.
+- UI — модульная: `apps/voice/src/ui/` (`theme.rs`, `widgets.rs`, `chat.rs`, `sidebar.rs`, `settings.rs`, `shell.rs`); логика — отдельные модули в `apps/voice/src/` (`app.rs`, `update.rs`, `network.rs`, `storage.rs`, `invite.rs`, `cli.rs`, `sounds.rs`, `audio_ctl.rs`, `events.rs`, `moderation.rs`, `subscription.rs`, `util.rs`); корневой `lib.rs` (~300 строк) — только `mod`/реэкспорты/константы/`run_gui`+tests. Структура описана в `PROJECT_CONTEXT.md`. Редизайн: менять вёрстку в `ui/`, `Message` в `app.rs`, обработку в `update.rs`; **не трогать** `App.mesh`, сетевые ветки `update`, `crates/net`, `crates/protocol`, `crates/audio`.
+- Источник истины по UI — `docs/design/GPT_DESIGN_SPEC.md`. При расхождениях с iced 0.14 фиксировать отклонение в `docs/design/DECISIONS.md`, не молча отступать.
+- `⋮` в хедере чата — всегда `Message::ToggleMenu` (меню «Переименовать/Удалить» + тумблеры); drawer есть только в compact-оболочке (<600 px) и открывается бургером (`ToggleDrawer`).
 - Сеть/P2P/QUIC/DHT/обработка сообщений не трогать без отдельного задания.
 - iced 0.14; style-замыкания с явным `move |_theme: &Theme, status: button::Status|`; не использовать `is_multiple_of` (старый rustc).
 - Сборка: мёртвый прокси — каждый cargo через `env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u all_proxy cargo ...`; push может падать GnuTLS — повторять.
