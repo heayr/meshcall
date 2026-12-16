@@ -5,7 +5,13 @@ edition = "2024"
 
 [dependencies]
 tokio = { workspace = true }
-cpal = { workspace = true }
+
 opus = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { workspace = true, features = ["pipewire", "pulseaudio"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+cpal = { workspace = true }

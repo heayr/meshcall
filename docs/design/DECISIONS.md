@@ -1,0 +1,26 @@
+# DECISIONS.md — журнал решений по редизайну
+
+Формат записи: дата · решение · обоснование · затронутые файлы.
+После каждого принятого решения по UI — дописывать сюда (правило из AGENTS.md).
+
+## 2026-12-15
+- Проведён аудит GUI → `UI_AUDIT.md`. Код не менялся. Редизайн не начинался.
+- Ограничение принято: не трогать `App.mesh`, сетевые ветки `update`, crates/net|protocol|audio.
+- Подготовлен `docs/design/DESIGN_FOUNDATION.md` (консультант — ChatGPT, чат «Редизайн приложения»). Статус: предложение на согласование, код не менять до согласования.
+- Ключевые предложения фундамента (на согласование):
+  - Breakpoints (логические px): Compact <600, Medium 600–899, Expanded 900–1199, Wide ≥1200.
+  - Compact: sidebar заменяется drawer (min(304px, 86% ширины)); bottom-nav не вводить.
+  - Desktop sidebar 248–264 px вместо фиксированных 250 px на всех размерах.
+  - Settings max-width 880 px; touch-цель ≥48×48 px.
+  - ui_scale separates от системного DPI и responsive layout; responsive через `window::Event::Resized` (есть в iced 0.14, vendored iced_winit эмитит — vendor патчить не нужно).
+  - Палитра Premium Dark / Calm Utility (bg #111318, surface #191D25, accent #6D91F5, success #4CCB9A и т.д.) — стартовая, требует визуального согласования.
+  - Модули: `app/{mod,state,responsive}.rs`, `ui/{theme,layout,components/,screens/,icons.rs}`.
+  - Миграция: этапы 0–8 (baseline → токены → компонент → screen → responsive state → AppShell → Chats → Peers/Settings → cleanup), каждый этап собираемый и без смены поведения.
+  - IME/soft keyboard на Nothing Phone 1 — отдельный обязательный gate (не подтверждён).
+
+## 2026-12-15 (этапы 2–3: responsive shell + палитра + фиксы Android)
+- Согласована палитра Premium Dark / Calm Utility → токены в `apps/voice/src/ui/theme.rs` (C_BG #111318, C_PANEL #191D25, C_CARD #202632, C_SELECTED #263653, C_BORDER #303846, C_TEXT #F1F3F7, C_MUTED #A0A8B6, C_PRIMARY #6D91F5, C_SUCCESS #4CCB9A, C_WARNING #E8B45D, C_DANGER #E47777); C_HEAD удалён.
+- Адаптивная оболочка: Compact (<600) и Medium (600–899) — top-bar ☰ + drawer min(304px, 86% ширины) поверх контента со scrim; Expanded/Wide (≥900) — sidebar 256px. Medium больше НЕ держит 250px sidebar (§7). Drawer закрывается при ресайзе в Expanded/Wide.
+- **Фикс текста на Android**: причина — `fontdb 0.23::load_system_fonts()` исключает Android из системного сканирования, cosmic-text грузит только системные + бинарные шрифты → на телефоне 0 глифов. Решение: feature `fira-sans` у workspace-депа `iced` (Fira Sans встраивается в FontSystem на всех платформах). Обоснование изменения зависимости — без него текст на Android не рендерится вообще.
+- Проверено на Xvfb :99 (новый релиз): 800×600 → top-bar+drawer без sidebar; drawer открывается/закрывается scrim-тапом; 960×640 → sidebar 256px; палитра соответствует §2.
+- APK собран (`make apk`, 22M) и установлен на Nothing Phone 1 (org.meshcall). Проверка текста на устройстве — gate: экран заблокирован, нужен человек для разблокировки.

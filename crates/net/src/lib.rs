@@ -84,6 +84,15 @@ pub fn client_config_for_cert(cert_der: &[u8]) -> Result<ClientConfig> {
     Ok(cc)
 }
 
+/// DER первого сертификата TLS-цепочки пира — якорь TOFU-привязки pid <-> cert.
+pub fn peer_cert_der(conn: &quinn::Connection) -> Option<Vec<u8>> {
+    let ids = conn.peer_identity()?;
+    let chain = ids
+        .downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>()
+        .ok()?;
+    chain.first().map(|c| c.as_ref().to_vec())
+}
+
 /// QUIC endpoint для приёма входящих соединений.
 pub fn listen(port: u16, cert_der: Vec<u8>, key_der: Vec<u8>) -> Result<Endpoint> {
     let addr: SocketAddr = format!("[::]:{port}").parse()?;
@@ -174,9 +183,14 @@ fn hex_decode(s: &str) -> Option<Vec<u8>> {
     if s.len() % 2 != 0 {
         return None;
     }
-    (0..s.len() / 2)
-        .map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok())
-        .collect()
+    // Байт-безопасно: не режем &str по индексам (паника на не-ASCII UDP-пакете).
+    let mut out = Vec::with_capacity(s.len() / 2);
+    for pair in s.as_bytes().chunks(2) {
+        let hi = (pair[0] as char).to_digit(16)?;
+        let lo = (pair[1] as char).to_digit(16)?;
+        out.push((hi * 16 + lo) as u8);
+    }
+    Some(out)
 }
 
 /// Найденный пир: id + адрес + сертификат.

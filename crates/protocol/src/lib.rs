@@ -7,6 +7,7 @@ pub mod links;
 pub mod profanity;
 
 use anyhow::{Result, bail};
+use bincode::Options;
 use crate::identity::IdentityKey;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -161,15 +162,25 @@ pub fn frame_encode<T: Serialize>(value: &T) -> Vec<u8> {
     out
 }
 
+/// Максимальный размер кадра: датаграммы и так ~64 КиБ, больше не нужно.
+pub const MAX_FRAME_LEN: usize = 64 * 1024;
+
 pub fn frame_decode<T: serde::de::DeserializeOwned>(frame: &[u8]) -> Result<T> {
     if frame.len() < 4 {
         bail!("frame too short");
     }
     let len = u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
-    if frame.len() < 4 + len {
-        bail!("frame truncated");
+    if len > MAX_FRAME_LEN {
+        bail!("frame too big: {len}");
     }
-    Ok(bincode::deserialize(&frame[4..4 + len])?)
+    if frame.len() != 4 + len {
+        bail!("frame size mismatch");
+    }
+    // with_limit: даже заявленная внутри длина не сможет увести аллокации.
+    let opts = bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .with_limit(len as u64);
+    Ok(opts.deserialize(&frame[4..])?)
 }
 
 /// Кадр QUIC-сообщения: [u32 длина][bincode Message].
@@ -377,6 +388,24 @@ mod tests {
         // короткий Display-вид и мусор — не парсятся
         assert_eq!(PeerId::from_hex(&format!("{id}")), None);
         assert_eq!(PeerId::from_hex("zz"), None);
+    }
+
+    #[test]
+    fn frame_decode_rejects_bad_sizes() {
+        // заголовок заявляет 4 ГиБ — отказ без паники/аллокации
+        let f = u32::MAX.to_le_bytes().to_vec();
+        assert!(frame_decode::<Message>(&f).is_err());
+        // мусор в теле — Err, не паника
+        let mut g = 8u32.to_le_bytes().to_vec();
+        g.extend_from_slice(&[0xFF; 8]);
+        assert!(frame_decode::<Message>(&g).is_err());
+        // хвост сверх заявленной длины — строгая длина, Err
+        let msg = Message::Ring { from: PeerId::random() };
+        let mut h = encode(&msg);
+        h.push(0);
+        assert!(frame_decode::<Message>(&h).is_err());
+        // а нормальный кадр — по-прежнему ок
+        assert!(matches!(decode(&encode(&msg)), Ok(Message::Ring { .. })));
     }
 
     #[test]

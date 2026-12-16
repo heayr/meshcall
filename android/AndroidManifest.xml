@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Manifest для Android-сборки meshcall (NativeActivity, без Kotlin/Java).
+
+  Собирается не Gradle, а android/build-apk.sh: aapt2 link + zip + zipalign
+  + apksigner. .so кладёт cargo-ndk (см. шаг 1 в скрипте).
+
+  minSdk 26 обязателен: cpal использует AAudio (libaaudio.so есть в NDK
+  только начиная с API 26).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.meshcall">
+
+    <!-- Сеть: QUIC/P2P. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Микрофон: dangerous permission, запрашивается в android_main(). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <application
+        android:label="MeshCall"
+        android:icon="@drawable/ic_launcher"
+        android:extractNativeLibs="false"
+        android:usesCleartextTraffic="false">
+
+        <activity
+            android:name="android.app.NativeActivity"
+            android:screenOrientation="fullSensor"
+            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|density|uiMode"
+            android:exported="true"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+
+            <!-- Имя грузимой библиотеки: libmeshcall.so (cdylib из apps/voice). -->
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="meshcall" />
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

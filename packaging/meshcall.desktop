@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=meshcall
+Comment=P2P-мессенджер с голосовыми звонками (alpha)
+Exec=meshcall
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+Keywords=mesh;p2p;chat;voice;

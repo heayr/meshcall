@@ -13,7 +13,7 @@ quinn = "0.11"
 rcgen = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 opus = "0.4"
-cpal = { version = "0.18", features = ["pipewire", "pulseaudio"] }
+cpal = { version = "0.18" }
 mdns-sd = "0.18"
 bincode = "1"
 serde = { version = "1", features = ["derive"] }
@@ -26,4 +26,16 @@ sha2 = "0.10"
 argon2 = "0.5"
 chacha20poly1305 = "0.10"
 base64 = "0.22"
-iced = { version = "0.14", features = ["tokio"] }
+# fira-sans: iced встраивает Fira Sans в FontSystem. На Android fontdb
+# не сканирует системные шрифты (исключён из load_system_fonts), без
+# встроенного шрифта текст не рендерится вообще. Обоснование — фикс Android.
+# image: бренд-логотип Meshcall в сайдбаре/drawer (assets/icon.png) —
+# GPT_DESIGN_SPEC §8, требует PNG-кодек.
+iced = { version = "0.14", features = ["tokio", "fira-sans", "image"] }
+
+[patch.crates-io]
+# Фикс Android: iced_winit 0.14.1 безусловно использует
+# winit::platform::modifier_supplement, а winit 0.30 не экспонирует его
+# на Android. Вендорная копия + 2 cfg-правку в vendor/iced_winit.
+# На десктопе-сборках поведение идентично upstream.
+iced_winit = { path = "vendor/iced_winit" }

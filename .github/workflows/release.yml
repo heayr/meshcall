@@ -1,0 +1,115 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            name: linux-x86_64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            name: windows-x86_64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            name: macos-aarch64
+          - os: macos-13
+            target: x86_64-apple-darwin
+            name: macos-x86_64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Linux build deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev \
+            libxkbcommon-dev libwayland-dev pkg-config
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package (unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          V="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/meshcall" dist/meshcall
+          tar -C dist -czf "meshcall-${V}-${{ matrix.name }}.tar.gz" meshcall
+
+      - name: Package (linux deb)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          V="${GITHUB_REF_NAME#v}"
+          ROOT="$(mktemp -d)"
+          install -Dm755 dist/meshcall "$ROOT/usr/bin/meshcall"
+          install -Dm644 packaging/meshcall.desktop "$ROOT/usr/share/applications/meshcall.desktop"
+          mkdir -p "$ROOT/DEBIAN"
+          cat > "$ROOT/DEBIAN/control" <<EOF
+          Package: meshcall
+          Version: ${V}
+          Architecture: amd64
+          Maintainer: meshcall <meshcall@localhost>
+          Depends: libasound2, libpulse0, libxkbcommon0, libwayland-client0
+          Section: net
+          Priority: optional
+          Description: P2P-мессенджер с голосовыми звонками (alpha)
+          EOF
+          dpkg-deb --build "$ROOT" "meshcall_${V}_amd64.deb"
+
+      - name: Package (windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          V="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/meshcall.exe" dist/
+          cd dist
+          7z a "../meshcall-${V}-${{ matrix.name }}.zip" meshcall.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: meshcall-${{ matrix.name }}
+          path: |
+            meshcall-*.tar.gz
+            meshcall-*.deb
+            meshcall-*.zip
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
+          prerelease: true
