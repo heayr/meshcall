@@ -192,7 +192,10 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
     header_cells.push(title_col);
     header_cells.push(call_btn);
     header_cells.push(qr_slot);
-    header_cells.push(icon_ghost_button(ICON_MORE, 18.0, Message::ToggleMenu, s));
+    // «⋮» есть только у личек/групп (переименование/удаление); у системного лога меню пусто.
+    if chat_id.key().is_some() {
+        header_cells.push(icon_ghost_button(ICON_MORE, 18.0, Message::ToggleMenu, s));
+    }
     let header_row = Row::from_vec(header_cells)
         .spacing(px(if compact { 2.0 } else { 4.0 }, s))
         .align_y(Alignment::Center)
@@ -220,8 +223,8 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
     })
     .into();
 
-    // Подменю «⋯»: переименование, удаление и тумблеры контента.
-    let menu: Option<Element<'_, Message>> = if app.menu_open {
+    // Подменю «⋯»: переименование и удаление чата. Тумблеры контента — в Настройках → Контент.
+    let menu: Option<Element<'_, Message>> = if app.menu_open && chat_id.key().is_some() {
         let mut items: Vec<Element<'static, Message>> = Vec::new();
         if chat_id.key().is_some() {
             items.push(
@@ -268,44 +271,7 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
                 .on_press(Message::DeleteChat)
                 .into(),
             );
-            items.push(subtle_rule(s));
         }
-        items.push(
-            row![
-                toggle(app.allow_profanity, Message::ToggleProfanity, s),
-                text(if app.allow_profanity {
-                    "Нецензурная лексика разрешена"
-                } else {
-                    "Нецензурная лексика скрыта"
-                })
-                .size(px(13.0, s))
-                .color(C_TEXT_SECONDARY),
-            ]
-            .spacing(px(10.0, s))
-            .align_y(Alignment::Center)
-            .into(),
-        );
-        items.push(
-            row![
-                toggle(app.allow_links, Message::ToggleLinks, s),
-                text(if app.allow_links {
-                    "Ссылки разрешены"
-                } else {
-                    "Ссылки заблокированы"
-                })
-                .size(px(13.0, s))
-                .color(C_TEXT_SECONDARY),
-            ]
-            .spacing(px(10.0, s))
-            .align_y(Alignment::Center)
-            .into(),
-        );
-        items.push(
-            text("Фильтр запрещённого контента включён всегда.")
-                .size(px(11.0, s))
-                .color(C_MUTED)
-                .into(),
-        );
         Some(
             container(
                 container(
