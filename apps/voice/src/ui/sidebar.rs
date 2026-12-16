@@ -155,13 +155,15 @@ fn chat_row(
     idx: usize,
     s: f32,
 ) -> Element<'static, Message> {
+    // Бейдж всегда в фикс-слоте 20 px — right_col не меняет ширину при
+    // появлении непрочитанных (preview не переносится, высота строки стабильна).
     let badge: Element<'static, Message> = if unread > 0 {
         let label = if unread > 99 {
             "99+".to_string()
         } else {
             unread.to_string()
         };
-        let w = (7.0 * label.chars().count() as f32 + 10.0).max(20.0);
+        let w = (7.0 * label.chars().count() as f32 + 10.0).clamp(20.0, 56.0);
         container(text(label).size(px(11.0, s)).font(F_SEMIBOLD).color(BTN_PRIMARY_TEXT))
             .width(px(w, s))
             .height(px(20.0, s))
@@ -174,17 +176,22 @@ fn chat_row(
             })
             .into()
     } else {
-        space::horizontal().into()
+        container(space::horizontal())
+            .width(px(20.0, s))
+            .height(px(20.0, s))
+            .into()
     };
 
+    // Фикс-ширина 56 px + фикс-высота слота времени: появление ts/бейджа
+    // не меняет геометрию строки.
     let right_col: Element<'static, Message> = column![
-        text(preview_ts.to_string())
-            .size(px(11.0, s))
-            .color(C_MUTED),
+        container(text(preview_ts.to_string()).size(px(11.0, s)).color(C_MUTED))
+            .height(px(16.0, s)),
         badge,
     ]
     .spacing(px(6.0, s))
     .align_x(Alignment::End)
+    .width(px(56.0, s))
     .into();
 
     button(

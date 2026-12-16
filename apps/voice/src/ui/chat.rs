@@ -138,12 +138,17 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
     };
 
     // Иконки шапки: звонок (личка), QR (личка/группа) и «⋯».
+    // У Dm слот звонка всегда 40 px (пустой при звонке) — QR/⋮ не сдвигаются.
     let call_btn: Element<'_, Message> = match chat_id {
         ChatId::Dm(p)
             if app.call.is_none() && app.calling.is_none() && app.incoming.is_none() =>
         {
             icon_ghost_button(ICON_PHONE, 18.0, Message::CallPeer(*p), s)
         }
+        ChatId::Dm(_) => container(space::horizontal())
+            .width(px(40.0, s))
+            .height(px(40.0, s))
+            .into(),
         _ => container(space::horizontal()).width(px(4.0, s)).into(),
     };
     let qr_slot: Element<'_, Message> = if chat_id.has_qr() {

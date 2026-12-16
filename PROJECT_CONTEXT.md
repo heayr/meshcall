@@ -40,7 +40,7 @@ docs/design/          GPT_DESIGN_SPEC.md (источник истины), DECISI
 - `ui/sidebar.rs` — узкая icon-рейка (`rail`, 64 px), колонка чатов (`chat_list_panel`, 284 px: профиль, поиск, «В сети», чаты, инлайн-панель «Новый чат», микрофон), `drawer_sidebar`.
 - `ui/chat.rs` — экран чата: шапка с иконками phone/QR/⋮, бабблы (свои cyan `C_MINE` с тёмным `C_MINE_TEXT`), пустое состояние, композер, QR-панель, меню/rename.
 - `ui/settings.rs` — настройки: центрированная колонка карточек (max 760): hero-профиль, сеть (адрес+DHT), аудио, контент, поручительства, масштаб, восстановление.
-- `ui/shell.rs` — desktop (≥900: рейка + колонка чатов + контент) и compact/medium (<900: top-bar + drawer `drawer_sidebar`), баннеры/тосты, `view`/`screen_title`.
+- `ui/shell.rs` — desktop (≥900: рейка + колонка чатов + контент) и compact/medium (<900: top-bar + drawer `drawer_sidebar`), баннеры/тосты — оверлей `Stack` поверх контента (не push в колонку), `view`/`screen_title`.
 
 ## Точки входа
 - Десктоп: `apps/voice/src/main.rs` → `meshcall::run()` (`lib.rs`).
@@ -70,3 +70,4 @@ docs/design/          GPT_DESIGN_SPEC.md (источник истины), DECISI
 - `lib.rs` разбит на модули (UI — `ui/`), поведение сохранено; `cargo check`, `cargo test` (8 тестов), release-сборка проходят.
 - Неиспользуемая зависимость `futures` удалена.
 - 2026-12-16: UI переделан под референс (3-колоночный layout, cyan-бабблы, карточные настройки); `OpenChat` возвращает `Screen::Chat`.
+- 2026-12-16: устранён джиттер вёрстки: баннеры/тосты — оверлей `Stack` (desktop поверх базы, compact поверх main-area под top-bar, drawer поверх тостов); фикс-слоты в `chat_row` (бейдж 20 px, right_col 56 px, ts 16 px) и в шапке чата (слот звонка 40 px у Dm всегда). Проверено на Xvfb :99: тост не сдвигает контент, клики проходят под оверлеем, после протухания тоста вёрстка = база.

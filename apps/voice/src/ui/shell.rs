@@ -31,11 +31,9 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
                     ghost_button("Отклонить", Message::DeclineCall, s),
                 ]
                 .spacing(px(10.0, s))
-                .align_y(Alignment::Center)
-                .width(Fill),
+                .align_y(Alignment::Center),
             )
             .padding(8.0 * s)
-            .width(Fill)
             .style(move |_theme: &Theme| container::Style {
                 background: Some(Background::Color(Color::from_rgb(0.16, 0.28, 0.20))),
                 border: Border::default().rounded(10.0 * s).color(C_SUCCESS),
@@ -48,15 +46,13 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         Some(
             container(
                 row![
-                    text(format!("Звонок: {}…", name)).size(px(13.0, s)).color(C_TEXT).width(Fill),
+                    text(format!("Звонок: {}…", name)).size(px(13.0, s)).color(C_TEXT),
                     ghost_button("Отменить", Message::CancelCall, s),
                 ]
                 .spacing(px(10.0, s))
-                .align_y(Alignment::Center)
-                .width(Fill),
+                .align_y(Alignment::Center),
             )
             .padding(8.0 * s)
-            .width(Fill)
             .style(move |_theme: &Theme| container::Style {
                 background: Some(Background::Color(C_CARD)),
                 border: Border::default().rounded(10.0 * s).color(C_BORDER),
@@ -69,15 +65,13 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         Some(
             container(
                 row![
-                    text(format!("Идёт звонок с {}", name)).size(px(13.0, s)).color(C_TEXT).width(Fill),
+                    text(format!("Идёт звонок с {}", name)).size(px(13.0, s)).color(C_TEXT),
                     primary_button("Завершить", Some(Message::EndCall), s),
                 ]
                 .spacing(px(10.0, s))
-                .align_y(Alignment::Center)
-                .width(Fill),
+                .align_y(Alignment::Center),
             )
             .padding(8.0 * s)
-            .width(Fill)
             .style(move |_theme: &Theme| container::Style {
                 background: Some(Background::Color(Color::from_rgb(0.16, 0.22, 0.32))),
                 border: Border::default().rounded(10.0 * s).color(C_PRIMARY),
@@ -122,13 +116,13 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     if let Some(t) = toasts {
         top_items.push(t);
     }
+    // Интринсическая ширина: оверлей-плашка сверху по центру, не во всю ширину.
     let top: Option<Element<'_, Message>> = if top_items.is_empty() {
         None
     } else {
         Some(
-            container(Column::from_vec(top_items).spacing(px(8.0, s)).width(Fill))
+            container(Column::from_vec(top_items).spacing(px(8.0, s)))
                 .padding(8.0 * s)
-                .width(Fill)
                 .into(),
         )
     };
@@ -143,13 +137,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     } else {
         let rail_w = ui::theme::RAIL_WIDTH;
         let list_w = (app.win_size.width - rail_w - 320.0).clamp(240.0, ui::theme::CHAT_LIST_WIDTH);
-        let mut col = column![]
-            .width(Fill)
-            .height(Fill);
-        if let Some(t) = top {
-            col = col.push(t);
-        }
-        col = col.push(
+        let base: Element<'_, Message> = container(
             row![
                 rail(app, s, rail_w),
                 chat_list_panel(app, s, Pixels(list_w)),
@@ -157,42 +145,72 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             ]
             .width(Fill)
             .height(Fill),
-        );
-        container(col)
-            .width(Fill)
-            .height(Fill)
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(C_BG)),
-                ..Default::default()
-            })
-            .into()
+        )
+        .width(Fill)
+        .height(Fill)
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(C_BG)),
+            ..Default::default()
+        })
+        .into();
+
+        // Баннер/тосты — оверлей поверх контента (Stack), а не push в колонку:
+        // контент не сдвигается при появлении/исчезновании.
+        match top {
+            None => base,
+            Some(t) => {
+                let overlay: Element<'_, Message> = container(t)
+                    .width(Fill)
+                    .height(Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Start)
+                    .into();
+                Stack::from_vec(vec![base])
+                    .width(Fill)
+                    .height(Fill)
+                    .push(overlay)
+                    .into()
+            }
+        }
     }
 }
 
-/// Compact-оболочка: top-bar + контент; drawer — поверх через Stack.
+/// Compact-оболочка: top-bar + контент; тосты/баннер — оверлей поверх контента,
+/// drawer — поверх всего через Stack. Ничего не pushится в колонку.
 pub(crate) fn compact_shell<'a>(
     app: &'a App,
     s: f32,
     top: Option<Element<'a, Message>>,
     main: Element<'a, Message>,
 ) -> Element<'a, Message> {
-    let mut col = column![top_bar(app, s)];
-    if let Some(t) = top {
-        col = col.push(t);
-    }
-    col = col.push(
-        container(main).width(Fill).height(Fill),
-    );
-    let content: Element<'_, Message> = container(
-        col.spacing(px(4.0, s)).width(Fill).height(Fill),
-    )
-    .width(Fill)
-    .height(Fill)
-    .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(C_BG)),
-        ..Default::default()
-    })
-    .into();
+    let main_area: Element<'_, Message> = match top {
+        None => container(main).width(Fill).height(Fill).into(),
+        Some(t) => {
+            let overlay: Element<'_, Message> = container(t)
+                .width(Fill)
+                .height(Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Start)
+                .into();
+            Stack::from_vec(vec![container(main).width(Fill).height(Fill).into()])
+                .width(Fill)
+                .height(Fill)
+                .push(overlay)
+                .into()
+        }
+    };
+    let col = column![top_bar(app, s), main_area]
+        .spacing(px(4.0, s))
+        .width(Fill)
+        .height(Fill);
+    let content: Element<'_, Message> = container(col)
+        .width(Fill)
+        .height(Fill)
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(C_BG)),
+            ..Default::default()
+        })
+        .into();
 
     if !app.drawer_open {
         return content;
