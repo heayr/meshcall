@@ -36,11 +36,11 @@ docs/design/          GPT_DESIGN_SPEC.md (источник истины), DECISI
 - `subscription.rs` — подписки iced (события, Tick, ресайз, Ctrl+=/−/0).
 - `recovery.rs` — шифрованный экспорт/импорт идентичности.
 - `ui/theme.rs` — токены цветов/радиусов/типографики/размеров, `Breakpoint`, `px`.
-- `ui/widgets.rs` — SVG-иконки/кэш handle, кнопки, тумблер, аватар, инпуты, микрофон.
-- `ui/chat.rs` — экран чата: лента, пузыри, шапка, композер, QR-панель.
-- `ui/sidebar.rs` — бренд, профиль, навигация, поиск, строки чатов/пиров, участники.
-- `ui/settings.rs` — настройки: профиль, приглашения/DHT, восстановление, масштаб, тумблеры.
-- `ui/shell.rs` — desktop/compact шеллы, top-bar, drawer, `view`/`screen_title`.
+- `ui/widgets.rs` — SVG-иконки/кэш handle, кнопки, тумблер, круглый `avatar`/`avatar_auto`, инпуты, круглые mic/send.
+- `ui/sidebar.rs` — узкая icon-рейка (`rail`, 64 px), колонка чатов (`chat_list_panel`, 284 px: профиль, поиск, «В сети», чаты, инлайн-панель «Новый чат», микрофон), `drawer_sidebar`.
+- `ui/chat.rs` — экран чата: шапка с иконками phone/QR/⋮, бабблы (свои cyan `C_MINE` с тёмным `C_MINE_TEXT`), пустое состояние, композер, QR-панель, меню/rename.
+- `ui/settings.rs` — настройки: центрированная колонка карточек (max 760): hero-профиль, сеть (адрес+DHT), аудио, контент, поручительства, масштаб, восстановление.
+- `ui/shell.rs` — desktop (≥900: рейка + колонка чатов + контент) и compact/medium (<900: top-bar + drawer `drawer_sidebar`), баннеры/тосты, `view`/`screen_title`.
 
 ## Точки входа
 - Десктоп: `apps/voice/src/main.rs` → `meshcall::run()` (`lib.rs`).
@@ -48,9 +48,9 @@ docs/design/          GPT_DESIGN_SPEC.md (источник истины), DECISI
 - GUI-пайплайн: `App` (`app.rs`, содержит `mesh: Mesh`) + `Screen`/`Message` → `update` (`update.rs`) → `view` (`ui/shell.rs`). Подписки (`subscription.rs`): broadcast событий Mesh + Tick 250ms + Ctrl+=/−/0 + ресайз окна.
 
 ## Ключевые факты GUI
-- Редизайн по `docs/design/GPT_DESIGN_SPEC.md`: Premium Dark, Fira Sans (4 веса вшиты через `.font()`), SVG-иконки (fills запечены), бренд PNG 32×32.
-- Палитра/токены — `ui/theme.rs` (`C_*`, `F_*`, `RADIUS_*`, `SIDEBAR_WIDTH=256`, `DRAWER_MAX=304`, `SETTINGS_MAX_WIDTH=880`); `px(v,s)` — ручной масштаб `ui_scale` (0.75..2.0).
-- Breakpoints: Compact <600 (top-bar ☰ + drawer), Medium 600–899, Expanded 900–1199, Wide ≥1200; drawer рисуется только в `compact_shell`.
+- Редизайн в стиле лёгкого Telegram-подобного мессенджера: 3-колоночный desktop (icon-рейка 64 px + чаты 284 px + контент), Fira Sans (4 веса вшиты через `.font()`), SVG-иконки, бренд PNG 32×32.
+- Палитра/токены — `ui/theme.rs` (`C_BG #0B0F14`, `C_PANEL #11161D`, `C_PRIMARY #56B6E0`, `C_MINE = C_PRIMARY` + `C_MINE_TEXT #081118`, `RAIL_WIDTH=64`, `CHAT_LIST_WIDTH=284`, `SIDEBAR_WIDTH=348`, `DRAWER_MAX=340`, `SETTINGS_MAX_WIDTH=760`); `px(v,s)` — ручной масштаб `ui_scale` (0.75..2.0).
+- Breakpoints: Compact <600, Medium 600–899 (оба — top-bar + drawer `drawer_sidebar`), Expanded 900–1199, Wide ≥1200 (desktop 3 колонки). Новый чат — инлайн-панель в списке чатов (`App.new_chat_open`, `Message::ToggleNewChat`), закрывается при CreateGroup/JoinGroup/ConnectDone.
 - Окно 960×800, min 680×480, `.centered()`. `Handle` бренда закэширован (`OnceLock`) — без пере-декада/мерцания.
 - Аватары центрируются виджетом `iced::widget::center(text(...))` внутри контейнера.
 - iced-фичи: `tokio`, `qr_code`, `svg`. Ассеты вшиты `include_bytes!` из `assets/`.
@@ -69,3 +69,4 @@ docs/design/          GPT_DESIGN_SPEC.md (источник истины), DECISI
 - Редизайн по GPT_DESIGN_SPEC завершён и проверен на Xvfb; решения и отклонения iced-0.14 — в `docs/design/DECISIONS.md`.
 - `lib.rs` разбит на модули (UI — `ui/`), поведение сохранено; `cargo check`, `cargo test` (8 тестов), release-сборка проходят.
 - Неиспользуемая зависимость `futures` удалена.
+- 2026-12-16: UI переделан под референс (3-колоночный layout, cyan-бабблы, карточные настройки); `OpenChat` возвращает `Screen::Chat`.

@@ -3,11 +3,11 @@
 use crate::*;
 use crate::ui::theme::*;
 use iced::widget::{
-    button, center, column, container, row, rule, space, svg, text, toggler, Svg,
+    button, center, container, rule, space, svg, text, toggler, Svg,
 };
 use iced::widget::image::Handle;
 use iced::{
-    Alignment, Background, Border, Color, Element, Fill, Pixels, Theme,
+    Background, Border, Color, Element, Pixels, Theme,
 };
 use std::sync::{Mutex, OnceLock};
 
@@ -15,7 +15,7 @@ pub(crate) fn px(v: f32, s: f32) -> Pixels {
     Pixels(v * s)
 }
 
-/// Бренд-логотип Meshcall (GPT_DESIGN_SPEC §8/§9): 32×32 в сайдбаре/drawer.
+/// Бренд-логотип Meshcall (32–40 px в рейке/drawer).
 pub(crate) const BRAND_ICON: &[u8] = include_bytes!("../../../../assets/icon.png");
 
 /// Кэш image::Handle бренда: свежий handle каждый кадр → ре-декод PNG → мерцание.
@@ -27,7 +27,7 @@ pub(crate) fn brand_handle() -> Handle {
         .clone()
 }
 
-/// Реальные SVG-иконки (assets/icons/) — вместо текстовых глифов (§1).
+/// SVG-иконки (assets/icons/) — вместо текстовых глифов.
 pub(crate) const ICON_NAV_CHAT: &[u8] = include_bytes!("../../../../assets/icons/nav_chat.svg");
 pub(crate) const ICON_NAV_CHAT_ACTIVE: &[u8] = include_bytes!("../../../../assets/icons/nav_chat_active.svg");
 pub(crate) const ICON_NAV_SETTINGS: &[u8] = include_bytes!("../../../../assets/icons/nav_settings.svg");
@@ -36,9 +36,14 @@ pub(crate) const ICON_SEARCH: &[u8] = include_bytes!("../../../../assets/icons/s
 pub(crate) const ICON_SEND: &[u8] = include_bytes!("../../../../assets/icons/send.svg");
 pub(crate) const ICON_SEND_DISABLED: &[u8] = include_bytes!("../../../../assets/icons/send_disabled.svg");
 pub(crate) const ICON_CLOSE: &[u8] = include_bytes!("../../../../assets/icons/close.svg");
+pub(crate) const ICON_CLOSE_MUTED: &[u8] = include_bytes!("../../../../assets/icons/close_muted.svg");
 pub(crate) const ICON_MORE: &[u8] = include_bytes!("../../../../assets/icons/more.svg");
 pub(crate) const ICON_MINUS: &[u8] = include_bytes!("../../../../assets/icons/minus.svg");
 pub(crate) const ICON_PLUS: &[u8] = include_bytes!("../../../../assets/icons/plus.svg");
+pub(crate) const ICON_MIC: &[u8] = include_bytes!("../../../../assets/icons/mic.svg");
+pub(crate) const ICON_MIC_MUTED: &[u8] = include_bytes!("../../../../assets/icons/mic_muted.svg");
+pub(crate) const ICON_PHONE: &[u8] = include_bytes!("../../../../assets/icons/phone.svg");
+pub(crate) const ICON_QR: &[u8] = include_bytes!("../../../../assets/icons/qr.svg");
 
 /// Кэш svg::Handle по указателю статического массива байтов.
 /// Свежий handle каждый кадр = новый id → рендерер ре-растеризует SVG → мерцание.
@@ -59,16 +64,15 @@ pub(crate) fn svg_handle(bytes: &'static [u8]) -> svg::Handle {
     handle
 }
 
-/// SVG-иконка фиксированного размера (§8: nav 20 px, search 16 px).
-/// Цвета вшиты в SVG — hover-перекраска вложения невозможна (отклонение iced).
+/// SVG-иконка фиксированного размера. Цвета вшиты в SVG — hover-перекраска
+/// вложения невозможна (отклонение iced), меняется подложка кнопки.
 pub(crate) fn icon(bytes: &'static [u8], size: f32, s: f32) -> Svg<'static> {
     Svg::new(svg_handle(bytes))
         .width(px(size, s))
         .height(px(size, s))
 }
 
-/// Тумблер §4: корпус 44×24, r12, ползунок 18, inset 3, travel 20 px.
-/// Статусы Active/Hovered/Disabled несут is_toggled — вся таблица состояний.
+/// Тумблер: корпус 44×24, r12, ползунок 18, inset 3.
 pub(crate) fn toggle(is_on: bool, msg: Message, s: f32) -> Element<'static, Message> {
     toggler(is_on)
         .on_toggle(move |_| msg.clone())
@@ -83,23 +87,19 @@ pub(crate) fn toggle(is_on: bool, msg: Message, s: f32) -> Element<'static, Mess
             let (body, thumb) = match status {
                 toggler::Status::Disabled { .. } => (
                     if on {
-                        Color::from_rgb(0.208, 0.267, 0.361) // #35445C
+                        Color::from_rgb(0.208, 0.267, 0.361)
                     } else {
-                        Color::from_rgb(0.133, 0.169, 0.220) // #222B38
+                        Color::from_rgb(0.133, 0.169, 0.220)
                     },
-                    if on { C_MUTED } else { Color::from_rgb(0.337, 0.380, 0.443) }, // #566171
+                    if on { C_MUTED } else { Color::from_rgb(0.337, 0.380, 0.443) },
                 ),
                 toggler::Status::Hovered { .. } => (
-                    if on {
-                        Color::from_rgb(0.525, 0.655, 1.000) // #86A7FF
-                    } else {
-                        Color::from_rgb(0.275, 0.325, 0.400) // #465366
-                    },
+                    if on { BTN_PRIMARY_HOVER } else { Color::from_rgb(0.275, 0.325, 0.400) },
                     if on { Color::WHITE } else { C_TEXT },
                 ),
                 toggler::Status::Active { .. } => (
-                    if on { C_PRIMARY } else { C_BORDER }, // #7298FF / #303B4A
-                    if on { Color::WHITE } else { C_TEXT_SECONDARY }, // #FFFFFF / #AAB5C4
+                    if on { C_PRIMARY } else { C_BORDER },
+                    if on { Color::WHITE } else { C_TEXT_SECONDARY },
                 ),
             };
             toggler::Style {
@@ -109,7 +109,6 @@ pub(crate) fn toggle(is_on: bool, msg: Message, s: f32) -> Element<'static, Mess
                 foreground: Background::Color(thumb),
                 foreground_border_width: 0.0,
                 foreground_border_color: Color::TRANSPARENT,
-                // padding_ratio 0.125 при высоте 24 → inset 3 px, ползунок 18 px.
                 padding_ratio: 0.125,
                 border_radius: Some(iced::border::Radius::from(12.0 * s)),
                 text_color: Some(C_TEXT),
@@ -135,15 +134,12 @@ pub(crate) fn initials(name: &str) -> String {
     out.join("")
 }
 
-/// Аватар с инициалами (§6): скруглённый квадрат, r = size×14/40 (при 40 px → 14),
-/// инициалы ~35% размера, 600. Чат — accent, пир — нейтральный.
+/// Круглый аватар с инициалами; bg/fg выбирает вызывающий.
 pub(crate) fn avatar(bg: Color, fg: Color, label: String, size: f32, s: f32) -> Element<'static, Message> {
-    // text(...).center() не центрирует (width==content); нужен виджет center()
-    // внутри контейнера — иначе инициалы прижимаются к левому верхнему углу.
     container(
         center(
             text(label)
-                .size(px(0.35 * size, s))
+                .size(px(0.36 * size, s))
                 .color(fg)
                 .font(F_SEMIBOLD),
         ),
@@ -152,13 +148,33 @@ pub(crate) fn avatar(bg: Color, fg: Color, label: String, size: f32, s: f32) -> 
     .height(px(size, s))
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(bg)),
-        border: Border::default().rounded(size * 14.0 / 40.0 * s),
+        border: Border::default().rounded(size * 0.5 * s),
         ..Default::default()
     })
     .into()
 }
 
-/// Точка-статус (§6): 9 px, кольцо 2 px цвета панели вокруг.
+/// Круглый аватар с цветом из палитры по имени/названию (как в мессенджерах).
+pub(crate) fn avatar_auto(label: &str, size: f32, s: f32) -> Element<'static, Message> {
+    const PALETTE: [(Color, Color); 7] = [
+        (Color::from_rgb(0.180, 0.490, 0.478), Color::from_rgb(0.910, 0.980, 0.969)), // teal
+        (Color::from_rgb(0.710, 0.416, 0.235), Color::from_rgb(1.000, 0.957, 0.918)), // orange
+        (Color::from_rgb(0.424, 0.373, 0.659), Color::from_rgb(0.941, 0.933, 1.000)), // violet
+        (Color::from_rgb(0.239, 0.431, 0.620), Color::from_rgb(0.914, 0.961, 1.000)), // blue
+        (Color::from_rgb(0.243, 0.486, 0.349), Color::from_rgb(0.910, 0.980, 0.941)), // green
+        (Color::from_rgb(0.612, 0.329, 0.482), Color::from_rgb(1.000, 0.933, 0.973)), // rose
+        (Color::from_rgb(0.298, 0.357, 0.431), Color::from_rgb(0.933, 0.957, 0.980)), // slate
+    ];
+    let mut hash: u32 = 2166136261;
+    for b in label.bytes() {
+        hash ^= b as u32;
+        hash = hash.wrapping_mul(16777619);
+    }
+    let (bg, fg) = PALETTE[(hash as usize) % PALETTE.len()];
+    avatar(bg, fg, initials(label), size, s)
+}
+
+/// Точка-статус: 9 px, кольцо 2 px цвета панели вокруг.
 pub(crate) fn status_dot(color: Color, s: f32) -> Element<'static, Message> {
     container(space::horizontal())
         .width(px(9.0, s))
@@ -174,94 +190,33 @@ pub(crate) fn status_dot(color: Color, s: f32) -> Element<'static, Message> {
         .into()
 }
 
-/// Вертикальный accent-индикатор выбранного пункта (3×24, §3/§8).
-pub(crate) fn select_indicator(active: bool, s: f32) -> Element<'static, Message> {
-    container(space::horizontal())
-        .width(px(3.0, s))
-        .height(px(24.0, s))
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(if active {
-                C_PRIMARY
-            } else {
-                Color::TRANSPARENT
-            })),
-            ..Default::default()
-        })
-        .into()
-}
-
-// ─────────────── кнопки и секции ───────────────
-
-pub(crate) fn nav_button(
-    icon_bytes: &'static [u8],
-    label: &str,
-    active: bool,
-    msg: Message,
-    s: f32,
-) -> Element<'static, Message> {
-    // §3/§8: nav-пункт 44 px (pad 12 + иконка 20), r10; активный — подложка
-    // #202F49 + accent-индикатор слева, gap 12, label 14/500, hover #252F3D.
-    let content = row![
-        select_indicator(active, s),
-        icon(icon_bytes, 20.0, s),
-        text(label.to_string())
-            .size(px(14.0, s))
-            .font(F_MEDIUM)
-            .width(Fill),
-    ]
-    .spacing(px(12.0, s))
-    .align_y(Alignment::Center)
-    .width(Fill);
-    button(content)
-        .width(Fill)
-        .padding([12.0 * s, 12.0 * s])
-        .style(move |_theme: &Theme, status: button::Status| {
-            let bg = if active {
-                Some(Background::Color(C_SELECTED))
-            } else if matches!(status, button::Status::Hovered) {
-                Some(Background::Color(C_SURFACE_HOVER))
-            } else if matches!(status, button::Status::Pressed) {
-                Some(Background::Color(C_SURFACE_PRESSED))
-            } else {
-                None
-            };
-            button::Style {
-                background: bg,
-                text_color: if active { C_TEXT } else { C_TEXT_SECONDARY },
-                border: Border::default().rounded(10.0 * s),
-                ..Default::default()
-            }
-        })
-        .on_press(msg)
-        .into()
-}
+// ─────────────── кнопки ───────────────
 
 pub(crate) fn primary_button(label: &str, msg: Option<Message>, s: f32) -> Element<'static, Message> {
-    // §3: primary 40 px (pad 9/16 + 14 px текст), r10, тёмный текст на accent;
-    // disabled — #283449 / #65748B.
     button(
         text(label.to_string())
-            .size(px(14.0, s))
-            .color(crate::ui::theme::BTN_PRIMARY_TEXT),
+            .size(px(13.5, s))
+            .font(F_MEDIUM)
+            .color(BTN_PRIMARY_TEXT),
     )
     .padding([9.0 * s, 16.0 * s])
     .style(move |_theme: &Theme, status: button::Status| {
         let (background, text_color) = match status {
             button::Status::Disabled => (
-                Some(Background::Color(crate::ui::theme::BTN_DISABLED_BG)),
-                crate::ui::theme::BTN_DISABLED_TEXT,
+                Some(Background::Color(BTN_DISABLED_BG)),
+                BTN_DISABLED_TEXT,
             ),
             button::Status::Hovered => (
-                Some(Background::Color(crate::ui::theme::BTN_PRIMARY_HOVER)),
-                crate::ui::theme::BTN_PRIMARY_TEXT,
+                Some(Background::Color(BTN_PRIMARY_HOVER)),
+                BTN_PRIMARY_TEXT,
             ),
             button::Status::Pressed => (
-                Some(Background::Color(crate::ui::theme::BTN_PRIMARY_PRESSED)),
-                crate::ui::theme::BTN_PRIMARY_TEXT,
+                Some(Background::Color(BTN_PRIMARY_PRESSED)),
+                BTN_PRIMARY_TEXT,
             ),
             button::Status::Active => (
                 Some(Background::Color(C_PRIMARY)),
-                crate::ui::theme::BTN_PRIMARY_TEXT,
+                BTN_PRIMARY_TEXT,
             ),
         };
         button::Style {
@@ -276,8 +231,7 @@ pub(crate) fn primary_button(label: &str, msg: Option<Message>, s: f32) -> Eleme
 }
 
 pub(crate) fn ghost_button(label: &str, msg: Message, s: f32) -> Element<'static, Message> {
-    // §3: ghost — прозрачный фон, текст #AAB5C4, hover #252F3D, без рамки.
-    button(text(label.to_string()).size(px(13.0, s)).color(C_TEXT_SECONDARY))
+    button(text(label.to_string()).size(px(13.0, s)).font(F_MEDIUM).color(C_TEXT_SECONDARY))
         .padding([8.0 * s, 12.0 * s])
         .style(move |_theme: &Theme, status: button::Status| {
             let background = match status {
@@ -297,7 +251,7 @@ pub(crate) fn ghost_button(label: &str, msg: Message, s: f32) -> Element<'static
         .into()
 }
 
-/// Кнопка-иконка (§1): вместо текстовых глифов — SVG; квадрат под контент + pad.
+/// Кнопка-иконка 40×40: прозрачная, hover-подложка, r12.
 pub(crate) fn icon_ghost_button(
     icon_bytes: &'static [u8],
     icon_size: f32,
@@ -305,7 +259,9 @@ pub(crate) fn icon_ghost_button(
     s: f32,
 ) -> Element<'static, Message> {
     button(icon(icon_bytes, icon_size, s))
-        .padding([6.0 * s, 6.0 * s])
+        .width(px(40.0, s))
+        .height(px(40.0, s))
+        .padding(0.0)
         .style(move |_theme: &Theme, status: button::Status| {
             let background = match status {
                 button::Status::Hovered | button::Status::Pressed => {
@@ -316,7 +272,7 @@ pub(crate) fn icon_ghost_button(
             button::Style {
                 background,
                 text_color: C_TEXT_SECONDARY,
-                border: Border::default().rounded(8.0 * s),
+                border: Border::default().rounded(12.0 * s),
                 ..Default::default()
             }
         })
@@ -324,17 +280,14 @@ pub(crate) fn icon_ghost_button(
         .into()
 }
 
-/// Кнопка-действие у полей ввода сайдбара (§8): вторичная подложка #222B38,
-/// hover/pressed #2A3544, r10; pad 10 + текст 14 — высота как у инпута.
+/// Вторичная кнопка для форм/панелей.
 pub(crate) fn util_button(label: &str, msg: Message, s: f32) -> Element<'static, Message> {
-    button(text(label.to_string()).size(px(14.0, s)).color(C_TEXT))
-        .padding([10.0 * s, 14.0 * s])
+    button(text(label.to_string()).size(px(13.0, s)).font(F_MEDIUM).color(C_TEXT))
+        .padding([9.0 * s, 14.0 * s])
         .style(move |_theme: &Theme, status: button::Status| button::Style {
             background: Some(Background::Color(match status {
-                button::Status::Hovered | button::Status::Pressed => {
-                    Color::from_rgb(0.165, 0.208, 0.267) // #2A3544
-                }
-                _ => C_SURFACE_RAISED, // #222B38
+                button::Status::Hovered | button::Status::Pressed => BTN_SECONDARY_HOVER,
+                _ => BTN_SECONDARY_BG,
             })),
             text_color: C_TEXT,
             border: Border::default().rounded(10.0 * s),
@@ -346,20 +299,20 @@ pub(crate) fn util_button(label: &str, msg: Message, s: f32) -> Element<'static,
 
 /// Кнопка для белой QR-панели: тёмный текст, светлый фон.
 pub(crate) fn copy_link_button(label: &str, s: f32) -> Element<'static, Message> {
-    button(text(label.to_string()).size(px(12.0, s)).color(Color::from_rgb(0.15, 0.15, 0.20)))
+    button(text(label.to_string()).size(px(12.0, s)).font(F_MEDIUM).color(Color::from_rgb(0.10, 0.12, 0.16)))
         .padding(8.0 * s)
         .style(move |_theme: &Theme, status: button::Status| button::Style {
             background: Some(Background::Color(
                 if matches!(status, button::Status::Hovered | button::Status::Pressed) {
-                    Color::from_rgb(0.88, 0.88, 0.92)
+                    Color::from_rgb(0.88, 0.90, 0.93)
                 } else {
-                    Color::from_rgb(0.97, 0.97, 0.98)
+                    Color::from_rgb(0.97, 0.98, 0.99)
                 },
             )),
-            text_color: Color::from_rgb(0.15, 0.15, 0.20),
+            text_color: Color::from_rgb(0.10, 0.12, 0.16),
             border: Border::default()
                 .rounded(8.0 * s)
-                .color(Color::from_rgb(0.70, 0.70, 0.76))
+                .color(Color::from_rgb(0.78, 0.80, 0.84))
                 .width(px(1.0, s)),
             ..Default::default()
         })
@@ -378,57 +331,23 @@ pub(crate) fn subtle_rule(s: f32) -> Element<'static, Message> {
         .into()
 }
 
-pub(crate) fn section<'a>(title: &str, s: f32, body: Element<'a, Message>) -> Element<'a, Message> {
-    // §5: карточка — #1B222D, рамка #303B4A, r14; заголовок 16/medium.
-    container(
-        column![text(title.to_string()).size(px(16.0, s)).color(C_TEXT), subtle_rule(s), body]
-            .spacing(px(12.0, s))
-            .width(Fill),
-    )
-    .padding(16.0 * s)
-    .width(Fill)
-    .style(move |_theme| container::Style {
-        background: Some(Background::Color(C_CARD)),
-        border: Border::default().rounded(14.0 * s).color(C_BORDER),
-        ..Default::default()
-    })
-    .into()
-}
-
-/// Подпись поля (§4): 13 px, #AAB5C4, над инпутом (gap 6 задаёт колонка).
-
-
-/// Стили поля ввода (§5): фон #131922, рамка 1 px #303B4A, r10;
-/// hover — #151E2A/#465366; focus — рамка 2 px #7298FF (заменяет default).
-/// Placeholder = size поля (15 px, #788596) — отдельного placeholder-size у iced нет.
+/// Стили поля ввода: тёмная подложка, r12; focus — рамка accent.
 pub(crate) fn input_style(status: iced::widget::text_input::Status) -> iced::widget::text_input::Style {
     use iced::widget::text_input::Status;
     let (bg, border_color, border_width) = match status {
-        Status::Focused { .. } => (
-            Color::from_rgb(0.082, 0.118, 0.165), // #151E2A
-            C_PRIMARY,                            // #7298FF
-            2.0,
-        ),
-        Status::Hovered => (
-            Color::from_rgb(0.082, 0.118, 0.165), // #151E2A
-            Color::from_rgb(0.275, 0.325, 0.400), // #465366
-            1.0,
-        ),
-        Status::Disabled => (
-            C_CARD,                               // #1B222D
-            C_BORDER_SUBTLE,                      // #252E3A
-            1.0,
-        ),
+        Status::Focused { .. } => (C_SURFACE_INPUT, C_PRIMARY, 1.5),
+        Status::Hovered => (C_SURFACE_INPUT, Color::from_rgb(0.235, 0.302, 0.380), 1.0),
+        Status::Disabled => (C_CARD, C_BORDER_SUBTLE, 1.0),
         Status::Active => (C_SURFACE_INPUT, C_BORDER, 1.0),
     };
     iced::widget::text_input::Style {
         background: Background::Color(bg),
         border: Border::default()
-            .rounded(10.0 * 1.0)
+            .rounded(12.0)
             .color(border_color)
             .width(Pixels(border_width)),
         icon: C_MUTED,
-        placeholder: C_MUTED, // #788596
+        placeholder: C_MUTED,
         value: C_TEXT,
         selection: C_PRIMARY,
     }
@@ -440,42 +359,9 @@ pub(crate) fn styled_input<'a>(input: iced::widget::TextInput<'a, Message>) -> i
         .style(move |_theme: &Theme, status| input_style(status))
 }
 
-/// Иконка микрофона (§7.4) — вектор: Fira Sans не содержит графических глифов,
-/// эмодзи на Android рендерятся пустыми блоками, поэтому рисуем примитивами.
-pub(crate) fn mic_icon(color: Color, s: f32) -> Element<'static, Message> {
-    let solid = move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(color)),
-        ..Default::default()
-    };
-    column![
-        container(space::horizontal())
-            .width(px(10.0, s))
-            .height(px(14.0, s))
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(color)),
-                border: Border::default().rounded(5.0 * s),
-                ..Default::default()
-            }),
-        container(space::horizontal())
-            .width(px(2.0, s))
-            .height(px(3.0, s))
-            .style(solid),
-        container(space::horizontal())
-            .width(px(10.0, s))
-            .height(px(2.0, s))
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(color)),
-                border: Border::default().rounded(1.0 * s),
-                ..Default::default()
-            }),
-    ]
-    .spacing(px(2.0, s))
-    .align_x(Alignment::Center)
-    .into()
-}
+// ─────────────── композер ───────────────
 
-/// §3/§7.4: icon-only кнопка 48×48, primary — SVG send, disabled-вариант
-/// при пустом сообщении (цвет вшит в SVG).
+/// Круглая кнопка отправки: accent при непустом сообщении, приглушённая — при пустом.
 pub(crate) fn send_icon_button(msg: Option<Message>, s: f32) -> Element<'static, Message> {
     let mut btn = button(icon(
         if msg.is_some() {
@@ -483,11 +369,11 @@ pub(crate) fn send_icon_button(msg: Option<Message>, s: f32) -> Element<'static,
         } else {
             ICON_SEND_DISABLED
         },
-        20.0,
+        18.0,
         s,
     ))
-    .width(px(48.0, s))
-    .height(px(48.0, s))
+    .width(px(44.0, s))
+    .height(px(44.0, s))
     .padding(0.0)
     .style(move |_theme: &Theme, status: button::Status| {
         let bg = match status {
@@ -499,7 +385,7 @@ pub(crate) fn send_icon_button(msg: Option<Message>, s: f32) -> Element<'static,
         button::Style {
             background: Some(Background::Color(bg)),
             text_color: BTN_PRIMARY_TEXT,
-            border: Border::default().rounded(12.0 * s),
+            border: Border::default().rounded(22.0 * s),
             ..Default::default()
         }
     });
@@ -509,32 +395,25 @@ pub(crate) fn send_icon_button(msg: Option<Message>, s: f32) -> Element<'static,
     btn.into()
 }
 
-/// §7.4: кнопка записи голоса 48×48, secondary (bg #222B38, hover #2A3544);
-/// muted — danger-фон #3D252B, иконка #F07878. Hover-перекраска вложения
-/// невозможна (цвет вшит) — меняется только фон (отклонение iced).
+/// Круглая кнопка микрофона в композере: muted — danger-подложка.
 pub(crate) fn mic_icon_button(muted: bool, s: f32) -> Element<'static, Message> {
-    let fg = if muted { C_DANGER } else { C_TEXT_SECONDARY };
-    let btn = button(mic_icon(if muted { C_DANGER } else { C_TEXT_SECONDARY }, s))
-        .width(px(48.0, s))
-        .height(px(48.0, s))
+    button(icon(if muted { ICON_MIC_MUTED } else { ICON_MIC }, 18.0, s))
+        .width(px(44.0, s))
+        .height(px(44.0, s))
         .padding(0.0)
         .style(move |_theme: &Theme, status: button::Status| {
             let bg = match status {
-                button::Status::Hovered => Color::from_rgb(0.165, 0.208, 0.267), // #2A3544
-                button::Status::Pressed => Color::from_rgb(0.165, 0.208, 0.267), // #2A3544
-                button::Status::Active if muted => C_DANGER_SOFT,
-                button::Status::Active => C_SURFACE_RAISED,
-                _ => if muted { C_DANGER_SOFT } else { C_SURFACE_RAISED },
+                button::Status::Hovered | button::Status::Pressed => C_SURFACE_HOVER,
+                _ if muted => C_DANGER_SOFT,
+                _ => C_SURFACE_RAISED,
             };
             button::Style {
                 background: Some(Background::Color(bg)),
-                text_color: fg,
-                border: Border::default().rounded(12.0 * s),
+                text_color: C_TEXT_SECONDARY,
+                border: Border::default().rounded(22.0 * s),
                 ..Default::default()
             }
         })
-        .on_press(Message::ToggleMic);
-    btn.into()
+        .on_press(Message::ToggleMic)
+        .into()
 }
-
-// ─────────────── чат ───────────────

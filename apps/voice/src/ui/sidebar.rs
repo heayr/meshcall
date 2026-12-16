@@ -1,4 +1,4 @@
-//! Сайдбар: бренд, профиль, навигация, поиск, строки чатов и пиров, список участников.
+//! Левая рейка + колонка чатов/контактов + compact-drawer.
 
 use crate::*;
 use std::collections::HashMap;
@@ -12,12 +12,141 @@ use iced::{
     Alignment, Background, Border, Color, Element, Fill, Pixels, Theme,
 };
 
-// ─────────────── пир-строка ───────────────
+fn truncate_chars(src: &str, max: usize) -> String {
+    let mut out = String::new();
+    for (i, ch) in src.chars().enumerate() {
+        if i >= max {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
 
-/// Строка чата в списке (§6): высота 64, hpad 12, аватар 40 → название 14/500 +
-/// последнее сообщение 12/400 → время 11 и unread-бейдж (min-w 20, h 20, r10,
-/// #7298FF / #101725, 11/600, кап 99+, скрыт при 0).
-pub(crate) fn chat_row(
+// ─────────────── рейка ───────────────
+
+fn rail_nav(
+    icon_bytes: &'static [u8],
+    active: bool,
+    msg: Message,
+    s: f32,
+) -> Element<'static, Message> {
+    button(icon(icon_bytes, 21.0, s))
+        .width(px(44.0, s))
+        .height(px(44.0, s))
+        .padding(0.0)
+        .style(move |_theme: &Theme, status: button::Status| {
+            let bg = if active {
+                Some(Background::Color(C_PRIMARY))
+            } else {
+                match status {
+                    button::Status::Hovered | button::Status::Pressed => {
+                        Some(Background::Color(C_SURFACE_HOVER))
+                    }
+                    _ => None,
+                }
+            };
+            button::Style {
+                background: bg,
+                text_color: C_TEXT,
+                border: Border::default().rounded(22.0 * s),
+                ..Default::default()
+            }
+        })
+        .on_press(msg)
+        .into()
+}
+
+pub(crate) fn rail(app: &App, s: f32, width: f32) -> Element<'_, Message> {
+    let brand = container(image(brand_handle()))
+        .width(px(40.0, s))
+        .height(px(40.0, s))
+        .clip(true);
+
+    let chat_active = app.screen == Screen::Chat;
+    let settings_active = app.screen == Screen::Settings;
+
+    let chat_btn = rail_nav(
+        if chat_active { ICON_NAV_CHAT_ACTIVE } else { ICON_NAV_CHAT },
+        chat_active,
+        Message::SwitchScreen(Screen::Chat),
+        s,
+    );
+    let settings_btn = rail_nav(
+        if settings_active { ICON_NAV_SETTINGS_ACTIVE } else { ICON_NAV_SETTINGS },
+        settings_active,
+        Message::SwitchScreen(Screen::Settings),
+        s,
+    );
+
+    let new_chat_open = app.new_chat_open;
+    let plus_btn = button(icon(ICON_PLUS, 20.0, s))
+        .width(px(42.0, s))
+        .height(px(42.0, s))
+        .padding(0.0)
+        .style(move |_theme: &Theme, status: button::Status| {
+            let bg = if new_chat_open {
+                Some(Background::Color(C_SELECTED))
+            } else {
+                match status {
+                    button::Status::Hovered | button::Status::Pressed => {
+                        Some(Background::Color(C_SURFACE_HOVER))
+                    }
+                    _ => None,
+                }
+            };
+            button::Style {
+                background: bg,
+                text_color: C_TEXT,
+                border: Border::default().rounded(14.0 * s),
+                ..Default::default()
+            }
+        })
+        .on_press(Message::ToggleNewChat);
+
+    let avatar_btn = button(avatar_auto(&app.my_name, 34.0, s))
+        .padding(3.0 * s)
+        .style(move |_theme: &Theme, status: button::Status| button::Style {
+            background: match status {
+                button::Status::Hovered | button::Status::Pressed => {
+                    Some(Background::Color(C_SURFACE_HOVER))
+                }
+                _ => None,
+            },
+            text_color: C_TEXT,
+            border: Border::default().rounded(20.0 * s),
+            ..Default::default()
+        })
+        .on_press(Message::SwitchScreen(Screen::Settings));
+
+    container(
+        column![
+            brand,
+            space::vertical().height(px(18.0, s)),
+            chat_btn,
+            settings_btn,
+            space::vertical(),
+            plus_btn,
+            avatar_btn,
+        ]
+        .spacing(px(8.0, s))
+        .align_x(Alignment::Center)
+        .padding([16.0 * s, 0.0]),
+    )
+    .width(Pixels(width))
+    .height(Fill)
+    .style(move |_theme| container::Style {
+        background: Some(Background::Color(C_PANEL)),
+        border: Border::default().width(px(1.0, s)).color(C_BORDER_SUBTLE),
+        ..Default::default()
+    })
+    .into()
+}
+
+// ─────────────── строки списка ───────────────
+
+fn chat_row(
     title: &str,
     unread: u32,
     preview: &str,
@@ -32,7 +161,6 @@ pub(crate) fn chat_row(
         } else {
             unread.to_string()
         };
-        // iced: у контейнера нет min-width — ширина = оценка текста + hpad, кап 20.
         let w = (7.0 * label.chars().count() as f32 + 10.0).max(20.0);
         container(text(label).size(px(11.0, s)).font(F_SEMIBOLD).color(BTN_PRIMARY_TEXT))
             .width(px(w, s))
@@ -41,7 +169,6 @@ pub(crate) fn chat_row(
             .center_y(px(20.0, s))
             .style(move |_theme: &Theme| container::Style {
                 background: Some(Background::Color(C_PRIMARY)),
-                // §6: badge radius 10 px (не pill — §6 конкретнее §10).
                 border: Border::default().rounded(10.0 * s),
                 ..Default::default()
             })
@@ -49,46 +176,41 @@ pub(crate) fn chat_row(
     } else {
         space::horizontal().into()
     };
-    let right_col: Element<'static, Message> = if unread > 0 || !preview_ts.is_empty() {
-        column![
-            text(preview_ts.to_string())
-                .size(px(11.0, s))
-                .font(F_REGULAR)
-                .color(C_MUTED),
-            badge,
-        ]
-        .spacing(px(4.0, s))
-        .align_x(Alignment::End)
-        .into()
-    } else {
-        space::horizontal().into()
-    };
+
+    let right_col: Element<'static, Message> = column![
+        text(preview_ts.to_string())
+            .size(px(11.0, s))
+            .color(C_MUTED),
+        badge,
+    ]
+    .spacing(px(6.0, s))
+    .align_x(Alignment::End)
+    .into();
+
     button(
         row![
-            select_indicator(active, s),
-            avatar(C_AVATAR_CHAT_BG, C_AVATAR_CHAT_TEXT, initials(title), 40.0, s),
+            avatar_auto(title, 46.0, s),
             column![
-                text(title.to_string())
-                    .size(px(14.0, s))
-                    .font(F_MEDIUM)
-                    .color(if active { C_TEXT } else { C_TEXT_SECONDARY }),
-                text(preview.to_string())
+                text(truncate_chars(title, 20))
+                    .size(px(14.5, s))
+                    .font(F_SEMIBOLD)
+                    .color(C_TEXT),
+                text(truncate_chars(preview, 28))
                     .size(px(12.0, s))
-                    .font(F_REGULAR)
                     .color(C_MUTED),
             ]
-            .spacing(px(2.0, s))
+            .spacing(px(3.0, s))
             .width(Fill),
             right_col,
         ]
-        .spacing(px(12.0, s))
+        .spacing(px(10.0, s))
         .align_y(Alignment::Center)
         .width(Fill),
     )
-    .padding([12.0 * s, 12.0 * s])
+    .padding([8.0 * s, 8.0 * s])
     .width(Fill)
     .on_press(Message::OpenChat(idx))
-    .style(move |_theme, status: button::Status| {
+    .style(move |_theme: &Theme, status: button::Status| {
         let bg = match status {
             button::Status::Hovered => C_SURFACE_HOVER,
             button::Status::Pressed => C_SURFACE_PRESSED,
@@ -98,30 +220,26 @@ pub(crate) fn chat_row(
         button::Style {
             background: Some(Background::Color(bg)),
             text_color: C_TEXT,
-            border: Border::default().rounded(10.0 * s),
+            border: Border::default().rounded(12.0 * s),
             ..Default::default()
         }
     })
     .into()
 }
 
-/// Строка пира (§6): высота 60, hpad 12, аватар 40 + ник 14/500 + профиль
-/// 12/400 #788596, online dot 9 (gap 8).
-pub(crate) fn peer_row(ps: &PeerState, id: PeerId, dup: bool, s: f32) -> Element<'static, Message> {
+fn peer_row(ps: &PeerState, id: PeerId, dup: bool, s: f32) -> Element<'static, Message> {
     let speaking = ps.last_spoke.is_some();
     let mut name = ps.name.clone();
     if dup {
-        // Имя не уникально в сети — показываем короткий id, чтобы отличать.
         name = format!("{name} ({})", short_id(id));
     }
-    // Основатель — пиля «основатель» 12 px (нет глифов, только текст).
     let founder_pill: Option<Element<'static, Message>> = if ps.is_founder {
         Some(
-            container(text("основатель").size(px(12.0, s)).font(F_SEMIBOLD).color(C_SUCCESS))
-                .padding([2.0 * s, 8.0 * s])
+            container(text("основатель").size(px(11.0, s)).font(F_SEMIBOLD).color(C_SUCCESS))
+                .padding([2.0 * s, 6.0 * s])
                 .style(move |_theme: &Theme| container::Style {
                     background: Some(Background::Color(C_SUCCESS_SOFT)),
-                    border: Border::default().rounded(ui::theme::RADIUS_PILL),
+                    border: Border::default().rounded(RADIUS_PILL),
                     ..Default::default()
                 })
                 .into(),
@@ -129,7 +247,6 @@ pub(crate) fn peer_row(ps: &PeerState, id: PeerId, dup: bool, s: f32) -> Element
     } else {
         None
     };
-    // Публичный профиль (имя/фамилия/телефон) — второй строкой под ником.
     let profile_line: Option<Element<'static, Message>> = ps.profile.as_ref().and_then(|p| {
         let full = format!("{} {}", p.first, p.last).trim().to_string();
         let phone = p.phone.trim();
@@ -144,9 +261,8 @@ pub(crate) fn peer_row(ps: &PeerState, id: PeerId, dup: bool, s: f32) -> Element
             None
         } else {
             Some(
-                text(parts.join(" · "))
+                text(truncate_chars(&parts.join(" · "), 30))
                     .size(px(12.0, s))
-                    .font(F_REGULAR)
                     .color(C_MUTED)
                     .width(Fill)
                     .into(),
@@ -154,7 +270,7 @@ pub(crate) fn peer_row(ps: &PeerState, id: PeerId, dup: bool, s: f32) -> Element
         }
     });
     let mut name_row: Vec<Element<'static, Message>> = vec![
-        text(name.clone())
+        text(truncate_chars(&name, 20))
             .size(px(14.0, s))
             .font(F_MEDIUM)
             .color(C_TEXT)
@@ -167,7 +283,7 @@ pub(crate) fn peer_row(ps: &PeerState, id: PeerId, dup: bool, s: f32) -> Element
     name_row.push(status_dot(if speaking { C_SUCCESS } else { C_MUTED }, s));
     let mut col: Vec<Element<'static, Message>> = vec![
         Row::from_vec(name_row)
-            .spacing(px(8.0, s))
+            .spacing(px(6.0, s))
             .width(Fill)
             .align_y(Alignment::Center)
             .into(),
@@ -177,124 +293,161 @@ pub(crate) fn peer_row(ps: &PeerState, id: PeerId, dup: bool, s: f32) -> Element
     }
     button(
         row![
-            avatar(C_AVATAR_PEER_BG, C_AVATAR_PEER_TEXT, initials(&name), 40.0, s),
+            avatar_auto(&ps.name, 42.0, s),
             Column::from_vec(col).spacing(px(2.0, s)).width(Fill),
         ]
-        .spacing(px(12.0, s))
+        .spacing(px(10.0, s))
         .width(Fill)
         .align_y(Alignment::Center),
     )
-    .padding([10.0 * s, 12.0 * s])
+    .padding([7.0 * s, 8.0 * s])
     .width(Fill)
     .on_press(Message::OpenDm(id))
-    .style(move |_theme, status: button::Status| button::Style {
+    .style(move |_theme: &Theme, status: button::Status| button::Style {
         background: Some(Background::Color(match status {
             button::Status::Hovered => C_SURFACE_HOVER,
             button::Status::Pressed => C_SURFACE_PRESSED,
             _ => Color::TRANSPARENT,
         })),
         text_color: C_TEXT,
-        border: Border::default().rounded(10.0 * s),
+        border: Border::default().rounded(12.0 * s),
         ..Default::default()
     })
     .into()
 }
 
+fn online_avatar_row(ps: &PeerState, id: PeerId, s: f32) -> Element<'static, Message> {
+    let speaking = ps.last_spoke.is_some();
+    let name = truncate_chars(&ps.name, 7);
+    button(
+        column![
+            avatar_auto(&ps.name, 44.0, s),
+            text(name)
+                .size(px(11.0, s))
+                .color(if speaking { C_TEXT_SECONDARY } else { C_MUTED }),
+        ]
+        .spacing(px(4.0, s))
+        .align_x(Alignment::Center)
+        .width(px(52.0, s)),
+    )
+    .padding([2.0 * s, 0.0])
+    .width(px(54.0, s))
+    .style(move |_theme: &Theme, status: button::Status| button::Style {
+        background: match status {
+            button::Status::Hovered | button::Status::Pressed => {
+                Some(Background::Color(C_SURFACE_HOVER))
+            }
+            _ => None,
+        },
+        text_color: C_TEXT,
+        border: Border::default().rounded(12.0 * s),
+        ..Default::default()
+    })
+    .on_press(Message::OpenDm(id))
+    .into()
+}
 
-// ─────────────── сайдбар + view ───────────────
+fn section_label(label: &str, s: f32) -> Element<'static, Message> {
+    text(label.to_string())
+        .size(px(11.0, s))
+        .font(F_SEMIBOLD)
+        .color(C_MUTED)
+        .into()
+}
 
-pub(crate) fn sidebar(app: &App, s: f32, width: Pixels) -> Element<'_, Message> {
-    // Бренд-хедер §8: иконка 32×32 + «Meshcall» 20px, gap 10.
-    let brand = row![
-        image(brand_handle()).width(px(32.0, s)).height(px(32.0, s)),
-        text("Meshcall").size(px(20.0, s)).font(F_SEMIBOLD).color(C_TEXT),
+// ─────────────── панель «Новый чат» ───────────────
+
+fn new_chat_panel(app: &App, s: f32) -> Element<'_, Message> {
+    let label = |t: &str| -> Element<'static, Message> {
+        text(t.to_string())
+            .size(px(11.0, s))
+            .font(F_SEMIBOLD)
+            .color(C_MUTED)
+            .into()
+    };
+    let join_row = row![
+        styled_input(text_input("Код чата…", &app.group_code))
+            .on_input(Message::GroupCodeChanged)
+            .on_submit(Message::JoinGroup)
+            .size(px(13.0, s))
+            .width(Fill),
+        util_button("Войти", Message::JoinGroup, s),
+    ]
+    .spacing(px(6.0, s))
+    .align_y(Alignment::Center);
+    let connect_row = row![
+        styled_input(text_input("Ссылка-приглашение…", &app.connect_draft))
+            .on_input(Message::ConnectChanged)
+            .on_submit(Message::ConnectInvite)
+            .size(px(13.0, s))
+            .width(Fill),
+        util_button("Подключить", Message::ConnectInvite, s),
+    ]
+    .spacing(px(6.0, s))
+    .align_y(Alignment::Center);
+
+    container(
+        column![
+            row![
+                text("Новый чат").size(px(14.0, s)).font(F_SEMIBOLD).color(C_TEXT).width(Fill),
+                icon_ghost_button(ICON_CLOSE_MUTED, 14.0, Message::ToggleNewChat, s),
+            ]
+            .align_y(Alignment::Center)
+            .width(Fill),
+            primary_button("Создать чат", Some(Message::CreateGroup), s),
+            label("ВОЙТИ ПО КОДУ"),
+            join_row,
+            label("ПОДКЛЮЧИТЬСЯ ПО ССЫЛКЕ"),
+            connect_row,
+        ]
+        .spacing(px(8.0, s))
+        .width(Fill),
+    )
+    .padding(10.0 * s)
+    .width(Fill)
+    .style(move |_theme| container::Style {
+        background: Some(Background::Color(C_CARD)),
+        border: Border::default().rounded(14.0 * s).color(C_BORDER_SUBTLE),
+        ..Default::default()
+    })
+    .into()
+}
+
+// ─────────────── колонка чатов ───────────────
+
+pub(crate) fn chat_list_panel(app: &App, s: f32, width: Pixels) -> Element<'_, Message> {
+    // Шапка: мой аватар + имя + подпись, справа «+».
+    let header = row![
+        avatar_auto(&app.my_name, 40.0, s),
+        column![
+            text(truncate_chars(&app.my_name, 18))
+                .size(px(15.0, s))
+                .font(F_SEMIBOLD)
+                .color(C_TEXT),
+            row![
+                text("P2P mesh").size(px(11.5, s)).color(C_MUTED),
+                if app.my_founder {
+                    text(" · основатель").size(px(11.5, s)).color(C_SUCCESS)
+                } else {
+                    text("").size(px(11.5, s))
+                },
+            ],
+        ]
+        .spacing(px(1.0, s))
+        .width(Fill),
+        icon_ghost_button(ICON_PLUS, 18.0, Message::ToggleNewChat, s),
     ]
     .spacing(px(10.0, s))
     .align_y(Alignment::Center)
     .width(Fill);
 
-    // §8: карточка профиля — ник 14, #id 12, статус-строка 11 с точкой 7px.
-    let founder_chip: Element<'static, Message> = if app.my_founder {
-        container(text("основатель").size(px(12.0, s)).font(F_SEMIBOLD).color(C_SUCCESS))
-            .padding([2.0 * s, 8.0 * s])
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(C_SUCCESS_SOFT)),
-                border: Border::default().rounded(ui::theme::RADIUS_PILL),
-                ..Default::default()
-            })
-            .into()
-    } else {
-        space::horizontal().into()
-    };
-    let profile_card = container(
-        column![
-            row![
-                text(app.my_name.clone()).size(px(14.0, s)).color(C_TEXT),
-                founder_chip,
-            ]
-            .spacing(px(8.0, s))
-            .align_y(Alignment::Center),
-            text(format!("#{}", short_id(app.my_id))).size(px(12.0, s)).color(C_PRIMARY),
-            row![
-                container(space::horizontal())
-                    .width(px(7.0, s))
-                    .height(px(7.0, s))
-                    .style(move |_theme: &Theme| container::Style {
-                        background: Some(Background::Color(C_SUCCESS)),
-                        border: Border::default().rounded(3.5 * s),
-                        ..Default::default()
-                    }),
-                text("P2P mesh, без серверов").size(px(12.0, s)).color(C_MUTED),
-            ]
-            .spacing(px(6.0, s))
-            .align_y(Alignment::Center),
-        ]
-        .spacing(px(3.0, s))
-        .width(Fill),
-    )
-    .padding(12.0 * s)
-    .width(Fill)
-    .style(move |_theme| container::Style {
-        background: Some(Background::Color(C_PROFILE)),
-        border: Border::default().rounded(10.0 * s).color(C_BORDER),
-        ..Default::default()
-    });
-
-    // §8: навигация — SVG-иконки (цвет вшит; активный — accent-вариант).
-    let nav_chat = nav_button(
-        if app.screen == Screen::Chat {
-            ICON_NAV_CHAT_ACTIVE
-        } else {
-            ICON_NAV_CHAT
-        },
-        "Чат",
-        app.screen == Screen::Chat,
-        Message::SwitchScreen(Screen::Chat),
-        s,
-    );
-    let nav_settings = nav_button(
-        if app.screen == Screen::Settings {
-            ICON_NAV_SETTINGS_ACTIVE
-        } else {
-            ICON_NAV_SETTINGS
-        },
-        "Настройки",
-        app.screen == Screen::Settings,
-        Message::SwitchScreen(Screen::Settings),
-        s,
-    );
-
-    // Поиск: фильтрует и пиров (ник/имя/фамилия/телефон/короткий id),
-    // и чаты (название). Пустой запрос — показываем всё.
-    let q = app.search_query.trim().to_lowercase();
-    // §8: поиск — контейнер 40 px (#131922, рамка #303B4A, r10) с SVG-иконкой
-    // и borderless-инпутом внутри (SVG нельзя в .icon() — он font-based).
-    let search_field = container(
+    // Поиск.
+    let search = container(
         row![
             icon(ICON_SEARCH, 16.0, s),
-            text_input("Поиск", &app.search_query)
+            text_input("Поиск чатов и людей…", &app.search_query)
                 .on_input(Message::SearchChanged)
-                .padding([11.0 * s, 10.0 * s])
+                .padding([9.0 * s, 8.0 * s])
                 .size(px(13.0, s))
                 .width(Fill)
                 .style(move |_theme: &Theme, _status: text_input::Status| {
@@ -308,7 +461,7 @@ pub(crate) fn sidebar(app: &App, s: f32, width: Pixels) -> Element<'_, Message> 
                     }
                 }),
         ]
-        .spacing(px(8.0, s))
+        .spacing(px(6.0, s))
         .align_y(Alignment::Center)
         .width(Fill),
     )
@@ -318,13 +471,13 @@ pub(crate) fn sidebar(app: &App, s: f32, width: Pixels) -> Element<'_, Message> 
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(C_SURFACE_INPUT)),
         border: Border::default()
-            .rounded(10.0 * s)
-            .color(C_BORDER)
+            .rounded(12.0 * s)
+            .color(C_BORDER_SUBTLE)
             .width(px(1.0, s)),
         ..Default::default()
     });
-    // Аннотация фиксирует Renderer (Element по умолчанию) — иначе E0283.
-    let search_row: Element<'_, Message> = container(search_field).width(Fill).into();
+
+    let q = app.search_query.trim().to_lowercase();
 
     let mut peers: Vec<(&PeerId, &PeerState)> = app.peers.iter().collect();
     if !q.is_empty() {
@@ -342,38 +495,8 @@ pub(crate) fn sidebar(app: &App, s: f32, width: Pixels) -> Element<'_, Message> 
         });
     }
     peers.sort_by(|a, b| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()));
-    let peer_rows: Vec<Element<'static, Message>> = if peers.is_empty() {
-        vec![text(if q.is_empty() {
-            "Никого нет — ждём пиров…"
-        } else {
-            "Никого не найдено"
-        })
-        .size(px(13.0, s))
-        .color(C_MUTED)
-        .into()]
-    } else {
-        // Двойники: два пира с одинаковым ником — помечаем коротким id,
-        // чтобы нельзя было «встать» на чужое имя и притворяться тобой.
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        for (_, ps) in peers.iter() {
-            *counts.entry(ps.name.to_lowercase()).or_default() += 1;
-        }
-        peers
-            .iter()
-            .map(|(pid, ps)| {
-                let dup = counts.get(&ps.name.to_lowercase()).copied().unwrap_or(0) > 1;
-                peer_row(ps, **pid, dup, s)
-            })
-            .collect()
-    };
-    let peer_count = peers.len();
-    let peer_list =
-        scrollable(Column::from_vec(peer_rows).spacing(px(4.0, s)).width(Fill))
-            .width(Fill)
-            .height(Fill);
 
-    // Список чатов: системный лог, лички, группы + создание/вход в группу.
-    // Поиск фильтрует по названию (индексы сохраняются — OpenChat работает).
+    // Совпадения чатов.
     let chat_rows: Vec<Element<'static, Message>> = {
         let rows: Vec<Element<'static, Message>> = app
             .chats
@@ -381,12 +504,20 @@ pub(crate) fn sidebar(app: &App, s: f32, width: Pixels) -> Element<'_, Message> 
             .enumerate()
             .filter(|(_, c)| q.is_empty() || app.chat_title(&c.id).to_lowercase().contains(q.as_str()))
             .map(|(i, c)| {
-                // §6: превью и время — последнее не-системное сообщение чата.
                 let last = c.lines.iter().rev().find(|l| !l.system);
+                let preview = last
+                    .map(|l| l.text.clone())
+                    .unwrap_or_else(|| {
+                        if matches!(c.id, ChatId::System) {
+                            "События и подключения".to_string()
+                        } else {
+                            "Нет сообщений".to_string()
+                        }
+                    });
                 chat_row(
                     &app.chat_title(&c.id),
                     c.unread,
-                    last.map(|l| l.text.as_str()).unwrap_or(""),
+                    &preview,
                     last.map(|l| l.ts.as_str()).unwrap_or(""),
                     i == app.active_chat,
                     i,
@@ -394,120 +525,179 @@ pub(crate) fn sidebar(app: &App, s: f32, width: Pixels) -> Element<'_, Message> 
                 )
             })
             .collect();
-        if rows.is_empty() {
-            vec![text("Чатов не найдено")
-                .size(px(13.0, s))
-                .color(C_MUTED)
-                .into()]
-        } else {
-            rows
-        }
+        rows
     };
-    let chat_list = scrollable(Column::from_vec(chat_rows).spacing(px(4.0, s)).width(Fill))
-        .width(Fill)
-        .height(Fill);
-    // §8: поля входа в группу/подключения — инпут и кнопка одной высоты (pad 10, текст 14).
-    let group_row = row![
-        styled_input(text_input("Код чата…", &app.group_code))
-            .on_input(Message::GroupCodeChanged)
-            .size(px(14.0, s))
-            .width(Fill),
-        util_button("Войти", Message::JoinGroup, s),
-    ]
-    .spacing(px(6.0, s))
-    .align_y(Alignment::Center);
-    let connect_row = row![
-        styled_input(text_input("Ссылка приглашения (meshcall:…)", &app.connect_draft))
-            .on_input(Message::ConnectChanged)
-            .on_submit(Message::ConnectInvite)
-            .size(px(14.0, s))
-            .width(Fill),
-        util_button("Подключить", Message::ConnectInvite, s),
-    ]
-    .spacing(px(6.0, s))
-    .align_y(Alignment::Center);
 
-    // §4: индикатор уровня микрофона — тонкий rounded-бар (трек #131922, заполнение #7298FF).
-    let mic_meter = progress_bar(0.0..=1.0, (app.mic_level * 5.0).clamp(0.0, 1.0))
-        .length(Fill)
-        .girth(px(6.0, s))
-        .style(move |_theme: &Theme| progress_bar::Style {
-            background: Background::Color(C_SURFACE_INPUT),
-            bar: Background::Color(C_PRIMARY),
-            border: Border::default().rounded(3.0 * s),
-        });
-    let mic_row = row![
-        text("Микрофон").size(px(12.0, s)).color(C_MUTED),
-        toggle(!app.muted, Message::ToggleMic, s),
-        mic_meter,
-    ]
-    .spacing(px(8.0, s))
-    .align_y(Alignment::Center);
+    let mut middle: Vec<Element<'static, Message>> = Vec::new();
+    if q.is_empty() {
+        // «В сети» — горизонтальный ряд аватаров (до 5 + счётчик).
+        if !peers.is_empty() {
+            let mut online_row: Vec<Element<'static, Message>> = peers
+                .iter()
+                .take(5)
+                .map(|(pid, ps)| online_avatar_row(ps, **pid, s))
+                .collect();
+            if peers.len() > 5 {
+                let more = peers.len() - 5;
+                online_row.push(
+                    container(
+                        text(format!("+{more}"))
+                            .size(px(12.0, s))
+                            .font(F_SEMIBOLD)
+                            .color(C_TEXT_SECONDARY),
+                    )
+                    .width(px(44.0, s))
+                    .height(px(44.0, s))
+                    .center_x(px(44.0, s))
+                    .center_y(px(44.0, s))
+                    .style(move |_theme: &Theme| container::Style {
+                        background: Some(Background::Color(C_SURFACE_RAISED)),
+                        border: Border::default().rounded(22.0 * s),
+                        ..Default::default()
+                    })
+                    .into(),
+                );
+            }
+            middle.push(
+                row![
+                    section_label(&format!("В СЕТИ · {}", peers.len()), s),
+                ]
+                .width(Fill)
+                .into(),
+            );
+            middle.push(
+                Row::from_vec(online_row)
+                    .spacing(px(4.0, s))
+                    .width(Fill)
+                    .into(),
+            );
+        }
+        middle.push(section_label(&format!("ЧАТЫ · {}", app.chats.len()), s));
+        if chat_rows.is_empty() {
+            middle.push(
+                text("Чатов пока нет")
+                    .size(px(12.0, s))
+                    .color(C_MUTED)
+                    .into(),
+            );
+        } else {
+            middle.extend(chat_rows);
+        }
+    } else {
+        // Поиск: люди + чаты вертикальным списком.
+        if !peers.is_empty() {
+            middle.push(section_label(&format!("ЛЮДИ · {}", peers.len()), s));
+            let mut counts: HashMap<String, usize> = HashMap::new();
+            for (_, ps) in peers.iter() {
+                *counts.entry(ps.name.to_lowercase()).or_default() += 1;
+            }
+            for (pid, ps) in peers.iter() {
+                let dup = counts.get(&ps.name.to_lowercase()).copied().unwrap_or(0) > 1;
+                middle.push(peer_row(ps, **pid, dup, s));
+            }
+        }
+        middle.push(section_label(&format!("ЧАТЫ · {}", chat_rows.len()), s));
+        if chat_rows.is_empty() && peers.is_empty() {
+            middle.push(
+                text("Ничего не найдено")
+                    .size(px(12.0, s))
+                    .color(C_MUTED)
+                    .into(),
+            );
+        } else if chat_rows.is_empty() {
+            middle.push(
+                text("Чатов не найдено")
+                    .size(px(12.0, s))
+                    .color(C_MUTED)
+                    .into(),
+            );
+        } else {
+            middle.extend(chat_rows);
+        }
+    }
 
-    // §8: секция «Создать чат» — SVG-плюс, не текстовый глиф; во всю ширину, по центру.
-    let create_chat_btn = button(
-        container(
-            row![icon(ICON_PLUS, 14.0, s), text("Создать чат").size(px(13.0, s)).font(F_MEDIUM)]
-                .spacing(px(8.0, s))
-                .align_y(Alignment::Center),
-        )
-        .width(Fill)
-        .align_x(iced::alignment::Horizontal::Center),
+    let list = scrollable(
+        Column::from_vec(middle)
+            .spacing(px(4.0, s))
+            .width(Fill),
     )
     .width(Fill)
-    .padding([8.0 * s, 12.0 * s])
-    .style(move |_theme: &Theme, status: button::Status| button::Style {
-        background: match status {
-            button::Status::Hovered | button::Status::Pressed => {
-                Some(Background::Color(C_SURFACE_HOVER))
-            }
-            _ => None,
-        },
-        text_color: C_PRIMARY,
-        border: Border::default().rounded(10.0 * s).color(C_BORDER),
-        ..Default::default()
-    })
-    .on_press(Message::CreateGroup)
-    .into();
+    .height(Fill);
 
-    // §8: padding 16, gap секций 16 (между nav-пунктами — колонка spacing 4).
-    container(
-        column![
-            brand,
-            profile_card,
-            Column::from_vec(vec![nav_chat, nav_settings])
-                .spacing(px(4.0, s))
+    // Микрофон внизу списка: иконка + подпись + тумблер + уровень.
+    let mic_foot = column![
+        subtle_rule(s),
+        row![
+            icon(if app.muted { ICON_MIC_MUTED } else { ICON_MIC }, 18.0, s),
+            column![
+                row![
+                    text("Микрофон")
+                        .size(px(13.0, s))
+                        .color(C_TEXT_SECONDARY)
+                        .width(Fill),
+                    toggle(!app.muted, Message::ToggleMic, s),
+                ]
+                .align_y(Alignment::Center)
                 .width(Fill),
-            subtle_rule(s),
-            search_row,
-            text("ЧАТЫ").size(px(11.0, s)).font(F_SEMIBOLD).color(C_MUTED),
-            chat_list,
-            Column::from_vec(vec![
-                create_chat_btn,
-                group_row.into(),
-                connect_row.into(),
-            ])
+                progress_bar(0.0..=1.0, (app.mic_level * 5.0).clamp(0.0, 1.0))
+                    .length(Fill)
+                    .girth(px(4.0, s))
+                    .style(move |_theme: &Theme| progress_bar::Style {
+                        background: Background::Color(C_SURFACE_INPUT),
+                        bar: Background::Color(if app.muted { C_MUTED } else { C_PRIMARY }),
+                        border: Border::default().rounded(2.0 * s),
+                    }),
+            ]
             .spacing(px(6.0, s))
             .width(Fill),
-            subtle_rule(s),
-            text(format!("УЧАСТНИКИ · {}", peer_count))
-                .size(px(11.0, s))
-                .font(F_SEMIBOLD)
-                .color(C_MUTED),
-            peer_list,
-            mic_row,
         ]
-        .spacing(px(16.0, s))
-        .padding(16.0 * s)
-        .width(Fill)
-        .height(Fill),
+        .spacing(px(10.0, s))
+        .align_y(Alignment::Center)
+        .width(Fill),
+    ]
+    .spacing(px(10.0, s))
+    .width(Fill);
+
+    let mut col: Vec<Element<'_, Message>> = vec![header.into(), search.into()];
+    if app.new_chat_open {
+        col.push(new_chat_panel(app, s));
+    }
+    col.push(list.into());
+    col.push(mic_foot.into());
+
+    container(
+        Column::from_vec(col)
+            .spacing(px(12.0, s))
+            .padding([14.0 * s, 12.0 * s])
+            .width(Fill)
+            .height(Fill),
     )
     .width(width)
     .height(Fill)
     .style(move |_theme| container::Style {
         background: Some(Background::Color(C_PANEL)),
-        // §8: правая граница сайдбара 1 px #252E3A (C_BORDER_SUBTLE), не #303B4A.
-        border: Border::default().width(px(1.0, s)).color(C_BORDER_SUBTLE),
+        ..Default::default()
+    })
+    .into()
+}
+
+/// Compact-drawer: рейка + список чатов внутри заданной ширины.
+pub(crate) fn drawer_sidebar(app: &App, s: f32, width: f32) -> Element<'_, Message> {
+    let rail_w = 56.0 * s;
+    let list_w = Pixels((width - rail_w).max(180.0));
+    container(
+        row![
+            rail(app, s, rail_w),
+            chat_list_panel(app, s, list_w),
+        ]
+        .width(Fill)
+        .height(Fill),
+    )
+    .width(Pixels(width))
+    .height(Fill)
+    .style(move |_theme| container::Style {
+        background: Some(Background::Color(C_PANEL)),
+        border: Border::default().width(px(1.0, s)).color(C_BORDER),
         ..Default::default()
     })
     .into()

@@ -206,6 +206,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
                     });
                 }
             }
+            app.new_chat_open = false;
             trim_chat(app);
             iced::Task::none()
         }
@@ -270,6 +271,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             if idx < app.chats.len() {
                 app.active_chat = idx;
                 app.chats[idx].unread = 0;
+                app.screen = Screen::Chat;
                 app.menu_open = false;
                 app.drawer_open = false;
                 app.qr_open = false;
@@ -362,6 +364,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             app.group_code = code.clone();
             app.open_chat(ChatId::Group(code));
             app.screen = Screen::Chat;
+            app.new_chat_open = false;
             app.qr_open = false;
             app.qr_data = None;
             app.invite = None;
@@ -379,6 +382,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             if ok {
                 app.open_chat(ChatId::Group(code));
                 app.screen = Screen::Chat;
+                app.new_chat_open = false;
                 app.qr_open = false;
                 app.qr_data = None;
                 app.invite = None;
@@ -440,6 +444,10 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
         }
         Message::ToggleDrawer => {
             app.drawer_open = !app.drawer_open;
+            iced::Task::none()
+        }
+        Message::ToggleNewChat => {
+            app.new_chat_open = !app.new_chat_open;
             iced::Task::none()
         }
         Message::CloseDrawer => {

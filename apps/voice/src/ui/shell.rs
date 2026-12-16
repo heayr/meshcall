@@ -1,16 +1,16 @@
-//! Оболочка: desktop/compact шеллы, top-bar, drawer, подписи экранов.
+//! Оболочка: desktop (рейка + список чатов + контент) и compact (top-bar + drawer).
 
 use crate::*;
 use super::theme::*;
 use super::widgets::*;
 use super::chat::chat_screen;
 use super::settings::settings_screen;
-use super::sidebar::sidebar;
+use super::sidebar::{chat_list_panel, drawer_sidebar, rail};
 use iced::widget::{
     button, column, container, row, space, text, Column, Stack,
 };
 use iced::{
-    Alignment, Background, Border, Color, Element, Fill, Padding, Pixels, Theme,
+    Alignment, Background, Border, Color, Element, Fill, Pixels, Theme,
 };
 
 pub(crate) fn view(app: &App) -> Element<'_, Message> {
@@ -38,7 +38,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             .width(Fill)
             .style(move |_theme: &Theme| container::Style {
                 background: Some(Background::Color(Color::from_rgb(0.16, 0.28, 0.20))),
-                border: Border::default().rounded(8.0 * s).color(C_SUCCESS),
+                border: Border::default().rounded(10.0 * s).color(C_SUCCESS),
                 ..Default::default()
             })
             .into(),
@@ -59,7 +59,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             .width(Fill)
             .style(move |_theme: &Theme| container::Style {
                 background: Some(Background::Color(C_CARD)),
-                border: Border::default().rounded(8.0 * s).color(C_BORDER),
+                border: Border::default().rounded(10.0 * s).color(C_BORDER),
                 ..Default::default()
             })
             .into(),
@@ -69,7 +69,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         Some(
             container(
                 row![
-                    text(format!("Идём звонок с {}", name)).size(px(13.0, s)).color(C_TEXT).width(Fill),
+                    text(format!("Идёт звонок с {}", name)).size(px(13.0, s)).color(C_TEXT).width(Fill),
                     primary_button("Завершить", Some(Message::EndCall), s),
                 ]
                 .spacing(px(10.0, s))
@@ -80,7 +80,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             .width(Fill)
             .style(move |_theme: &Theme| container::Style {
                 background: Some(Background::Color(Color::from_rgb(0.16, 0.22, 0.32))),
-                border: Border::default().rounded(8.0 * s).color(C_PRIMARY),
+                border: Border::default().rounded(10.0 * s).color(C_PRIMARY),
                 ..Default::default()
             })
             .into(),
@@ -107,8 +107,8 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
             container(Column::from_vec(items).spacing(px(4.0, s)))
                 .padding(8.0 * s)
                 .style(move |_theme: &Theme| container::Style {
-                    background: Some(Background::Color(C_CARD)),
-                    border: Border::default().rounded(8.0 * s).color(C_BORDER),
+                    background: Some(Background::Color(C_SURFACE_RAISED)),
+                    border: Border::default().rounded(10.0 * s).color(C_BORDER),
                     ..Default::default()
                 })
                 .into(),
@@ -133,25 +133,31 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         )
     };
 
-    // Адаптивная оболочка (DESIGN_FOUNDATION §7): Compact (<600) и Medium
-    // (600–899) — drawer/top-bar (Medium не держит 250px sidebar);
-    // Expanded/Wide (≥900) — сайдбар слева.
+    // Адаптивная оболочка: Compact/Medium (<900) — top-bar + drawer;
+    // Expanded/Wide (≥900) — рейка + колонка чатов + контент.
     if matches!(
         ui::theme::breakpoint_for(app.win_size.width),
         ui::theme::Breakpoint::Compact | ui::theme::Breakpoint::Medium
     ) {
         compact_shell(app, s, top, main)
     } else {
-        let mut col = column![
-            row![sidebar(app, s, px(ui::theme::SIDEBAR_WIDTH, s)), main]
-                .width(Fill)
-                .height(Fill)
-        ]
-        .width(Fill)
-        .height(Fill);
+        let rail_w = ui::theme::RAIL_WIDTH;
+        let list_w = (app.win_size.width - rail_w - 320.0).clamp(240.0, ui::theme::CHAT_LIST_WIDTH);
+        let mut col = column![]
+            .width(Fill)
+            .height(Fill);
         if let Some(t) = top {
             col = col.push(t);
         }
+        col = col.push(
+            row![
+                rail(app, s, rail_w),
+                chat_list_panel(app, s, Pixels(list_w)),
+                main,
+            ]
+            .width(Fill)
+            .height(Fill),
+        );
         container(col)
             .width(Fill)
             .height(Fill)
@@ -163,8 +169,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     }
 }
 
-/// Compact-оболочка: top-bar flush сверху + контент; drawer — поверх через Stack.
-/// Ширина drawer — чистые логические px, ui_scale на неё не влияет (§7).
+/// Compact-оболочка: top-bar + контент; drawer — поверх через Stack.
 pub(crate) fn compact_shell<'a>(
     app: &'a App,
     s: f32,
@@ -176,15 +181,10 @@ pub(crate) fn compact_shell<'a>(
         col = col.push(t);
     }
     col = col.push(
-        container(main).padding(Padding {
-            top: 0.0,
-            right: 8.0,
-            bottom: 8.0,
-            left: 8.0,
-        }),
+        container(main).width(Fill).height(Fill),
     );
     let content: Element<'_, Message> = container(
-        col.spacing(px(8.0, s)).width(Fill).height(Fill),
+        col.spacing(px(4.0, s)).width(Fill).height(Fill),
     )
     .width(Fill)
     .height(Fill)
@@ -204,20 +204,19 @@ pub(crate) fn compact_shell<'a>(
         .width(Fill)
         .height(Fill)
         .push(
-            row![sidebar(app, s, Pixels(drawer_w)), scrim()]
+            row![drawer_sidebar(app, s, drawer_w), scrim()]
                 .width(Fill)
                 .height(Fill),
         )
         .into()
 }
 
-/// Top-bar Compact: вектор-бургер (☰ нет в Fira Sans — рисуем 3 линии)
-/// 48×48 §10 + заголовок 18px; панель C_PANEL.
+/// Top-bar Compact: бургер + заголовок экрана/чата.
 pub(crate) fn top_bar(app: &App, s: f32) -> Element<'_, Message> {
     let bar = move |color: Color| {
         container(space::horizontal())
-            .width(px(22.0, s))
-            .height(px(3.0, s))
+            .width(px(20.0, s))
+            .height(px(2.5, s))
             .style(move |_theme: &Theme| container::Style {
                 background: Some(Background::Color(color)),
                 border: Border::default().rounded(1.5 * s),
@@ -226,11 +225,11 @@ pub(crate) fn top_bar(app: &App, s: f32) -> Element<'_, Message> {
     };
     let burger = button(
         column![bar(C_TEXT), bar(C_TEXT), bar(C_TEXT)]
-            .spacing(px(5.0, s))
+            .spacing(px(4.5, s))
             .align_x(Alignment::Center),
     )
-    .width(px(48.0, s))
-    .height(px(48.0, s))
+    .width(px(44.0, s))
+    .height(px(44.0, s))
     .padding(0.0)
     .style(move |_theme, status: button::Status| {
         let background = match status {
@@ -249,21 +248,30 @@ pub(crate) fn top_bar(app: &App, s: f32) -> Element<'_, Message> {
     .on_press(Message::ToggleDrawer);
 
     container(
-        row![burger, text(screen_title(app)).size(px(18.0, s)).color(C_TEXT)]
-            .spacing(px(10.0, s))
-            .align_y(Alignment::Center)
-            .width(Fill),
+        row![
+            burger,
+            text(screen_title(app))
+                .size(px(17.0, s))
+                .font(F_SEMIBOLD)
+                .color(C_TEXT),
+        ]
+        .spacing(px(10.0, s))
+        .align_y(Alignment::Center)
+        .width(Fill),
     )
-    .padding([6.0 * s, 10.0 * s])
+    .padding([6.0 * s, 12.0 * s])
     .width(Fill)
     .style(move |_theme| container::Style {
         background: Some(Background::Color(C_PANEL)),
+        border: Border::default()
+            .width(px(1.0, s))
+            .color(C_BORDER_SUBTLE),
         ..Default::default()
     })
     .into()
 }
 
-/// Подложка под drawer: тап = закрыть drawer (§2: overlay #080A0FCC).
+/// Подложка под drawer: тап = закрыть drawer.
 pub(crate) fn scrim() -> Element<'static, Message> {
     button(space::horizontal())
         .width(Fill)

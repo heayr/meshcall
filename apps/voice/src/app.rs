@@ -158,6 +158,8 @@ pub(crate) struct App {
     pub(crate) win_size: Size,
     /// Drawer-навигация открыта (актуальна только на Compact).
     pub(crate) drawer_open: bool,
+    /// Инлайн-панель «Новый чат» в колонке чатов открыта.
+    pub(crate) new_chat_open: bool,
 }
 
 /// Масштаб интерфейса: читается из ui_scale.txt, clamp 0.75..=2.0.
@@ -218,6 +220,8 @@ pub(crate) enum Message {
     WindowResized(Size),
     /// Drawer-навигация (☰) на Compact: открыть/закрыть.
     ToggleDrawer,
+    /// Инлайн-панель «Новый чат» в колонке чатов.
+    ToggleNewChat,
     /// Закрыть drawer (тап по подложке, выбор чата/экрана).
     CloseDrawer,
     /// Удалить своё сообщение (<60с): индекс строки в текущем чате.
@@ -352,6 +356,7 @@ impl App {
             // Совпадает с initial size окна в run_gui; дальше — из Resized.
             win_size: Size::new(960.0, 800.0),
             drawer_open: false,
+            new_chat_open: false,
             chat_names: load_chat_names(),
             rename_open: false,
             rename_draft: String::new(),
