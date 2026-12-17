@@ -16,6 +16,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 sha2 = { workspace = true }
 rand = { workspace = true }
+argon2 = { workspace = true }
 ed25519-dalek = "3.0.0"
 
 [dev-dependencies]

@@ -43,6 +43,37 @@ pub enum RelayCtl {
     VerifyUser { target: PeerId, level: u8 },
     /// Запрос уровня верификации своего аккаунта (сервер отвечает MyVerification).
     CheckMyVerification,
+    /// Создать аккаунт: `name` (3..32, без пробелов) + `pass` (6..128).
+    /// Сервер хранит argon2id-хеш + соль, привязывает текущий peer_id.
+    /// Ответ — AccountResult (соль нужна клиенту для вывода ключа истории).
+    CreateAccount { name: String, pass: String },
+    /// Войти в аккаунт (привязка peer_id; один аккаунт — много устройств).
+    /// Ответ — AccountResult (соль возвращается и при логине — новый устройство
+    /// выводит тот же ключ истории).
+    LoginAccount { name: String, pass: String },
+    /// Сменить ник привязанного аккаунта; другие устройства аккаунта
+    /// получают AccountEvent.
+    SetNickname { nickname: String },
+    /// Верифицировать аккаунт по имени (верifier: уровень ≥2; уровень 2 —
+    /// только основатель). Ответ — AccountResult.
+    VerifyAccount { name: String, level: u8 },
+    /// Пуш E2EE-истории чатов: каждый элемент — шифртекст-блоб
+    /// (nonce 12 + ChaCha20Poly1305); seq/ts назначает сервер.
+    /// Клиент чанкует так, чтобы конверт влез в MAX_RELAY_LEN.
+    SyncPush { items: Vec<Vec<u8>> },
+    /// Выбрать историю после курсора (страница ограничена; ответ всегда
+    /// SyncHistory, возможно пустой — пагинация останавливается по пустому).
+    SyncFetch { after_seq: u64 },
+}
+
+/// Одна запись E2EE-истории чатов. `ct` — шифртекст (nonce 12 +
+/// ChaCha20Poly1305); сервер не знает ключ (выводится из пароля) и только
+/// хранит блобы. seq/ts назначает сервер при SyncPush.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncItem {
+    pub seq: u64,
+    pub ts: u64,
+    pub ct: Vec<u8>,
 }
 
 /// Сервер -> клиент.
@@ -72,6 +103,24 @@ pub enum RelayEvent {
     },
     /// Уровень верификации своего аккаунта (ответ на CheckMyVerification).
     MyVerification { level: u8 },
+    /// Итог CreateAccount/LoginAccount/SetNickname/VerifyAccount.
+    /// `salt` возвращается при успехе (нужен для вывода ключа истории на
+    /// новых устройствах); при отказе — reason.
+    AccountResult {
+        ok: bool,
+        name: String,
+        nickname: String,
+        level: u8,
+        salt: [u8; 16],
+        reason: Option<String>,
+    },
+    /// Аккаунт изменился (ник/уровень) — другим онлайн-устройствам аккаунта.
+    AccountEvent { name: String, nickname: String, level: u8 },
+    /// Запись отклонена гейтом: Chat/Delete от неверифицированного пира
+    /// без привязанного аккаунта с уровнем ≥1.
+    Denied { reason: String },
+    /// Ответ на SyncFetch: записи истории после курсора (возможно пустой).
+    SyncHistory { items: Vec<SyncItem> },
 }
 
 /// Лимит конверта: QUIC-кадр (64 КиБ) + накладные расходы конверта.

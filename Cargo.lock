@@ -2623,6 +2623,7 @@ name = "mc_relay"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "argon2",
  "bincode",
  "ed25519-dalek",
  "futures-util",

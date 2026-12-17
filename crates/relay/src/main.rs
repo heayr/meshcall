@@ -12,11 +12,13 @@
 //! получают Offline{to} — звонящий/UI узнаёт, что получатель ушёл.
 
 use anyhow::{Result, bail};
+use argon2::{Algorithm, Argon2, Params, Version};
 use ed25519_dalek::Signature;
 use futures_util::{SinkExt, StreamExt};
 use mc_protocol::identity::IdentityKey;
 use mc_protocol::{Message as Wire, FounderVouch, PeerId, decode};
-use mc_relay::{RelayCtl, RelayEvent, decode_ctl, encode_event};
+use mc_relay::{RelayCtl, RelayEvent, SyncItem, decode_ctl, encode_event};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -50,6 +52,50 @@ const QUEUE_TTL_SECS: u64 = 7 * 24 * 3600;
 
 /// Максимум FounderAuth-попыток на одно соединение (после — disconnect).
 const FOUNDER_MAX_ATTEMPTS: u32 = 5;
+
+// ─────────────── аккаунты (один аккаунт на всех устройствах) ───────────────
+//
+// Имя+пароль на relay: argon2id-хеш пароля (те же параметры, что client
+// recovery.rs), соль 16 байт. Привязка peer_id -> имя аккаунта живёт в
+// памяти (переподключение = та же привязка по тому же peer_id; новый
+// устройство логинится заново). Гейт записи: Chat/Delete пропускаем только
+// верифицированным (уровень ≥2) или пирам с привязанным аккаунтом ≥1.
+// История чатов — E2EE блобы (клиент шифрует ключом из пароля; relay видит
+// только шифртекст), персистентны в MC_ACCOUNTS_FILE.
+
+/// Имя аккаунта: 3..32 символов, без пробелов. Пароль: 6..128.
+const NAME_MIN: usize = 3;
+const NAME_MAX: usize = 32;
+const PASS_MIN: usize = 6;
+const PASS_MAX: usize = 128;
+/// Ник: 1..32 символов, без переводов строки.
+const NICK_MAX: usize = 32;
+/// Максимум Create/Login-попыток на одно соединение (после — disconnect).
+const ACCOUNT_MAX_ATTEMPTS: u32 = 10;
+/// История на аккаунт: число блобов и суммарные байты (вытесняем старые).
+const SYNC_MAX_ITEMS: usize = 10_000;
+const SYNC_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// Страница SyncFetch: число записей и байты (влезает в MAX_RELAY_LEN).
+const SYNC_PAGE_ITEMS: usize = 32;
+const SYNC_PAGE_BYTES: usize = 32 * 1024;
+/// Период сейва «грязных» аккаунтов на диск.
+const ACCOUNTS_SAVE_SECS: u64 = 5;
+
+/// Аккаунт в реестре: ключ — нижний регистр имени; в имени — оригинал.
+#[derive(Clone, Serialize, Deserialize)]
+struct Account {
+    name: String,
+    pass_salt: [u8; 16],
+    pass_hash: [u8; 32],
+    nickname: String,
+    /// 0 = не верифицирован, 1 = пользователь, 2 = модератор/основатель.
+    level: u8,
+    created: u64,
+    /// Следующий seq истории (назначается сервером при SyncPush; с 1).
+    seq: u64,
+    /// E2EE-история: шифртекст-блобы, сервер не знает ключей.
+    items: Vec<SyncItem>,
+}
 
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
@@ -89,6 +135,16 @@ struct State {
     root_key: Option<IdentityKey>,
     /// Сектер регистрации основателя (MC_FOUNDER_SECRET); None — auth выключена.
     founder_secret: Option<String>,
+    // ─── аккаунты (один аккаунт на всех устройствах) ───
+    /// Реестр аккаунтов: нижний регистр имени -> Account. Персистентны в
+    /// accounts_file (MC_ACCOUNTS_FILE, bincode); без env — только в памяти.
+    accounts: HashMap<String, Account>,
+    /// peer_id -> имя аккаунта (нижний регистр): один аккаунт — много устройств.
+    peer_account: HashMap<PeerId, String>,
+    /// Файл персистентности аккаунтов; None — не сохраняем.
+    accounts_file: Option<std::path::PathBuf>,
+    /// «аккаунты менялись с последнего сейва» — периодический сейвер сбрасывает.
+    accounts_dirty: bool,
 }
 
 impl State {
@@ -283,9 +339,38 @@ fn main() -> Result<()> {
         st.verification_levels = load_verification_levels(path);
     }
     st.verification_file = verification_file;
+    // Аккаунты: MC_ACCOUNTS_FILE — bincode-реестр (хеш пароля + уровень + E2EE-история).
+    let accounts_file = std::env::var("MC_ACCOUNTS_FILE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    st.accounts_file = accounts_file.clone();
+    if let Some(path) = &accounts_file {
+        st.accounts = load_accounts(path);
+        tracing::info!("аккаунты: загружено {} из {}", st.accounts.len(), path.display());
+    }
     let state = Arc::new(Mutex::new(st));
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     rt.block_on(async move {
+        // Периодический сейв «грязных» аккаунтов (история пушится часто,
+        // сейвим пачками раз в ACCOUNTS_SAVE_SECS, а не на каждый SyncPush).
+        if state.lock().unwrap().accounts_file.is_some() {
+            let saver_state = state.clone();
+            tokio::spawn(async move {
+                let mut iv = tokio::time::interval(std::time::Duration::from_secs(ACCOUNTS_SAVE_SECS));
+                loop {
+                    iv.tick().await;
+                    let mut st = saver_state.lock().unwrap();
+                    if st.accounts_dirty {
+                        if let Some(path) = &st.accounts_file {
+                            save_accounts(path, &st.accounts);
+                        }
+                        st.accounts_dirty = false;
+                    }
+                }
+            });
+        }
         let listener = TcpListener::bind(&listen).await?;
         tracing::info!("relay: слушаю {listen}");
         loop {
@@ -352,6 +437,8 @@ async fn handle_conn(ws: WebSocketStream<TcpStream>, state: Arc<Mutex<State>>) -
     let mut peer_id: Option<PeerId> = None;
     let mut generation: u64 = 0;
     let mut founder_attempts: u32 = 0;
+    // общий лимит Create/Login-попыток на соединение (anti-bruteforce паролей)
+    let mut account_attempts: u32 = 0;
     while let Some(msg) = stream.next().await {
         let msg = msg?;
         match msg {
@@ -379,7 +466,21 @@ async fn handle_conn(ws: WebSocketStream<TcpStream>, state: Arc<Mutex<State>>) -
                     tracing::info!("relay: зарегистрирован {} (generation {generation}, level {my_level})", pid);
                 }
                 Ok(RelayCtl::Data { to, frame }) if peer_id.is_some() => {
-                    route(&state, peer_id.unwrap(), to, frame, &tx);
+                    let pid = peer_id.unwrap();
+                    // гейт записи: Chat/Delete — только верифицированным (≥2)
+                    // или пирам с привязанным аккаунтом (≥1); остальное — мимо
+                    if wire_gate_ok(&state, pid) {
+                        route(&state, pid, to, frame, &tx);
+                    } else if matches!(decode(&frame), Ok(Wire::Chat { .. }) | Ok(Wire::Delete { .. })) {
+                        tracing::debug!("relay: {} — гейт отклонил Chat/Delete", pid);
+                        if let Some(b) = encode_event(&RelayEvent::Denied {
+                            reason: "аккаунт не верифицирован — вход или создание аккаунта обязательно".into(),
+                        }) {
+                            let _ = tx.send(b);
+                        }
+                    } else {
+                        route(&state, pid, to, frame, &tx);
+                    }
                 }
                 Ok(RelayCtl::FounderAuth { secret, name }) if peer_id.is_some() => {
                     // лимит попыток на соединение: после — рвём (anti-bruteforce)
@@ -402,6 +503,49 @@ async fn handle_conn(ws: WebSocketStream<TcpStream>, state: Arc<Mutex<State>>) -
                 Ok(RelayCtl::CheckMyVerification) if peer_id.is_some() => {
                     let level = state.lock().unwrap().verification_levels.get(&peer_id.unwrap()).copied().unwrap_or(0);
                     if let Some(b) = encode_event(&RelayEvent::MyVerification { level }) {
+                        let _ = tx.send(b);
+                    }
+                }
+                Ok(RelayCtl::CreateAccount { name, pass }) if peer_id.is_some() => {
+                    account_attempts += 1;
+                    if account_attempts > ACCOUNT_MAX_ATTEMPTS {
+                        tracing::warn!("relay: {} — лимит аккаунт-попыток, разъединяю", peer_id.unwrap());
+                        break;
+                    }
+                    let ev = handle_create_account(&state, peer_id.unwrap(), &name, &pass);
+                    if let Some(b) = encode_event(&ev) {
+                        let _ = tx.send(b);
+                    }
+                }
+                Ok(RelayCtl::LoginAccount { name, pass }) if peer_id.is_some() => {
+                    account_attempts += 1;
+                    if account_attempts > ACCOUNT_MAX_ATTEMPTS {
+                        tracing::warn!("relay: {} — лимит аккаунт-попыток, разъединяю", peer_id.unwrap());
+                        break;
+                    }
+                    let ev = handle_login_account(&state, peer_id.unwrap(), &name, &pass);
+                    if let Some(b) = encode_event(&ev) {
+                        let _ = tx.send(b);
+                    }
+                }
+                Ok(RelayCtl::SetNickname { nickname }) if peer_id.is_some() => {
+                    let ev = handle_set_nickname(&state, peer_id.unwrap(), &nickname);
+                    if let Some(b) = encode_event(&ev) {
+                        let _ = tx.send(b);
+                    }
+                }
+                Ok(RelayCtl::VerifyAccount { name, level }) if peer_id.is_some() => {
+                    let ev = handle_verify_account(&state, peer_id.unwrap(), &name, level);
+                    if let Some(b) = encode_event(&ev) {
+                        let _ = tx.send(b);
+                    }
+                }
+                Ok(RelayCtl::SyncPush { items }) if peer_id.is_some() => {
+                    handle_sync_push(&state, peer_id.unwrap(), items);
+                }
+                Ok(RelayCtl::SyncFetch { after_seq }) if peer_id.is_some() => {
+                    let items = handle_sync_fetch(&state, peer_id.unwrap(), after_seq);
+                    if let Some(b) = encode_event(&RelayEvent::SyncHistory { items }) {
                         let _ = tx.send(b);
                     }
                 }
@@ -468,6 +612,9 @@ fn handle_founder_auth(
             if let Some(path) = &st.verification_file {
                 save_verification_levels(path, &st.verification_levels);
             }
+            // привязанный аккаунт тоже получает уровень 2 (аккаунт = устройства)
+            sync_bound_account_level(&mut st, pid, 2);
+            flush_accounts(&mut st);
             tracing::info!("relay: {} авторизован как основатель", pid);
             RelayEvent::FounderResult {
                 vouch: Some(vouch),
@@ -539,12 +686,390 @@ fn handle_verify_user(
     if let Some(path) = &st.verification_file {
         save_verification_levels(path, &st.verification_levels);
     }
+    // привязанный аккаунт пира получает тот же уровень (аккаунт = все устройства)
+    sync_bound_account_level(&mut st, target, level);
+    flush_accounts(&mut st);
     tracing::info!("relay: {} верифицировал {} как уровень {}", verifier, target, level);
     RelayEvent::VerificationResult {
         target,
         level,
         success: true,
         reason: None,
+    }
+}
+
+// ─────────────── аккаунты ───────────────
+
+/// Хеш пароля: argon2id (те же параметры, что client recovery.rs).
+fn hash_password(pass: &str, salt: &[u8]) -> [u8; 32] {
+    let params = Params::new(19_456, 2, 1, Some(32)).expect("параметры argon2");
+    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut out = [0u8; 32];
+    argon2
+        .hash_password_into(pass.as_bytes(), salt, &mut out)
+        .expect("argon2 hash");
+    out
+}
+
+/// Сверка пароля: пересчёт хеша с сохранённой солью + constant-time сравнение
+/// (детерминизм argon2id: те же параметры+соль+пароль -> тот же хеш).
+fn check_password(pass: &str, salt: &[u8], expected: &[u8; 32]) -> bool {
+    let params = Params::new(19_456, 2, 1, Some(32)).expect("параметры argon2");
+    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut out = [0u8; 32];
+    if argon2.hash_password_into(pass.as_bytes(), salt, &mut out).is_err() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in out.iter().zip(expected.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Реестр аккаунтов с диска (bincode). Fail-open: нет файла / мусор — пусто.
+fn load_accounts(path: &std::path::Path) -> HashMap<String, Account> {
+    match std::fs::read(path) {
+        Ok(bytes) => bincode::deserialize::<HashMap<String, Account>>(&bytes).unwrap_or_default(),
+        Err(_) => HashMap::new(),
+    }
+}
+
+/// Сохранить реестр на диск атомарно (tmp + rename); ошибки — только лог.
+fn save_accounts(path: &std::path::Path, accounts: &HashMap<String, Account>) {
+    let Ok(bytes) = bincode::serialize(accounts) else {
+        tracing::warn!("аккаунты: не удалось сериализовать");
+        return;
+    };
+    let tmp = path.with_extension("tmp");
+    if let Err(e) = std::fs::write(&tmp, &bytes).and_then(|_| std::fs::rename(&tmp, path)) {
+        tracing::warn!("аккаунты: не удалось записать {}: {e}", path.display());
+    }
+}
+
+/// Немедленный сейв аккаунтов, если есть изменения и файл настроен.
+/// Периодический сейвер в main() — для истории (частые SyncPush), этот —
+/// для значимых изменений (создание/ник/верификация), чтобы рестарт relay
+/// не терял их.
+fn flush_accounts(st: &mut State) {
+    if !st.accounts_dirty {
+        return;
+    }
+    if let Some(path) = &st.accounts_file {
+        save_accounts(path, &st.accounts);
+    }
+    st.accounts_dirty = false;
+}
+
+/// Отказ аккаунт-операции (имя/ник пустые, соль нулевая).
+fn account_fail(reason: &str) -> RelayEvent {
+    RelayEvent::AccountResult {
+        ok: false,
+        name: String::new(),
+        nickname: String::new(),
+        level: 0,
+        salt: [0u8; 16],
+        reason: Some(reason.to_string()),
+    }
+}
+
+/// Успех аккаунт-операции: соль возвращается клиенту (вывод ключа истории
+/// на новых устройствах должен дать тот же ключ).
+fn account_result(a: &Account) -> RelayEvent {
+    RelayEvent::AccountResult {
+        ok: true,
+        name: a.name.clone(),
+        nickname: a.nickname.clone(),
+        level: a.level,
+        salt: a.pass_salt,
+        reason: None,
+    }
+}
+
+/// Гейт записи: Chat/Delete пропускаем пирам с уровнем ≥2 (верифицированные)
+/// или с привязанным аккаунтом уровнем ≥1. Вызов — только для wire-кадров.
+fn wire_gate_ok(state: &Arc<Mutex<State>>, pid: PeerId) -> bool {
+    let st = state.lock().unwrap();
+    if st.verification_levels.get(&pid).copied().unwrap_or(0) >= 2 {
+        return true;
+    }
+    match st.peer_account.get(&pid) {
+        Some(name) => st
+            .accounts
+            .get(name)
+            .is_some_and(|a| a.level >= 1),
+        None => false,
+    }
+}
+
+/// Создать аккаунт: имя 3..32 без пробелов (уникальность без учёта регистра),
+/// пароль 6..128; соль 16 байт, argon2id-хеш. Привязка peer_id -> аккаунт.
+/// Новый аккаунт не верифицирован (уровень 0) — писать нельзя, пока основатель
+/// не выдаст уровень ≥1. Успех: AccountResult с солью; сейв немедленный.
+fn handle_create_account(
+    state: &Arc<Mutex<State>>,
+    pid: PeerId,
+    name: &str,
+    pass: &str,
+) -> RelayEvent {
+    let name = name.trim();
+    let n_len = name.chars().count();
+    if n_len < NAME_MIN || n_len > NAME_MAX || name.chars().any(char::is_whitespace) {
+        return account_fail("имя: 3..32 символа, без пробелов");
+    }
+    if pass.chars().count() < PASS_MIN || pass.chars().count() > PASS_MAX {
+        return account_fail("пароль: 6..128 символов");
+    }
+    let key = name.to_lowercase();
+    let mut st = state.lock().unwrap();
+    if st.accounts.contains_key(&key) {
+        return account_fail("имя уже занято");
+    }
+    let mut salt = [0u8; 16];
+    rand::RngCore::fill_bytes(&mut rand::rng(), &mut salt);
+    let account = Account {
+        name: name.to_string(),
+        pass_salt: salt,
+        pass_hash: hash_password(pass, &salt),
+        nickname: name.to_string(),
+        level: 0,
+        created: now_secs(),
+        seq: 1,
+        items: Vec::new(),
+    };
+    st.accounts.insert(key.clone(), account.clone());
+    st.peer_account.insert(pid, key);
+    st.accounts_dirty = true;
+    flush_accounts(&mut st);
+    tracing::info!("relay: аккаунт создан {} ({})", account.name, pid);
+    account_result(&account)
+}
+
+/// Войти в аккаунт: argon2id-сверка, привязка peer_id (один аккаунт — много
+/// устройств: несколько peer_id могут быть привязаны к одному имени).
+/// Успех: AccountResult — соль возвращается, новый клиент выводит тот же ключ
+/// истории. Пароль не логируется.
+fn handle_login_account(
+    state: &Arc<Mutex<State>>,
+    pid: PeerId,
+    name: &str,
+    pass: &str,
+) -> RelayEvent {
+    let key = name.trim().to_lowercase();
+    let mut st = state.lock().unwrap();
+    let Some(account) = st.accounts.get(&key).cloned() else {
+        return account_fail("аккаунт не найден");
+    };
+    if !check_password(pass, &account.pass_salt, &account.pass_hash) {
+        tracing::warn!("relay: неверный пароль аккаунта {} от {}", key, pid);
+        return account_fail("неверный пароль");
+    }
+    st.peer_account.insert(pid, key);
+    tracing::info!("relay: вход в аккаунт {} ({})", account.name, pid);
+    account_result(&account)
+}
+
+/// Сменить ник привязанного аккаунта: отправителю — AccountResult, другим
+/// онлайн-устройствам аккаунта — AccountEvent (ник синхронизируется везде).
+fn handle_set_nickname(
+    state: &Arc<Mutex<State>>,
+    pid: PeerId,
+    nickname: &str,
+) -> RelayEvent {
+    let nickname = nickname.trim();
+    if nickname.is_empty()
+        || nickname.chars().count() > NICK_MAX
+        || nickname.contains(['\n', '\r'])
+    {
+        return account_fail("ник: 1..32 символа, без переводов строки");
+    }
+    let mut st = state.lock().unwrap();
+    let Some(name) = st.peer_account.get(&pid).cloned() else {
+        return account_fail("нет привязанного аккаунта");
+    };
+    // другие онлайн-устройства аккаунта (собираем до мутации — короче с борроу)
+    let others: Vec<PeerId> = st
+        .online
+        .iter()
+        .filter(|(p, _)| **p != pid)
+        .filter(|(p, _)| st.peer_account.get(*p) == Some(&name))
+        .map(|(p, _)| *p)
+        .collect();
+    let event: RelayEvent;
+    match st.accounts.get_mut(&name) {
+        Some(account) => {
+            account.nickname = nickname.to_string();
+            event = account_result(account);
+        }
+        None => return account_fail("аккаунт не найден"),
+    }
+    st.accounts_dirty = true;
+    flush_accounts(&mut st);
+    let (name_orig, level) = st
+        .accounts
+        .get(&name)
+        .map(|a| (a.name.clone(), a.level))
+        .unwrap_or_default();
+    for p in others {
+        if let Some(c) = st.online.get(&p) {
+            if let Some(b) = encode_event(&RelayEvent::AccountEvent {
+                name: name_orig.clone(),
+                nickname: nickname.to_string(),
+                level,
+            }) {
+                let _ = c.tx.send(b);
+            }
+        }
+    }
+    tracing::info!("relay: аккаунт {} сменил ник ({})", name_orig, pid);
+    event
+}
+
+/// Верифицировать аккаунт по имени: verifier уровень ≥2; уровень 2 — только
+/// основатель; выше своего уровня нельзя. Обновляет account.level и уровни
+/// верификации всех привязанных пиров (+ оба файла), онлайн-устройствам
+/// аккаунта шлёт MyVerification + AccountEvent. Ответ — AccountResult.
+fn handle_verify_account(
+    state: &Arc<Mutex<State>>,
+    verifier: PeerId,
+    name: &str,
+    level: u8,
+) -> RelayEvent {
+    if level == 0 || level > 2 {
+        return account_fail("уровень должен быть 1 или 2");
+    }
+    let key = name.trim().to_lowercase();
+    let mut st = state.lock().unwrap();
+    let verifier_level = st.verification_levels.get(&verifier).copied().unwrap_or(0);
+    if verifier_level < 2 {
+        return account_fail("недостаточно прав для верификации");
+    }
+    if level == 2 && !st.founders.contains_key(&verifier) {
+        return account_fail("только основатель может назначить уровень 2");
+    }
+    if level > verifier_level {
+        return account_fail("нельзя назначить уровень выше своего");
+    }
+    if !st.accounts.contains_key(&key) {
+        return account_fail("аккаунт не найден");
+    }
+    st.accounts.get_mut(&key).unwrap().level = level;
+    st.accounts_dirty = true;
+    flush_accounts(&mut st);
+    let bound: Vec<PeerId> = st
+        .peer_account
+        .iter()
+        .filter(|(_, n)| **n == key)
+        .map(|(p, _)| *p)
+        .collect();
+    let (name_orig, nickname) = st
+        .accounts
+        .get(&key)
+        .map(|a| (a.name.clone(), a.nickname.clone()))
+        .unwrap_or_default();
+    for p in &bound {
+        st.verification_levels.insert(*p, level);
+        if let Some(c) = st.online.get(p) {
+            if let Some(b) = encode_event(&RelayEvent::MyVerification { level }) {
+                let _ = c.tx.send(b);
+            }
+            if let Some(b) = encode_event(&RelayEvent::AccountEvent {
+                name: name_orig.clone(),
+                nickname: nickname.clone(),
+                level,
+            }) {
+                let _ = c.tx.send(b);
+            }
+        }
+    }
+    if let Some(path) = &st.verification_file {
+        save_verification_levels(path, &st.verification_levels);
+    }
+    tracing::info!("relay: {} верифицировал аккаунт {} как уровень {}", verifier, name_orig, level);
+    RelayEvent::AccountResult {
+        ok: true,
+        name: name_orig,
+        nickname,
+        level,
+        salt: [0u8; 16],
+        reason: None,
+    }
+}
+
+/// Пуш E2EE-истории: seq/ts назначает сервер; пустые и oversized ct скипаются;
+/// вытеснение старых при SYNC_MAX_ITEMS/SYNC_MAX_BYTES; только флаг dirty
+/// (периодический сейвер). Не привязанный пир — молчаливый дроп, без ответа.
+fn handle_sync_push(state: &Arc<Mutex<State>>, pid: PeerId, items: Vec<Vec<u8>>) {
+    if items.is_empty() {
+        return;
+    }
+    let mut st = state.lock().unwrap();
+    let Some(name) = st.peer_account.get(&pid).cloned() else {
+        tracing::debug!("relay: SyncPush от {} без аккаунта — дроп", pid);
+        return;
+    };
+    let Some(account) = st.accounts.get_mut(&name) else {
+        return;
+    };
+    let now = now_secs();
+    for ct in items {
+        if ct.is_empty() || ct.len() > mc_protocol::MAX_FRAME_LEN {
+            continue;
+        }
+        let seq = account.seq;
+        account.seq = seq.saturating_add(1);
+        account.items.push(SyncItem { seq, ts: now, ct });
+    }
+    let mut bytes: usize = account.items.iter().map(|i| i.ct.len()).sum();
+    while account.items.len() > SYNC_MAX_ITEMS || bytes > SYNC_MAX_BYTES {
+        let Some(front) = account.items.first() else {
+            break;
+        };
+        bytes = bytes.saturating_sub(front.ct.len());
+        account.items.remove(0);
+    }
+    st.accounts_dirty = true;
+}
+
+/// Выбрать историю после курсора (страница: SYNC_PAGE_ITEMS записей /
+/// SYNC_PAGE_BYTES байт, но минимум одна запись — огромный ct не застревает).
+/// Пагинация: клиент повторяет SyncFetch{after_seq: last_seq}, пока страница
+/// не пуста. Не привязанный пир — пустой ответ.
+fn handle_sync_fetch(state: &Arc<Mutex<State>>, pid: PeerId, after_seq: u64) -> Vec<SyncItem> {
+    let st = state.lock().unwrap();
+    let Some(name) = st.peer_account.get(&pid) else {
+        return Vec::new();
+    };
+    let Some(account) = st.accounts.get(name) else {
+        return Vec::new();
+    };
+    let mut out: Vec<SyncItem> = Vec::new();
+    let mut bytes = 0usize;
+    for item in account.items.iter().skip_while(|i| i.seq <= after_seq) {
+        // первая запись всегда входит (иначе ct > SYNC_PAGE_BYTES
+        // навсегда застрял бы за курсором)
+        if !out.is_empty()
+            && (out.len() >= SYNC_PAGE_ITEMS || bytes + item.ct.len() > SYNC_PAGE_BYTES)
+        {
+            break;
+        }
+        bytes += item.ct.len();
+        out.push(item.clone());
+    }
+    out
+}
+
+/// Синхронизировать уровень привязанного аккаунта: пир получил уровень
+/// (основатель/верификация) — его аккаунт получает не меньше (аккаунт = все
+/// устройства; уровень пира и аккаунта не должны разъезжаться).
+fn sync_bound_account_level(st: &mut State, pid: PeerId, level: u8) {
+    if let Some(name) = st.peer_account.get(&pid).cloned() {
+        if let Some(account) = st.accounts.get_mut(&name) {
+            if account.level < level {
+                account.level = level;
+                st.accounts_dirty = true;
+            }
+        }
     }
 }
 

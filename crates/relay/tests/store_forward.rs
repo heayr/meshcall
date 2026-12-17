@@ -60,6 +60,16 @@ impl RelayProc {
         ])
     }
 
+    /// Локальный relay С founder-auth и персистентным реестром аккаунтов
+    /// (`MC_ACCOUNTS_FILE`) — аккаунты/уровни/история переживают перезапуск.
+    fn start_founder_with_accounts_file(path: &std::path::Path) -> Self {
+        Self::spawn_local(&[
+            ("MC_FOUNDER_SECRET", TEST_FOUNDER_SECRET),
+            ("MC_FOUNDER_ROOT_KEY", TEST_ROOT_SEED_HEX),
+            ("MC_ACCOUNTS_FILE", path.to_str().expect("utf-8 path")),
+        ])
+    }
+
     /// Локальный relay БЕЗ env: founder-auth fail-closed (отказ всем).
     fn start_no_founder_env() -> Self {
         Self::spawn_local(&[])
@@ -159,9 +169,32 @@ async fn next_event(ws: &mut Ws, timeout: Duration) -> Option<RelayEvent> {
     }
 }
 
+/// FounderAuth на уже зарегистрированном соединении (основатель получает
+/// уровень 2). Гейт записи: без уровня ≥2 (или аккаунта ≥1) Chat/Delete
+/// отклоняются — тесты очереди шлют Chat от основателя.
+async fn founder_auth(ws: &mut Ws) {
+    send_ctl(
+        ws,
+        RelayCtl::FounderAuth {
+            secret: TEST_FOUNDER_SECRET.into(),
+            name: "тест-основатель".into(),
+        },
+    )
+    .await;
+    let ev = next_event(ws, Duration::from_secs(2))
+        .await
+        .expect("FounderResult");
+    assert!(
+        matches!(ev, RelayEvent::FounderResult { vouch: Some(_), reason: None }),
+        "founder auth: {ev:?}"
+    );
+}
+
 #[tokio::test]
 async fn chat_to_offline_is_queued_and_delivered() {
-    let relay = RelayProc::start();
+    // Гейт записи: Chat пропускается только верифицированным пирам — отправитель
+    // авторизуется как основатель (уровень 2).
+    let relay = RelayProc::start_founder();
     let a = IdentityKey::generate();
     let b = IdentityKey::generate();
     let b_id = b.peer_id();
@@ -169,6 +202,7 @@ async fn chat_to_offline_is_queued_and_delivered() {
 
     // A онлайн, B оффлайн.
     let mut ws_a = register(&relay.url, &a).await;
+    founder_auth(&mut ws_a).await;
 
     // A шлёт личку B (B не зарегистрирован) — должна встать на очередь.
     let text = "привет, это оффлайн-сообщение";
@@ -251,13 +285,15 @@ async fn ring_to_offline_is_not_queued() {
 
 #[tokio::test]
 async fn delete_to_offline_is_queued_and_delivered() {
-    let relay = RelayProc::start();
+    // Гейт записи: Delete — только верифицированным; отправитель = основатель.
+    let relay = RelayProc::start_founder();
     let a = IdentityKey::generate();
     let b = IdentityKey::generate();
     let b_id = b.peer_id();
     let a_id = a.peer_id();
 
     let mut ws_a = register(&relay.url, &a).await;
+    founder_auth(&mut ws_a).await;
 
     // A удаляет своё сообщение у B (B оффлайн) — Delete копится.
     let id = 99u64;
@@ -299,11 +335,17 @@ async fn delete_to_offline_is_queued_and_delivered() {
 }
 
 /// Смоук против боевого relay (VPS): запускается только при заданном
-/// `MC_RELAY_REMOTE=wss://…`. Проверяет queue на реально задеплоенном бинаре.
+/// `MC_RELAY_REMOTE=wss://…` + `MC_RELAY_FOUNDER_SECRET` (гейт записи: Chat
+/// от неверифицированного пира отклоняется — отправитель авторизуется).
+/// Проверяет queue на реально задеплоенном бинаре.
 #[tokio::test]
 async fn remote_smoke_queues_offline_chat() {
     let Ok(url) = std::env::var("MC_RELAY_REMOTE") else {
         eprintln!("MC_RELAY_REMOTE не задан — скип");
+        return;
+    };
+    let Ok(secret) = std::env::var("MC_RELAY_FOUNDER_SECRET") else {
+        eprintln!("MC_RELAY_FOUNDER_SECRET не задан — скип");
         return;
     };
     // Тестовый бинарь не тянет инсталлятор провайдера из графа приложения.
@@ -318,6 +360,19 @@ async fn remote_smoke_queues_offline_chat() {
     let a_id = a.peer_id();
 
     let mut ws_a = register(&relay.url, &a).await;
+    // Авторизация основателя: уровень 2 → гейт пропускает Chat.
+    send_ctl(
+        &mut ws_a,
+        RelayCtl::FounderAuth {
+            secret,
+            name: "smoke".into(),
+        },
+    )
+    .await;
+    match next_event(&mut ws_a, Duration::from_secs(5)).await {
+        Some(RelayEvent::FounderResult { vouch: Some(_), reason: None }) => {}
+        other => panic!("боевой relay не авторизовал основателя: {other:?}"),
+    }
 
     let text = "remote-smoke";
     let id = 1u64;
@@ -729,4 +784,458 @@ async fn verification_levels_persist_across_restart() {
     let relay2 = RelayProc::start_founder_with_verification_file(&file);
     let mut tws = register(&relay2.url, &target).await;
     assert_eq!(my_level(&mut tws).await, 1, "уровень должен пережить рестарт");
+}
+
+// ─────────────── аккаунты (один аккаунт на всех устройствах) ───────────────
+
+/// Создание/логин аккаунта + гейт записи + верификация основателем:
+/// - невалидное имя/пароль — отказ;
+/// - дубликат имени (иной регистр) — отказ;
+/// - новый аккаунт уровень 0: Chat отклоняется (Denied);
+/// - основатель VerifyAccount→1: Chat проходит (Offline от оффлайн-получателя);
+/// - второе устройство: неверный пароль — отказ; верный — вход, уровень и соль
+///   совпадают с первым устройством.
+#[tokio::test]
+async fn account_create_login_gate_and_verify() {
+    let dir = std::env::temp_dir().join(format!("mc-accounts-{}-1", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let file = dir.join("accounts.bin");
+    let relay = RelayProc::start_founder_with_accounts_file(&file);
+
+    let founder = IdentityKey::generate();
+    let mut fws = register(&relay.url, &founder).await;
+    founder_auth(&mut fws).await;
+
+    let u1 = IdentityKey::generate();
+    let mut uws = register(&relay.url, &u1).await;
+
+    // Невалидное имя (короткое) — отказ.
+    send_ctl(
+        &mut uws,
+        RelayCtl::CreateAccount { name: "ab".into(), pass: "secret123".into() },
+    )
+    .await;
+    match next_event(&mut uws, Duration::from_secs(2)).await {
+        Some(RelayEvent::AccountResult { ok, reason, .. }) => {
+            assert!(!ok, "короткое имя должно быть отклонено");
+            assert!(reason.is_some());
+        }
+        other => panic!("ожидали AccountResult, получили {other:?}"),
+    }
+
+    // Невалидный пароль (короткий) — отказ.
+    send_ctl(
+        &mut uws,
+        RelayCtl::CreateAccount { name: "alice-test".into(), pass: "123".into() },
+    )
+    .await;
+    match next_event(&mut uws, Duration::from_secs(2)).await {
+        Some(RelayEvent::AccountResult { ok, reason, .. }) => {
+            assert!(!ok, "короткий пароль должен быть отклонён");
+            assert!(reason.is_some());
+        }
+        other => panic!("ожидали AccountResult, получили {other:?}"),
+    }
+
+    // Создание: уровень 0, соль ненулевая.
+    send_ctl(
+        &mut uws,
+        RelayCtl::CreateAccount { name: "alice-test".into(), pass: "secret123".into() },
+    )
+    .await;
+    let salt1 = match next_event(&mut uws, Duration::from_secs(2)).await {
+        Some(RelayEvent::AccountResult { ok, name, level, salt, .. }) => {
+            assert!(ok, "создание аккаунта: {name}");
+            assert_eq!(name, "alice-test");
+            assert_eq!(level, 0, "новый аккаунт не верифицирован");
+            assert_ne!(salt, [0u8; 16], "соль должна быть случайной");
+            salt
+        }
+        other => panic!("ожидали AccountResult, получили {other:?}"),
+    };
+
+    // Дубликат имени в ином регистре — отказ.
+    send_ctl(
+        &mut uws,
+        RelayCtl::CreateAccount { name: "ALICE-TEST".into(), pass: "secret123".into() },
+    )
+    .await;
+    match next_event(&mut uws, Duration::from_secs(2)).await {
+        Some(RelayEvent::AccountResult { ok, reason, .. }) => {
+            assert!(!ok, "дубликат имени должен быть отклонён");
+            assert_eq!(reason.as_deref(), Some("имя уже занято"));
+        }
+        other => panic!("ожидали AccountResult, получили {other:?}"),
+    }
+
+    // Гейт: уровень 0 — Chat отклоняется (получатель оффлайн).
+    let peer_b = IdentityKey::generate();
+    let b_id = peer_b.peer_id();
+    send_wire(
+        &mut uws,
+        Some(b_id),
+        &Wire::Chat {
+            from: u1.peer_id(),
+            chat: ChatTag::Personal(b_id),
+            text: "гейт-тест".into(),
+            id: 1,
+        },
+    )
+    .await;
+    match next_event(&mut uws, Duration::from_secs(2)).await {
+        Some(RelayEvent::Denied { reason }) => {
+            assert!(!reason.is_empty());
+        }
+        other => panic!("уровень 0: ожидали Denied, получили {other:?}"),
+    }
+
+    // Основатель верифицирует аккаунт → уровень 1. Устройство №1 (онлайн,
+    // привязано) получает MyVerification, основатель — AccountResult.
+    send_ctl(&mut fws, RelayCtl::VerifyAccount { name: "alice-test".into(), level: 1 }).await;
+    match next_event(&mut fws, Duration::from_secs(2)).await {
+        Some(RelayEvent::AccountResult { ok, level, reason, .. }) => {
+            assert!(ok, "верификация аккаунта: {reason:?}");
+            assert_eq!(level, 1);
+        }
+        other => panic!("ожидали AccountResult, получили {other:?}"),
+    }
+    match next_event(&mut uws, Duration::from_secs(2)).await {
+        Some(RelayEvent::MyVerification { level }) => {
+            assert_eq!(level, 1, "устройство узнаёт свой уровень");
+        }
+        other => panic!("устройство ожидало MyVerification, получили {other:?}"),
+    }
+    match next_event(&mut uws, Duration::from_secs(2)).await {
+        Some(RelayEvent::AccountEvent { name, level, .. }) => {
+            assert_eq!(name, "alice-test");
+            assert_eq!(level, 1, "уровень аккаунта виден на устройстве");
+        }
+        other => panic!("устройство ожидало AccountEvent, получили {other:?}"),
+    }
+
+    // Гейт открыт: тот же Chat теперь уходит (получатель оффлайн → Offline).
+    send_wire(
+        &mut uws,
+        Some(b_id),
+        &Wire::Chat {
+            from: u1.peer_id(),
+            chat: ChatTag::Personal(b_id),
+            text: "после верификации".into(),
+            id: 2,
+        },
+    )
+    .await;
+    match next_event(&mut uws, Duration::from_secs(2)).await {
+        Some(RelayEvent::Offline { to }) => assert_eq!(to, b_id),
+        other => panic!("после верификации ожидали Offline, получили {other:?}"),
+    }
+
+    // Второе устройство: неверный пароль — отказ.
+    let u2 = IdentityKey::generate();
+    let mut u2ws = register(&relay.url, &u2).await;
+    send_ctl(
+        &mut u2ws,
+        RelayCtl::LoginAccount { name: "alice-test".into(), pass: "неверный".into() },
+    )
+    .await;
+    match next_event(&mut u2ws, Duration::from_secs(2)).await {
+        Some(RelayEvent::AccountResult { ok, reason, .. }) => {
+            assert!(!ok, "неверный пароль должен быть отклонён");
+            assert_eq!(reason.as_deref(), Some("неверный пароль"));
+        }
+        other => panic!("ожидали AccountResult, получили {other:?}"),
+    }
+
+    // Второе устройство: верный пароль — вход, уровень 1, та же соль.
+    send_ctl(
+        &mut u2ws,
+        RelayCtl::LoginAccount { name: "alice-test".into(), pass: "secret123".into() },
+    )
+    .await;
+    match next_event(&mut u2ws, Duration::from_secs(2)).await {
+        Some(RelayEvent::AccountResult { ok, level, salt, .. }) => {
+            assert!(ok, "вход на втором устройстве");
+            assert_eq!(level, 1, "уровень аккаунт-общий для всех устройств");
+            assert_eq!(salt, salt1, "соль та же — ключ истории выводится одинаково");
+        }
+        other => panic!("ожидали AccountResult, получили {other:?}"),
+    }
+
+    // Аккаунт без прав (уровень 0 в реестре верификации) не верифицирует.
+    send_ctl(&mut u2ws, RelayCtl::VerifyAccount { name: "bob-x".into(), level: 1 }).await;
+    match next_event(&mut u2ws, Duration::from_secs(2)).await {
+        Some(RelayEvent::AccountResult { ok, reason, .. }) => {
+            assert!(!ok, "пир без прав не верифицирует аккаунты");
+            assert_eq!(reason.as_deref(), Some("недостаточно прав для верификации"));
+        }
+        other => panic!("ожидали AccountResult, получили {other:?}"),
+    }
+}
+
+/// Ник аккаунта синхронизируется на другие онлайн-устройства:
+/// - устройство №1 меняет ник → AccountResult (свой ник обновлён);
+/// - устройство №2 (тот же аккаунт, онлайн) получает AccountEvent;
+/// - пир без аккаунта — отказ; пустой ник — отказ.
+#[tokio::test]
+async fn account_nickname_syncs_to_other_devices() {
+    let relay = RelayProc::start_founder();
+
+    let u1 = IdentityKey::generate();
+    let mut u1ws = register(&relay.url, &u1).await;
+    send_ctl(
+        &mut u1ws,
+        RelayCtl::CreateAccount { name: "nick-dev".into(), pass: "secret123".into() },
+    )
+    .await;
+    match next_event(&mut u1ws, Duration::from_secs(2)).await {
+        Some(RelayEvent::AccountResult { ok, .. }) => assert!(ok, "создание аккаунта"),
+        other => panic!("ожидали AccountResult, получили {other:?}"),
+    }
+
+    // Устройство №2: вход в тот же аккаунт (онлайн, привязано).
+    let u2 = IdentityKey::generate();
+    let mut u2ws = register(&relay.url, &u2).await;
+    send_ctl(
+        &mut u2ws,
+        RelayCtl::LoginAccount { name: "nick-dev".into(), pass: "secret123".into() },
+    )
+    .await;
+    match next_event(&mut u2ws, Duration::from_secs(2)).await {
+        Some(RelayEvent::AccountResult { ok, .. }) => assert!(ok, "вход устройства №2"),
+        other => panic!("ожидали AccountResult, получили {other:?}"),
+    }
+
+    // Пир без аккаунта — отказ.
+    let u3 = IdentityKey::generate();
+    let mut u3ws = register(&relay.url, &u3).await;
+    send_ctl(&mut u3ws, RelayCtl::SetNickname { nickname: "хакер".into() }).await;
+    match next_event(&mut u3ws, Duration::from_secs(2)).await {
+        Some(RelayEvent::AccountResult { ok, reason, .. }) => {
+            assert!(!ok, "ник без аккаунта — отказ");
+            assert_eq!(reason.as_deref(), Some("нет привязанного аккаунта"));
+        }
+        other => panic!("ожидали AccountResult, получили {other:?}"),
+    }
+
+    // Пустой ник — отказ.
+    send_ctl(&mut u1ws, RelayCtl::SetNickname { nickname: "  ".into() }).await;
+    match next_event(&mut u1ws, Duration::from_secs(2)).await {
+        Some(RelayEvent::AccountResult { ok, reason, .. }) => {
+            assert!(!ok, "пустой ник — отказ");
+            assert!(reason.is_some());
+        }
+        other => panic!("ожидали AccountResult, получили {other:?}"),
+    }
+
+    // Устройство №1 меняет ник → свой AccountResult с новым ником.
+    send_ctl(&mut u1ws, RelayCtl::SetNickname { nickname: "Новый ник".into() }).await;
+    match next_event(&mut u1ws, Duration::from_secs(2)).await {
+        Some(RelayEvent::AccountResult { ok, nickname, .. }) => {
+            assert!(ok, "смена ника");
+            assert_eq!(nickname, "Новый ник");
+        }
+        other => panic!("ожидали AccountResult, получили {other:?}"),
+    }
+
+    // Устройство №2 (онлайн, тот же аккаунт) получает AccountEvent.
+    match next_event(&mut u2ws, Duration::from_secs(2)).await {
+        Some(RelayEvent::AccountEvent { name, nickname, .. }) => {
+            assert_eq!(name, "nick-dev");
+            assert_eq!(nickname, "Новый ник", "ник должен синхронизироваться на все устройства");
+        }
+        other => panic!("устройство №2 ожидало AccountEvent, получили {other:?}"),
+    }
+}
+
+/// E2EE-история синхронизируется между устройствами аккаунта:
+/// - SyncPush на устройстве №1 → SyncFetch на устройстве №2 отдаёт записи
+///   с серверными seq/ts;
+/// - пагинация: курсор после последней записи, пустой ответ останавливает;
+/// - SyncPush без аккаунта — молчаливый дроп (история пуста);
+/// - пустые ct скипаются (seq не тратится).
+#[tokio::test]
+async fn account_history_sync_across_devices() {
+    let dir = std::env::temp_dir().join(format!("mc-accounts-{}-2", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let file = dir.join("accounts.bin");
+    let relay = RelayProc::start_founder_with_accounts_file(&file);
+
+    let u1 = IdentityKey::generate();
+    let mut u1ws = register(&relay.url, &u1).await;
+    send_ctl(
+        &mut u1ws,
+        RelayCtl::CreateAccount { name: "hist-dev".into(), pass: "secret123".into() },
+    )
+    .await;
+    match next_event(&mut u1ws, Duration::from_secs(2)).await {
+        Some(RelayEvent::AccountResult { ok, .. }) => assert!(ok, "создание аккаунта"),
+        other => panic!("ожидали AccountResult, получили {other:?}"),
+    }
+
+    let u2 = IdentityKey::generate();
+    let mut u2ws = register(&relay.url, &u2).await;
+    send_ctl(
+        &mut u2ws,
+        RelayCtl::LoginAccount { name: "hist-dev".into(), pass: "secret123".into() },
+    )
+    .await;
+    match next_event(&mut u2ws, Duration::from_secs(2)).await {
+        Some(RelayEvent::AccountResult { ok, .. }) => assert!(ok, "вход устройства №2"),
+        other => panic!("ожидали AccountResult, получили {other:?}"),
+    }
+
+    // Устройство №1 пушит две записи (шифртекст — сервер не расшифровывает).
+    let ct1 = b"ct-one".to_vec();
+    let ct2 = b"ct-two".to_vec();
+    send_ctl(&mut u1ws, RelayCtl::SyncPush { items: vec![ct1.clone(), ct2.clone()] }).await;
+
+    // Устройство №2 забирает с нуля: seq 1,2.
+    send_ctl(&mut u2ws, RelayCtl::SyncFetch { after_seq: 0 }).await;
+    match next_event(&mut u2ws, Duration::from_secs(2)).await {
+        Some(RelayEvent::SyncHistory { items }) => {
+            assert_eq!(items.len(), 2, "первая страница — обе записи");
+            assert_eq!(items[0].seq, 1);
+            assert_eq!(items[0].ct, ct1);
+            assert_eq!(items[1].seq, 2);
+            assert_eq!(items[1].ct, ct2);
+            assert!(items.iter().all(|i| i.ts > 0), "сервер назначает ts");
+        }
+        other => panic!("ожидали SyncHistory, получили {other:?}"),
+    }
+
+    // Новая запись + пагинация по курсору.
+    let ct3 = b"ct-three".to_vec();
+    send_ctl(&mut u1ws, RelayCtl::SyncPush { items: vec![ct3.clone()] }).await;
+    send_ctl(&mut u2ws, RelayCtl::SyncFetch { after_seq: 2 }).await;
+    match next_event(&mut u2ws, Duration::from_secs(2)).await {
+        Some(RelayEvent::SyncHistory { items }) => {
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].seq, 3);
+            assert_eq!(items[0].ct, ct3);
+        }
+        other => panic!("ожидали SyncHistory, получили {other:?}"),
+    }
+    // Курсор за последним — пустой ответ (пагинация останавливается).
+    send_ctl(&mut u2ws, RelayCtl::SyncFetch { after_seq: 3 }).await;
+    match next_event(&mut u2ws, Duration::from_secs(2)).await {
+        Some(RelayEvent::SyncHistory { items }) => assert!(items.is_empty(), "пустой ответ — конец истории"),
+        other => panic!("ожидали SyncHistory, получили {other:?}"),
+    }
+
+    // Пустой ct скипается: seq не тратится.
+    let ct4 = b"ct-four".to_vec();
+    let ct5 = b"ct-five".to_vec();
+    send_ctl(
+        &mut u1ws,
+        RelayCtl::SyncPush { items: vec![ct4.clone(), Vec::new(), ct5.clone()] },
+    )
+    .await;
+    send_ctl(&mut u2ws, RelayCtl::SyncFetch { after_seq: 3 }).await;
+    match next_event(&mut u2ws, Duration::from_secs(2)).await {
+        Some(RelayEvent::SyncHistory { items }) => {
+            assert_eq!(items.len(), 2, "пустой ct скипнут");
+            assert_eq!(items[0].seq, 4);
+            assert_eq!(items[0].ct, ct4);
+            assert_eq!(items[1].seq, 5, "seq не тратится на пустой ct");
+            assert_eq!(items[1].ct, ct5);
+        }
+        other => panic!("ожидали SyncHistory, получили {other:?}"),
+    }
+
+    // Пир без аккаунта: SyncPush — молчаливый дроп, история пуста.
+    let u3 = IdentityKey::generate();
+    let mut u3ws = register(&relay.url, &u3).await;
+    send_ctl(&mut u3ws, RelayCtl::SyncPush { items: vec!["чужая".as_bytes().to_vec()] }).await;
+    send_ctl(&mut u3ws, RelayCtl::SyncFetch { after_seq: 0 }).await;
+    match next_event(&mut u3ws, Duration::from_secs(2)).await {
+        Some(RelayEvent::SyncHistory { items }) => {
+            assert!(items.is_empty(), "без аккаунта история недоступна");
+        }
+        other => panic!("ожидали SyncHistory, получили {other:?}"),
+    }
+}
+
+/// Аккаунты переживают перезапуск relay (MC_ACCOUNTS_FILE): пароль, уровень,
+/// ник и E2EE-история восстанавливаются; вход с нового устройства работает.
+#[tokio::test]
+async fn account_persist_across_restart() {
+    let dir = std::env::temp_dir().join(format!("mc-accounts-{}-3", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let file = dir.join("accounts.bin");
+
+    // Relay №1: создать аккаунт, верифицировать, сменить ник, запушить историю.
+    let salt1 = {
+        let relay = RelayProc::start_founder_with_accounts_file(&file);
+        let founder = IdentityKey::generate();
+        let mut fws = register(&relay.url, &founder).await;
+        founder_auth(&mut fws).await;
+
+        let u1 = IdentityKey::generate();
+        let mut u1ws = register(&relay.url, &u1).await;
+        send_ctl(
+            &mut u1ws,
+            RelayCtl::CreateAccount { name: "persist-dev".into(), pass: "secret123".into() },
+        )
+        .await;
+        let salt1 = match next_event(&mut u1ws, Duration::from_secs(2)).await {
+            Some(RelayEvent::AccountResult { ok, salt, .. }) => {
+                assert!(ok, "создание аккаунта");
+                salt
+            }
+            other => panic!("ожидали AccountResult, получили {other:?}"),
+        };
+        send_ctl(&mut fws, RelayCtl::VerifyAccount { name: "persist-dev".into(), level: 1 }).await;
+        match next_event(&mut fws, Duration::from_secs(2)).await {
+            Some(RelayEvent::AccountResult { ok, .. }) => assert!(ok, "верификация"),
+            other => panic!("ожидали AccountResult, получили {other:?}"),
+        }
+        // Устройство №1 онлайн и привязано — получает MyVerification + AccountEvent.
+        match next_event(&mut u1ws, Duration::from_secs(2)).await {
+            Some(RelayEvent::MyVerification { level }) => assert_eq!(level, 1),
+            other => panic!("устройство ожидало MyVerification, получили {other:?}"),
+        }
+        match next_event(&mut u1ws, Duration::from_secs(2)).await {
+            Some(RelayEvent::AccountEvent { level, .. }) => assert_eq!(level, 1),
+            other => panic!("устройство ожидало AccountEvent, получили {other:?}"),
+        }
+        send_ctl(&mut u1ws, RelayCtl::SetNickname { nickname: "Ник персист".into() }).await;
+        match next_event(&mut u1ws, Duration::from_secs(2)).await {
+            Some(RelayEvent::AccountResult { ok, .. }) => assert!(ok, "смена ника"),
+            other => panic!("ожидали AccountResult, получили {other:?}"),
+        }
+        send_ctl(&mut u1ws, RelayCtl::SyncPush { items: vec![b"persist-ct".to_vec()] }).await;
+        // Периодический сейвер (ACCOUNTS_SAVE_SECS=5) должен сбросить историю.
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert!(file.exists(), "файл аккаунтов должен появиться");
+        // drop relay — аккаунты остаются на диске
+        salt1
+    };
+
+    // Relay №2 (тот же файл): новое устройство входит в тот же аккаунт.
+    let relay2 = RelayProc::start_founder_with_accounts_file(&file);
+    let u2 = IdentityKey::generate();
+    let mut u2ws = register(&relay2.url, &u2).await;
+    send_ctl(
+        &mut u2ws,
+        RelayCtl::LoginAccount { name: "persist-dev".into(), pass: "secret123".into() },
+    )
+    .await;
+    match next_event(&mut u2ws, Duration::from_secs(2)).await {
+        Some(RelayEvent::AccountResult { ok, nickname, level, salt, .. }) => {
+            assert!(ok, "вход после рестарта relay");
+            assert_eq!(nickname, "Ник персист", "ник пережил рестарт");
+            assert_eq!(level, 1, "уровень пережил рестарт");
+            assert_eq!(salt, salt1, "соль та же — ключ истории выводится одинаково");
+        }
+        other => panic!("ожидали AccountResult, получили {other:?}"),
+    }
+    // История пережила рестарт.
+    send_ctl(&mut u2ws, RelayCtl::SyncFetch { after_seq: 0 }).await;
+    match next_event(&mut u2ws, Duration::from_secs(2)).await {
+        Some(RelayEvent::SyncHistory { items }) => {
+            assert_eq!(items.len(), 1, "история пережила рестарт");
+            assert_eq!(items[0].ct, b"persist-ct");
+        }
+        other => panic!("ожидали SyncHistory, получили {other:?}"),
+    }
 }
