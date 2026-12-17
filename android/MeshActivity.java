@@ -366,6 +366,8 @@ public class MeshActivity extends NativeActivity {
     private static final Object sCamLock = new Object();
     private static volatile Camera sCamera = null;
     private static volatile boolean sVideoWanted = false;
+    /** Идёт QR-скан онбординга (камера для кода-приглашения, не для звонка). */
+    private static volatile boolean sQrScan = false;
     private static volatile boolean sEncoding = false;
     private static volatile int sCamPreviewW = 0;
     private static volatile int sCamPreviewH = 0;
@@ -400,16 +402,81 @@ public class MeshActivity extends NativeActivity {
                 a.requestPermissions(new String[] { Manifest.permission.CAMERA }, 2);
                 return;
             }
+            startCameraOnUi(a, true, 640);
+        }
+    }
+
+    /** Включить камеру для сканирования QR-кода (онбординг): Rust → JNI. */
+    @SuppressWarnings("unused")
+    public static void startQrScan() {
+        final MeshActivity a = sActivity;
+        if (a == null) {
+            return;
+        }
+        a.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                startQrScanOnUi(a);
+            }
+        });
+    }
+
+    private static void startQrScanOnUi(MeshActivity a) {
+        synchronized (sCamLock) {
+            sQrScan = true;
+            if (sCamera != null) {
+                return;
+            }
+            if (a.checkSelfPermission(Manifest.permission.CAMERA)
+                    != PackageManager.PERMISSION_GRANTED) {
+                a.requestPermissions(new String[] { Manifest.permission.CAMERA }, 3);
+                return;
+            }
+            // Задняя камера + превью покрупнее (до 1280): код читается с расстояния.
+            startCameraOnUi(a, false, 1280);
+        }
+    }
+
+    /** Выключить QR-скан (код отсканирован): Rust → JNI. */
+    @SuppressWarnings("unused")
+    public static void stopQrScan() {
+        sQrScan = false;
+        final MeshActivity a = sActivity;
+        Runnable stop = new Runnable() {
+            @Override
+            public void run() {
+                // Камеру освобождаем, только если видеозвонок её не использует.
+                if (!sVideoWanted) {
+                    stopVideoInternal();
+                }
+            }
+        };
+        if (a == null) {
+            stop.run();
+        } else {
+            a.runOnUiThread(stop);
+        }
+    }
+
+    /**
+     * Открыть камеру + превью-колбэк. preferFront — фронтальная (звонок) или
+     * задняя (QR-скан); maxDim — потолок размера превью (QR нужен крупнее).
+     */
+    private static void startCameraOnUi(MeshActivity a, boolean preferFront, int maxDim) {
+        synchronized (sCamLock) {
             try {
                 int camId = 0;
                 boolean facingFront = false;
                 Camera.CameraInfo info = new Camera.CameraInfo();
                 int count = Camera.getNumberOfCameras();
+                int wantFacing = preferFront
+                        ? Camera.CameraInfo.CAMERA_FACING_FRONT
+                        : Camera.CameraInfo.CAMERA_FACING_BACK;
                 for (int i = 0; i < count; i++) {
                     Camera.getCameraInfo(i, info);
-                    if (info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT) {
+                    if (info.facing == wantFacing) {
                         camId = i;
-                        facingFront = true;
+                        facingFront = preferFront;
                         break;
                     }
                 }
@@ -423,15 +490,15 @@ public class MeshActivity extends NativeActivity {
                 List<Camera.Size> sizes = p.getSupportedPreviewSizes();
                 Camera.Size best = null;
                 if (sizes != null && !sizes.isEmpty()) {
-                    // Ближайший к 4:3 размер до 640px (меньше данных для сети/CPU).
+                    // Ближайший к 4:3 размер не крупнее maxDim (меньше данных/CPU).
                     float bestScore = Float.MAX_VALUE;
                     for (Camera.Size sz : sizes) {
-                        if (sz.width > 640 || sz.height > 640) {
+                        if (sz.width > maxDim || sz.height > maxDim) {
                             continue;
                         }
                         float aspect = (float) sz.width / (float) sz.height;
                         float score = Math.abs(aspect - 4f / 3f) * 10f
-                                + Math.abs(sz.width - 640) / 640f;
+                                + Math.abs(sz.width - maxDim) / (float) maxDim;
                         if (score < bestScore) {
                             bestScore = score;
                             best = sz;
@@ -475,8 +542,9 @@ public class MeshActivity extends NativeActivity {
                         if (data == null) {
                             return;
                         }
+                        final boolean qr = sQrScan && !sVideoWanted;
                         long now = SystemClock.uptimeMillis();
-                        if (!sVideoWanted || sEncoding || now - sLastFrameMs < 90) {
+                        if ((!sVideoWanted && !qr) || sEncoding || now - sLastFrameMs < 90) {
                             camera.addCallbackBuffer(data);
                             return;
                         }
@@ -491,7 +559,12 @@ public class MeshActivity extends NativeActivity {
                             @Override
                             public void run() {
                                 try {
-                                    encodeVideoFrame(copy, w, h, rotation);
+                                    if (qr) {
+                                        // QR: сырой NV21 целиком — Rust декодирует rqrr.
+                                        nativeQrFrame(copy, w, h, rotation);
+                                    } else {
+                                        encodeVideoFrame(copy, w, h, rotation);
+                                    }
                                 } finally {
                                     sEncoding = false;
                                 }
@@ -607,6 +680,18 @@ public class MeshActivity extends NativeActivity {
                     }
                 });
             }
+        } else if (requestCode == 3 && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            // Разрешение на камеру для QR-скана онбординга.
+            final MeshActivity a = sActivity;
+            if (a != null && sQrScan) {
+                a.runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        startQrScanOnUi(a);
+                    }
+                });
+            }
         } else if (requestCode == 1) {
             // Диалог RECORD_AUDIO (запрошен из Rust, ensure_mic_permission):
             // отдаём итог в native — шина → Message::MicPermissionResult →
@@ -649,6 +734,9 @@ public class MeshActivity extends NativeActivity {
 
     /** Видеокадр (JPEG) с камеры — экспорт video.rs. */
     private static native void nativeVideoFrame(byte[] data);
+
+    /** Кадр QR-скана (сырой NV21 + размеры + поворот) — экспорт video.rs. */
+    private static native void nativeQrFrame(byte[] nv21, int w, int h, int rotation);
 
     /** Итог диалога RECORD_AUDIO (requestCode 1) — экспорт perm_bridge.rs. */
     private static native void nativePermissionResult(int requestCode, boolean granted);

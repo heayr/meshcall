@@ -72,6 +72,17 @@ pub(crate) enum MeshEvent {
     Denied { reason: String },
     /// Страница E2EE-истории (шифртекст блобы; расшифровка на сайте UI).
     SyncHistory { items: Vec<mc_relay::SyncItem> },
+    /// Код-приглашение сгенерирован (ответ на IssueInvite): пустой код —
+    /// отказ, reason — текст отказа.
+    InviteIssued { code: String, reason: Option<String> },
+    /// Итог активации кода-приглашения (RedeemInvite): ok либо reason.
+    InviteRedeemed { ok: bool, reason: Option<String> },
+    /// Итог заявки основателю (RequestVerification): ok либо reason.
+    VerifyRequestResult { ok: bool, reason: Option<String> },
+    /// Список заявок на верификацию (ListVerifyRequests + пуш основателям).
+    VerifyRequests { items: Vec<mc_relay::VerifyRequest> },
+    /// QR-код отсканирован камерой (Android, онбординг): текст из кадра.
+    QrScanned { text: String },
 }
 
 pub(crate) static EVENTS: OnceLock<broadcast::Sender<MeshEvent>> = OnceLock::new();

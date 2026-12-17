@@ -57,6 +57,23 @@ pub enum RelayCtl {
     /// Верифицировать аккаунт по имени (верifier: уровень ≥2; уровень 2 —
     /// только основатель). Ответ — AccountResult.
     VerifyAccount { name: String, level: u8 },
+    /// Сгенерировать одноразовый код-приглашение. Отправитель — привязанный
+    /// аккаунт уровнем ≥1 (верифицированный). Ответ — InviteIssued { code }.
+    IssueInvite,
+    /// Активировать код-приглашение: сервер гасит код (одноразовый) и даёт
+    /// уровень 1 аккаунту заявителя. Ответ — InviteRedeemed.
+    RedeemInvite { code: String },
+    /// Заявка основателю на верификацию (имя/фамилия/телефон/email).
+    /// Сервер привязывает имя аккаунта заявителя, хранит заявку и пушит её
+    /// онлайн-основателям. Ответ — VerifyRequestResult.
+    RequestVerification {
+        name: String,
+        surname: String,
+        phone: String,
+        email: String,
+    },
+    /// Список заявок на верификацию (только основатель). Ответ — VerifyRequests.
+    ListVerifyRequests,
     /// Пуш E2EE-истории чатов: каждый элемент — шифртекст-блоб
     /// (nonce 12 + ChaCha20Poly1305); seq/ts назначает сервер.
     /// Клиент чанкует так, чтобы конверт влез в MAX_RELAY_LEN.
@@ -74,6 +91,23 @@ pub struct SyncItem {
     pub seq: u64,
     pub ts: u64,
     pub ct: Vec<u8>,
+}
+
+/// Заявка на верификацию (форма «прямой запрос основателю»: имя/фамилия/
+/// телефон/email + привязанный аккаунт заявителя). `resolved` — основатель
+/// уже верифицировал аккаунт через VerifyAccount.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifyRequest {
+    pub id: u64,
+    /// имя аккаунта заявителя (ключ нижнего регистра)
+    pub account: String,
+    pub peer_id: PeerId,
+    pub name: String,
+    pub surname: String,
+    pub phone: String,
+    pub email: String,
+    pub ts: u64,
+    pub resolved: bool,
 }
 
 /// Сервер -> клиент.
@@ -121,6 +155,15 @@ pub enum RelayEvent {
     Denied { reason: String },
     /// Ответ на SyncFetch: записи истории после курсора (возможно пустой).
     SyncHistory { items: Vec<SyncItem> },
+    /// Код-приглашения сгенерирован (ответ на IssueInvite): `code` пуст при
+    /// отказе, `reason` — текст отказа.
+    InviteIssued { code: String, reason: Option<String> },
+    /// Итог активации кода-приглашения (RedeemInvite): ok либо reason.
+    InviteRedeemed { ok: bool, reason: Option<String> },
+    /// Итог заявки основателю (RequestVerification): ok либо reason.
+    VerifyRequestResult { ok: bool, reason: Option<String> },
+    /// Заявки на верификацию (ListVerifyRequests + пуш онлайн-основателям).
+    VerifyRequests { items: Vec<VerifyRequest> },
 }
 
 /// Лимит конверта: QUIC-кадр (64 КиБ) + накладные расходы конверта.

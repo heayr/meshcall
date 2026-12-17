@@ -142,6 +142,18 @@ async fn session(
                     Ok(RelayEvent::SyncHistory { items }) => {
                         emit(MeshEvent::SyncHistory { items });
                     }
+                    Ok(RelayEvent::InviteIssued { code, reason }) => {
+                        emit(MeshEvent::InviteIssued { code, reason });
+                    }
+                    Ok(RelayEvent::InviteRedeemed { ok, reason }) => {
+                        emit(MeshEvent::InviteRedeemed { ok, reason });
+                    }
+                    Ok(RelayEvent::VerifyRequestResult { ok, reason }) => {
+                        emit(MeshEvent::VerifyRequestResult { ok, reason });
+                    }
+                    Ok(RelayEvent::VerifyRequests { items }) => {
+                        emit(MeshEvent::VerifyRequests { items });
+                    }
                     Ok(RelayEvent::FounderResult { vouch, reason }) => {
                         match vouch {
                             Some(v) => {

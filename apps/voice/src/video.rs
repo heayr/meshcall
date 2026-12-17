@@ -56,6 +56,73 @@ pub(crate) fn push_android_frame(jpeg: Vec<u8>) {
     store_frame(jpeg);
 }
 
+/// Включить камеру для сканирования QR-кода (онбординг): Java-мост
+/// `MeshActivity.startQrScan` — задняя камера, превью покрупнее.
+#[cfg(target_os = "android")]
+pub(crate) fn start_qr_scan() {
+    android::call_qr(true);
+}
+
+/// Выключить QR-скан (код отсканирован / пользователь ушёл с экрана).
+#[cfg(target_os = "android")]
+pub(crate) fn stop_qr_scan() {
+    android::call_qr(false);
+}
+
+/// Декод QR из кадра камеры: NV21 → Y-план (luma) → поворот под экран →
+/// rqrr. При успехе — `MeshEvent::QrScanned` в UI-шину (авто-активация кода).
+#[cfg(target_os = "android")]
+fn try_decode_qr(nv21: &[u8], w: usize, h: usize, rotation: i32) {
+    if w == 0 || h == 0 || nv21.len() < w * h {
+        return;
+    }
+    let deg = rotation.rem_euclid(360) as usize;
+    let (plane, pw, ph) = rotate_luma(&nv21[..w * h], w, h, deg);
+    let mut prepared =
+        rqrr::PreparedImage::prepare_from_greyscale(pw, ph, |x, y| plane[y * pw + x]);
+    for grid in prepared.detect_grids() {
+        if let Ok((_meta, content)) = grid.decode() {
+            tracing::info!("qr: код отсканирован ({} байт)", content.len());
+            emit(MeshEvent::QrScanned { text: content });
+            return;
+        }
+    }
+}
+
+/// Поворот luma-плана по часовой — совпадает с семантикой Java
+/// `Matrix.postRotate(degrees)` (стопенный кадр камеры → экран портретом).
+#[cfg(target_os = "android")]
+fn rotate_luma(src: &[u8], w: usize, h: usize, deg: usize) -> (Vec<u8>, usize, usize) {
+    match deg {
+        0 => (src.to_vec(), w, h),
+        90 => {
+            // (x, y) → (x·h + (h-1-y)); новый размер h×w.
+            let mut out = vec![0u8; w * h];
+            for y in 0..h {
+                for x in 0..w {
+                    out[x * h + (h - 1 - y)] = src[y * w + x];
+                }
+            }
+            (out, h, w)
+        }
+        180 => {
+            let mut out = src.to_vec();
+            out.reverse();
+            (out, w, h)
+        }
+        _ => {
+            // 270: (x, y) → ((w-1-x)·h + y); новый размер h×w.
+            let mut out = vec![0u8; w * h];
+            for y in 0..h {
+                for x in 0..w {
+                    out[(w - 1 - x) * h + y] = src[y * w + x];
+                }
+            }
+            (out, h, w)
+        }
+    }
+}
+
 #[cfg(target_os = "android")]
 mod android {
     pub(super) fn call_video(enabled: bool) {
@@ -88,6 +155,33 @@ mod android {
         }
     }
 
+    /// QR-скан онбординга: startQrScan/stopQrScan на MeshActivity (тот же
+    /// паттерн, что call_video — класс из activity-объекта, без FindClass).
+    pub(super) fn call_qr(enabled: bool) {
+        use jni::{JavaVM, jni_str, jni_sig, objects::JObject};
+        let Some(app) = crate::ANDROID_APP.get().cloned() else {
+            return;
+        };
+        let Ok(vm) = JavaVM::singleton() else {
+            return;
+        };
+        let r = vm.attach_current_thread(|env: &mut jni::Env| -> jni::errors::Result<()> {
+            let activity = unsafe {
+                JObject::from_raw(env, app.activity_as_ptr() as jni::sys::jobject)
+            };
+            let class = env.get_object_class(&activity)?;
+            if enabled {
+                env.call_static_method(&class, jni_str!("startQrScan"), jni_sig!("()V"), &[])?;
+            } else {
+                env.call_static_method(&class, jni_str!("stopQrScan"), jni_sig!("()V"), &[])?;
+            }
+            Ok(())
+        });
+        if let Err(e) = r {
+            tracing::warn!("qr: JNI call_qr({}) не сработал: {e}", enabled);
+        }
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_org_meshcall_MeshActivity_nativeVideoFrame(
         mut env: jni::EnvUnowned<'_>,
@@ -98,6 +192,26 @@ mod android {
             .with_env(|env| -> jni::errors::Result<()> {
                 let bytes = env.convert_byte_array(&data)?;
                 super::push_android_frame(bytes);
+                Ok(())
+            })
+            .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+    }
+
+    /// QR-скан: Java отдаёт сырой NV21-буфер превью (плюс размеры и поворот
+    /// под экран). Декод — rqrr по Y-плану; при успехе QrScanned в UI-шину.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_meshcall_MeshActivity_nativeQrFrame(
+        mut env: jni::EnvUnowned<'_>,
+        _class: jni::objects::JClass<'_>,
+        nv21: jni::objects::JByteArray<'_>,
+        w: jni::sys::jint,
+        h: jni::sys::jint,
+        rotation: jni::sys::jint,
+    ) {
+        let _ = env
+            .with_env(|env| -> jni::errors::Result<()> {
+                let bytes = env.convert_byte_array(&nv21)?;
+                super::try_decode_qr(&bytes, w as usize, h as usize, rotation);
                 Ok(())
             })
             .resolve::<jni::errors::ThrowRuntimeExAndDefault>();

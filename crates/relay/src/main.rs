@@ -17,7 +17,7 @@ use ed25519_dalek::Signature;
 use futures_util::{SinkExt, StreamExt};
 use mc_protocol::identity::IdentityKey;
 use mc_protocol::{Message as Wire, FounderVouch, PeerId, decode};
-use mc_relay::{RelayCtl, RelayEvent, SyncItem, decode_ctl, encode_event};
+use mc_relay::{RelayCtl, RelayEvent, SyncItem, VerifyRequest, decode_ctl, encode_event};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -80,6 +80,37 @@ const SYNC_PAGE_ITEMS: usize = 32;
 const SYNC_PAGE_BYTES: usize = 32 * 1024;
 /// Период сейва «грязных» аккаунтов на диск.
 const ACCOUNTS_SAVE_SECS: u64 = 5;
+
+// ─────────────── онбординг: коды-приглашения + заявки основателю ───────────────
+//
+// Жёсткий гейт: аккаунт уровнем 0 не попадает в главный UI клиента и не
+// пишет (relay-гейт). Верификация двумя путями:
+//   1. одноразовый код-приглашение — генерит любой аккаунт уровнем ≥1,
+//      активация гасит код и даёт заявителю уровень 1;
+//   2. заявка основателю (имя/фамилия/телефон/email) — хранится на relay,
+//      основатель одобряет через VerifyAccount (существующий путь).
+// Персистентны в MC_ONBOARD_FILE (bincode); без env — только в памяти.
+
+/// Длина кода-приглашения (алфавит без неоднозначных символов 0/O/1/I).
+const INVITE_CODE_LEN: usize = 8;
+/// Максимум хранимых заявок на верификацию (старые вытесняются).
+const REQ_MAX_ITEMS: usize = 256;
+
+/// Одноразовый код-приглашение: аккаунт-эмитент + время генерации.
+#[derive(Clone, Serialize, Deserialize)]
+struct InviteRec {
+    /// аккаунт-эмитент (ключ нижнего регистра)
+    issuer: String,
+    created: u64,
+}
+
+/// Всё онбординг-состояние для персистентности (bincode).
+#[derive(Default, Clone, Serialize, Deserialize)]
+struct OnboardStore {
+    invites: HashMap<String, InviteRec>,
+    requests: Vec<VerifyRequest>,
+    next_req_id: u64,
+}
 
 /// Аккаунт в реестре: ключ — нижний регистр имени; в имени — оригинал.
 #[derive(Clone, Serialize, Deserialize)]
@@ -145,6 +176,16 @@ struct State {
     accounts_file: Option<std::path::PathBuf>,
     /// «аккаунты менялись с последнего сейва» — периодический сейвер сбрасывает.
     accounts_dirty: bool,
+    // ─── онбординг: коды-приглашения + заявки основателю ───
+    /// одноразовые коды: код -> запись (эмитент + время).
+    invites: HashMap<String, InviteRec>,
+    /// заявки на верификацию (pending + resolved).
+    verify_requests: Vec<VerifyRequest>,
+    next_req_id: u64,
+    /// файл персистентности онбординга (MC_ONBOARD_FILE, bincode); None — память.
+    onboard_file: Option<std::path::PathBuf>,
+    /// «онбординг менялся с последнего сейва».
+    onboard_dirty: bool,
 }
 
 impl State {
@@ -350,6 +391,25 @@ fn main() -> Result<()> {
         st.accounts = load_accounts(path);
         tracing::info!("аккаунты: загружено {} из {}", st.accounts.len(), path.display());
     }
+    // Онбординг: MC_ONBOARD_FILE — bincode (коды-приглашения + заявки).
+    let onboard_file = std::env::var("MC_ONBOARD_FILE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    st.onboard_file = onboard_file.clone();
+    if let Some(path) = &onboard_file {
+        let store = load_onboard(path);
+        st.invites = store.invites;
+        st.verify_requests = store.requests;
+        st.next_req_id = store.next_req_id;
+        tracing::info!(
+            "онбординг: загружено кодов {} заявок {} из {}",
+            st.invites.len(),
+            st.verify_requests.len(),
+            path.display()
+        );
+    }
     let state = Arc::new(Mutex::new(st));
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     rt.block_on(async move {
@@ -546,6 +606,30 @@ async fn handle_conn(ws: WebSocketStream<TcpStream>, state: Arc<Mutex<State>>) -
                 Ok(RelayCtl::SyncFetch { after_seq }) if peer_id.is_some() => {
                     let items = handle_sync_fetch(&state, peer_id.unwrap(), after_seq);
                     if let Some(b) = encode_event(&RelayEvent::SyncHistory { items }) {
+                        let _ = tx.send(b);
+                    }
+                }
+                Ok(RelayCtl::IssueInvite) if peer_id.is_some() => {
+                    let ev = handle_issue_invite(&state, peer_id.unwrap());
+                    if let Some(b) = encode_event(&ev) {
+                        let _ = tx.send(b);
+                    }
+                }
+                Ok(RelayCtl::RedeemInvite { code }) if peer_id.is_some() => {
+                    let ev = handle_redeem_invite(&state, peer_id.unwrap(), &code);
+                    if let Some(b) = encode_event(&ev) {
+                        let _ = tx.send(b);
+                    }
+                }
+                Ok(RelayCtl::RequestVerification { name, surname, phone, email }) if peer_id.is_some() => {
+                    let ev = handle_request_verification(&state, peer_id.unwrap(), &name, &surname, &phone, &email);
+                    if let Some(b) = encode_event(&ev) {
+                        let _ = tx.send(b);
+                    }
+                }
+                Ok(RelayCtl::ListVerifyRequests) if peer_id.is_some() => {
+                    let ev = handle_list_verify_requests(&state, peer_id.unwrap());
+                    if let Some(b) = encode_event(&ev) {
                         let _ = tx.send(b);
                     }
                 }
@@ -761,6 +845,43 @@ fn flush_accounts(st: &mut State) {
     st.accounts_dirty = false;
 }
 
+/// Онбординг с диска (bincode). Fail-open: нет файла / мусор — пусто.
+fn load_onboard(path: &std::path::Path) -> OnboardStore {
+    match std::fs::read(path) {
+        Ok(bytes) => bincode::deserialize::<OnboardStore>(&bytes).unwrap_or_default(),
+        Err(_) => OnboardStore::default(),
+    }
+}
+
+/// Сохранить онбординг на диск атомарно (tmp + rename); ошибки — только лог.
+fn save_onboard(path: &std::path::Path, st: &State) {
+    let store = OnboardStore {
+        invites: st.invites.clone(),
+        requests: st.verify_requests.clone(),
+        next_req_id: st.next_req_id,
+    };
+    let Ok(bytes) = bincode::serialize(&store) else {
+        tracing::warn!("онбординг: не удалось сериализовать");
+        return;
+    };
+    let tmp = path.with_extension("tmp");
+    if let Err(e) = std::fs::write(&tmp, &bytes).and_then(|_| std::fs::rename(&tmp, path)) {
+        tracing::warn!("онбординг: не удалось записать {}: {e}", path.display());
+    }
+}
+
+/// Немедленный сейв онбординга, если есть изменения и файл настроен
+/// (коды/заявки редки — сейвим сразу, не ждём периодического сейвера).
+fn flush_onboard(st: &mut State) {
+    if !st.onboard_dirty {
+        return;
+    }
+    if let Some(path) = &st.onboard_file {
+        save_onboard(path, st);
+    }
+    st.onboard_dirty = false;
+}
+
 /// Отказ аккаунт-операции (имя/ник пустые, соль нулевая).
 fn account_fail(reason: &str) -> RelayEvent {
     RelayEvent::AccountResult {
@@ -956,6 +1077,18 @@ fn handle_verify_account(
     st.accounts.get_mut(&key).unwrap().level = level;
     st.accounts_dirty = true;
     flush_accounts(&mut st);
+    // Заявки на верификацию этого аккаунта — пометить одобренными.
+    let mut resolved_any = false;
+    for r in st.verify_requests.iter_mut() {
+        if r.account == key && !r.resolved {
+            r.resolved = true;
+            resolved_any = true;
+        }
+    }
+    if resolved_any {
+        st.onboard_dirty = true;
+        flush_onboard(&mut st);
+    }
     let bound: Vec<PeerId> = st
         .peer_account
         .iter()
@@ -994,6 +1127,212 @@ fn handle_verify_account(
         salt: [0u8; 16],
         reason: None,
     }
+}
+
+// ─────────────── онбординг: хендлеры ───────────────
+
+/// Сгенерировать код-приглашение: INVITE_CODE_LEN символов из алфавита без
+/// неоднозначных (нет 0/O/1/I). Коллизии — редкие, перебираем.
+fn gen_code() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut out = String::with_capacity(INVITE_CODE_LEN);
+    for _ in 0..INVITE_CODE_LEN {
+        let mut b = [0u8; 1];
+        rand::RngCore::fill_bytes(&mut rand::rng(), &mut b);
+        out.push(ALPHABET[(b[0] as usize) % ALPHABET.len()] as char);
+    }
+    out
+}
+
+/// Сгенерировать одноразовый код-приглашение. Отправитель — привязанный
+/// аккаунт уровнем ≥1 (верифицированный). Ответ — InviteIssued { code }.
+fn handle_issue_invite(state: &Arc<Mutex<State>>, pid: PeerId) -> RelayEvent {
+    let mut st = state.lock().unwrap();
+    let Some(name) = st.peer_account.get(&pid).cloned() else {
+        return RelayEvent::InviteIssued { code: String::new(), reason: Some("нужен аккаунт".into()) };
+    };
+    let Some(account) = st.accounts.get(&name) else {
+        return RelayEvent::InviteIssued { code: String::new(), reason: Some("аккаунт не найден".into()) };
+    };
+    if account.level < 1 {
+        return RelayEvent::InviteIssued {
+            code: String::new(),
+            reason: Some("коды-приглашения выдаёт только верифицированный аккаунт".into()),
+        };
+    }
+    loop {
+        let code = gen_code();
+        if !st.invites.contains_key(&code) {
+            st.invites.insert(
+                code.clone(),
+                InviteRec { issuer: name.clone(), created: now_secs() },
+            );
+            st.onboard_dirty = true;
+            flush_onboard(&mut st);
+            tracing::info!("relay: код-приглашение выдан аккаунту {} ({})", name, pid);
+            return RelayEvent::InviteIssued { code, reason: None };
+        }
+    }
+}
+
+/// Активировать код-приглашение: код гасится (одноразовый), аккаунту
+/// заявителя — уровень 1 (+ уровни всех его привязанных пиров, сейв обоих
+/// файлов). Онлайн-устройствам аккаунта — MyVerification + AccountEvent.
+fn handle_redeem_invite(state: &Arc<Mutex<State>>, pid: PeerId, code: &str) -> RelayEvent {
+    let code = code.trim().to_uppercase();
+    if code.is_empty() || code.len() != INVITE_CODE_LEN {
+        return RelayEvent::InviteRedeemed { ok: false, reason: Some("код: 8 символов".into()) };
+    }
+    let mut st = state.lock().unwrap();
+    let Some(name) = st.peer_account.get(&pid).cloned() else {
+        return RelayEvent::InviteRedeemed { ok: false, reason: Some("нужен аккаунт".into()) };
+    };
+    if !st.invites.contains_key(&code) {
+        return RelayEvent::InviteRedeemed { ok: false, reason: Some("код не найден или уже использован".into()) };
+    }
+    let Some(account) = st.accounts.get_mut(&name) else {
+        return RelayEvent::InviteRedeemed { ok: false, reason: Some("аккаунт не найден".into()) };
+    };
+    if account.level >= 1 {
+        st.invites.remove(&code);
+        st.onboard_dirty = true;
+        flush_onboard(&mut st);
+        return RelayEvent::InviteRedeemed { ok: false, reason: Some("аккаунт уже верифицирован".into()) };
+    }
+    st.invites.remove(&code); // одноразовый — гасим
+    st.onboard_dirty = true;
+    let level = 1;
+    {
+        let account = st.accounts.get_mut(&name).unwrap();
+        account.level = level;
+    }
+    st.accounts_dirty = true;
+    flush_accounts(&mut st);
+    let bound: Vec<PeerId> = st
+        .peer_account
+        .iter()
+        .filter(|(_, n)| **n == name)
+        .map(|(p, _)| *p)
+        .collect();
+    let (name_orig, nickname) = st
+        .accounts
+        .get(&name)
+        .map(|a| (a.name.clone(), a.nickname.clone()))
+        .unwrap_or_default();
+    for p in &bound {
+        st.verification_levels.insert(*p, level);
+        if let Some(c) = st.online.get(p) {
+            if let Some(b) = encode_event(&RelayEvent::MyVerification { level }) {
+                let _ = c.tx.send(b);
+            }
+            if let Some(b) = encode_event(&RelayEvent::AccountEvent {
+                name: name_orig.clone(),
+                nickname: nickname.clone(),
+                level,
+            }) {
+                let _ = c.tx.send(b);
+            }
+        }
+    }
+    if let Some(path) = &st.verification_file {
+        save_verification_levels(path, &st.verification_levels);
+    }
+    st.onboard_dirty = true;
+    flush_onboard(&mut st);
+    tracing::info!("relay: код-приглашение активирован аккаунтом {} ({})", name, pid);
+    RelayEvent::InviteRedeemed { ok: true, reason: None }
+}
+
+/// Заявка основателю на верификацию (имя/фамилия/телефон/email).
+/// Привязанный аккаунт заявителя обязателен; pending-дубликаты по аккаунту
+/// заменяются новой заявкой (anti-spam). Основателям онлайн — пуш списка.
+fn handle_request_verification(
+    state: &Arc<Mutex<State>>,
+    pid: PeerId,
+    name: &str,
+    surname: &str,
+    phone: &str,
+    email: &str,
+) -> RelayEvent {
+    fn bad(s: &str, max: usize) -> bool {
+        s.trim().is_empty() || s.chars().count() > max || s.contains(['\n', '\r'])
+    }
+    if bad(name, 64) || bad(surname, 64) || bad(phone, 32) || bad(email, 128) {
+        return RelayEvent::VerifyRequestResult { ok: false, reason: Some("заполните все поля (имя/фамилия ≤64, телефон ≤32, email ≤128, без переводов строки)".into()) };
+    }
+    let mut st = state.lock().unwrap();
+    let Some(account) = st.peer_account.get(&pid).cloned() else {
+        return RelayEvent::VerifyRequestResult { ok: false, reason: Some("нужен аккаунт".into()) };
+    };
+    if !st.accounts.contains_key(&account) {
+        return RelayEvent::VerifyRequestResult { ok: false, reason: Some("аккаунт не найден".into()) };
+    }
+    if st.accounts.get(&account).map(|a| a.level >= 1).unwrap_or(false) {
+        return RelayEvent::VerifyRequestResult { ok: false, reason: Some("аккаунт уже верифицирован".into()) };
+    }
+    // pending-дубликат: заменяем старую заявку того же аккаунта.
+    st.verify_requests.retain(|r| !(r.account == account && !r.resolved));
+    let req = VerifyRequest {
+        id: st.next_req_id,
+        account: account.clone(),
+        peer_id: pid,
+        name: name.trim().to_string(),
+        surname: surname.trim().to_string(),
+        phone: phone.trim().to_string(),
+        email: email.trim().to_string(),
+        ts: now_secs(),
+        resolved: false,
+    };
+    st.next_req_id += 1;
+    st.verify_requests.push(req);
+    let req_id = st.next_req_id - 1;
+    // Вытеснение старых (резолвнутых в первую очередь).
+    while st.verify_requests.len() > REQ_MAX_ITEMS {
+        let idx = st
+            .verify_requests
+            .iter()
+            .position(|r| r.resolved)
+            .or(Some(0));
+        match idx {
+            Some(i) => {
+                st.verify_requests.remove(i);
+            }
+            None => break,
+        }
+    }
+    st.onboard_dirty = true;
+    flush_onboard(&mut st);
+    // Пуш списка заявок всем онлайн-основателям.
+    let items: Vec<VerifyRequest> = st
+        .verify_requests
+        .iter()
+        .filter(|r| !r.resolved)
+        .cloned()
+        .collect();
+    for (fp, _) in st.founders.iter() {
+        if let Some(c) = st.online.get(fp) {
+            if let Some(b) = encode_event(&RelayEvent::VerifyRequests { items: items.clone() }) {
+                let _ = c.tx.send(b);
+            }
+        }
+    }
+    tracing::info!("relay: заявка на верификацию #{} от аккаунта {} ({})", req_id, account, pid);
+    RelayEvent::VerifyRequestResult { ok: true, reason: None }
+}
+
+/// Список заявок на верификацию (только основатель: peer в реестре founders).
+fn handle_list_verify_requests(state: &Arc<Mutex<State>>, pid: PeerId) -> RelayEvent {
+    let st = state.lock().unwrap();
+    if !st.founders.contains_key(&pid) {
+        return RelayEvent::VerifyRequests { items: Vec::new() };
+    }
+    let items: Vec<VerifyRequest> = st
+        .verify_requests
+        .iter()
+        .filter(|r| !r.resolved)
+        .cloned()
+        .collect();
+    RelayEvent::VerifyRequests { items }
 }
 
 /// Пуш E2EE-истории: seq/ts назначает сервер; пустые и oversized ct скипаются;

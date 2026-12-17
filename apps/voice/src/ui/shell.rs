@@ -5,6 +5,7 @@ use super::theme::*;
 use super::widgets::*;
 use super::chat::chat_screen;
 use super::settings::settings_screen;
+use super::onboarding::onboarding_screen;
 use super::sections::{calls_screen, contacts_screen, chats_screen};
 use super::sidebar::{chat_list_panel, new_chat_panel, rail};
 use iced::widget::{
@@ -40,6 +41,10 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         ui::theme::breakpoint_for(app.win_size.width),
         ui::theme::Breakpoint::Compact | ui::theme::Breakpoint::Medium
     );
+
+    // Жёсткий гейт: аккаунт уровнем 0 — только экран онбординга (регистрация
+    // или верификация). Исключение — активный звонок: ринг/связь важнее.
+    let gate = app.account_name.is_some() && app.account_level < 1 && !app.in_call();
 
     // Пока идёт звонок/ринг — в главной области всегда экран звонка.
     let main = if app.in_call() {
@@ -173,6 +178,30 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
 
     // Адаптивная оболочка: Compact/Medium (<900) — top-bar + нижние табы;
     // Expanded/Wide (≥900) — рейка + колонка чатов + контент.
+    if gate {
+        // Жёсткий гейт: полноэкранный онбординг + тосты поверх.
+        let board = onboarding_screen(app, s);
+        let base: Element<'_, Message> = container(board)
+            .width(Fill)
+            .height(Fill)
+            .into();
+        return match top {
+            None => base,
+            Some(t) => {
+                let overlay: Element<'_, Message> = container(t)
+                    .width(Fill)
+                    .height(Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Start)
+                    .into();
+                Stack::from_vec(vec![base])
+                    .width(Fill)
+                    .height(Fill)
+                    .push(overlay)
+                    .into()
+            }
+        };
+    }
     if compact {
         compact_shell(app, s, top, main)
     } else {

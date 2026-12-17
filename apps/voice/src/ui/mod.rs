@@ -3,6 +3,7 @@
 
 pub mod theme;
 pub mod widgets;
+pub mod onboarding;
 pub mod chat;
 pub mod sidebar;
 pub mod settings;

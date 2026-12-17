@@ -8,9 +8,9 @@ use super::theme::*;
 use super::widgets::*;
 use super::shell::ime_inset;
 use iced::widget::{
-    column, container, pick_list, row, scrollable, slider, space, text, text_input, Column, Row,
+    column, container, pick_list, qr_code, row, scrollable, slider, space, text, text_input, Column, Row,
 };
-use iced::{Alignment, Background, Border, Element, Fill, Padding, Theme};
+use iced::{Alignment, Background, Border, Color, Element, Fill, Padding, Theme};
 
 fn card<'a>(
     children: Vec<Element<'a, Message>>,
@@ -738,6 +738,67 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
     };
     let account_card = card(vec![account_body], s, compact);
 
+    // ─── Коды-приглашения и заявки (онбординг) ───
+    let mut onboard_col: Vec<Element<'_, Message>> = Vec::new();
+    if app.account_name.is_some() && app.account_level >= 1 {
+        // Коды-приглашения: любой верифицированный может выдать одноразовый.
+        let mut actions: Vec<Element<'_, Message>> = vec![
+            ghost_button("Сгенерировать код", Message::IssueInvite, s),
+        ];
+        if app.account_level >= 2 {
+            actions.push(secondary_button_wide("Заявки на верификацию", Message::RefreshVerifyRequests, s));
+        }
+        onboard_col.push(Row::with_children(actions).spacing(px(8.0, s)).align_y(Alignment::Center).width(Fill).into());
+        if let Some(code) = &app.onboard_invite_code {
+            onboard_col.push(row![
+                text(format!("Код: {code}")).size(px(14.0, s)).font(F_SEMIBOLD).color(C_SUCCESS).width(Fill),
+            ]
+            .spacing(px(8.0, s))
+            .align_y(Alignment::Center)
+            .width(Fill)
+            .into());
+            if let Some(data) = &app.onboard_qr_data {
+                onboard_col.push(
+                    container(qr_code(data).cell_size(px(4.0, s)))
+                        .padding(10.0 * s)
+                        .style(move |_theme: &Theme| container::Style {
+                            background: Some(Background::Color(Color::WHITE)),
+                            border: Border::default().rounded(12.0 * s).color(C_BORDER),
+                            ..Default::default()
+                        })
+                        .into(),
+                );
+            }
+        }
+        if let Some(st) = &app.onboard_status {
+            onboard_col.push(hint_text(st, s));
+        }
+        onboard_col.push(hint_text(
+            "Одноразовый код даёт активировавшему уровень 1 (можно писать в чаты). На Android можно отсканировать QR камерой.",
+            s,
+        ));
+    }
+    // Основатель: список заявок на верификацию.
+    if app.account_level >= 2 && !app.verify_requests.is_empty() {
+        onboard_col.push(field_label("ЗАЯВКИ НА ВЕРИФИКАЦИЮ", s));
+        for req in app.verify_requests.iter().filter(|r| !r.resolved) {
+            let label = format!(
+                "@{} · {} {} · {} · {}",
+                req.account, req.name, req.surname, req.phone, req.email
+            );
+            onboard_col.push(row![
+                text(label).size(px(12.5, s)).color(C_TEXT).width(Fill)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                primary_button("Одобрить", Some(Message::ApproveVerifyRequest(req.account.clone())), s),
+            ]
+            .spacing(px(8.0, s))
+            .align_y(Alignment::Center)
+            .width(Fill)
+            .into());
+        }
+    }
+    let onboard_card = card(onboard_col, s, compact);
+
     let mut blocks: Vec<Element<'_, Message>> = Vec::new();
     blocks.push(hero);
     blocks.push(group(
@@ -754,6 +815,15 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
         s,
         compact,
     ));
+    if app.account_name.is_some() && app.account_level >= 1 {
+        blocks.push(group(
+            "Коды-приглашения",
+            "Одноразовые коды верификации для знакомых",
+            onboard_card,
+            s,
+            compact,
+        ));
+    }
 
     // ─── Верификация ───
     let level_text = match VerificationLevel::from_u8(app.verification_level) {

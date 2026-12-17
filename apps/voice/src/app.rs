@@ -279,6 +279,22 @@ pub(crate) struct App {
     pub(crate) sync_cursor: u64,
     /// Идёт пагинация истории (после логина тянем страницы до пустой).
     pub(crate) sync_fetching: bool,
+    // ─── онбординг (жёсткий гейт: аккаунт уровнем 0 → экран онбординга) ───
+    /// Статус онбординга (ошибка/успех; отображается на экране).
+    pub(crate) onboard_status: Option<String>,
+    /// Сгенерированный код-приглашения (наш IssueInvite): код + QR.
+    pub(crate) onboard_invite_code: Option<String>,
+    /// QR из кода-приглашения (живёт в App, чтобы виджет qr_code не borrows local).
+    pub(crate) onboard_qr_data: Option<qr_code::Data>,
+    /// Черновик поля «код-приглашение» (активация).
+    pub(crate) onboard_invite_draft: String,
+    /// Черновики заявки основателю (имя/фамилия/телефон/email).
+    pub(crate) onboard_req_name: String,
+    pub(crate) onboard_req_surname: String,
+    pub(crate) onboard_req_phone: String,
+    pub(crate) onboard_req_email: String,
+    /// Заявки на верификацию (основатель: ListVerifyRequests + пуш).
+    pub(crate) verify_requests: Vec<mc_relay::VerifyRequest>,
 }
 
 /// Масштаб интерфейса: читается из ui_scale.txt, clamp 0.75..=2.0.
@@ -511,6 +527,28 @@ pub(crate) enum Message {
     VerifyAccountLevelSelected(u8),
     /// Верифицировать аккаунт по имени (→ relay VerifyAccount).
     VerifyAccountDo,
+    /// Черновик поля «код-приглашение» (онбординг).
+    OnboardInviteChanged(String),
+    /// Сгенерировать одноразовый код-приглашение (→ relay IssueInvite).
+    IssueInvite,
+    /// Активировать введённый код-приглашение (→ relay RedeemInvite).
+    RedeemInvite,
+    /// Черновик заявки основателю: имя.
+    OnboardReqNameChanged(String),
+    /// Черновик заявки основателю: фамилия.
+    OnboardReqSurnameChanged(String),
+    /// Черновик заявки основателю: телефон.
+    OnboardReqPhoneChanged(String),
+    /// Черновик заявки основателю: email.
+    OnboardReqEmailChanged(String),
+    /// Отправить заявку основателю (→ relay RequestVerification).
+    RequestVerification,
+    /// Обновить список заявок на верификацию (→ relay ListVerifyRequests).
+    RefreshVerifyRequests,
+    /// Одобрить заявку: верифицировать её аккаунт уровнем 1.
+    ApproveVerifyRequest(String),
+    /// Сканировать QR-код-приглашения камерой (только Android).
+    ScanQr,
     /// Смена нижнего таба навигации (Telegram-style).
     BottomTabSelected(usize),
     /// Какое поле ввода в фокусе (для маршрутизации IME-коммитов в Settings).
@@ -542,6 +580,11 @@ pub(crate) enum FocusedFieldKind {
     AccountPass,       // account_pass_draft
     AccountNickname,   // account_nickname_draft
     VerifyAccountName, // verify_account_draft
+    OnboardInvite,     // onboard_invite_draft
+    OnboardReqName,    // onboard_req_name
+    OnboardReqSurname, // onboard_req_surname
+    OnboardReqPhone,   // onboard_req_phone
+    OnboardReqEmail,   // onboard_req_email
     Composer,      // input (композер чата)
 }
 
@@ -651,6 +694,15 @@ impl App {
             account_status: None,
             sync_cursor: 0,
             sync_fetching: false,
+            onboard_status: None,
+            onboard_invite_code: None,
+            onboard_qr_data: None,
+            onboard_invite_draft: String::new(),
+            onboard_req_name: String::new(),
+            onboard_req_surname: String::new(),
+            onboard_req_phone: String::new(),
+            onboard_req_email: String::new(),
+            verify_requests: Vec::new(),
             chat_names: load_chat_names(),
             rename_open: false,
             rename_draft: String::new(),

@@ -59,6 +59,11 @@ fn ime_target_mut(app: &mut App) -> &mut String {
         FocusedFieldKind::AccountPass => &mut app.account_pass_draft,
         FocusedFieldKind::AccountNickname => &mut app.account_nickname_draft,
         FocusedFieldKind::VerifyAccountName => &mut app.verify_account_draft,
+        FocusedFieldKind::OnboardInvite => &mut app.onboard_invite_draft,
+        FocusedFieldKind::OnboardReqName => &mut app.onboard_req_name,
+        FocusedFieldKind::OnboardReqSurname => &mut app.onboard_req_surname,
+        FocusedFieldKind::OnboardReqPhone => &mut app.onboard_req_phone,
+        FocusedFieldKind::OnboardReqEmail => &mut app.onboard_req_email,
     }
 }
 
@@ -298,6 +303,9 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
             app.account_key = None;
             app.account_pass_pending = None;
             app.account_status = None;
+            app.onboard_invite_code = None;
+            app.onboard_qr_data = None;
+            app.onboard_status = None;
             app.account_nickname_draft.clear();
             app.sync_cursor = 0;
             app.sync_fetching = false;
@@ -332,6 +340,82 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                 mc_relay::RelayCtl::VerifyAccount { name, level: app.verify_account_level },
             ) {
                 app.toast("ретранслятор перегружен — повторите");
+            }
+            iced::Task::none()
+        }
+        // ─── онбординг: коды-приглашения и заявки основателю ───
+        Message::OnboardInviteChanged(s) => {
+            app.onboard_invite_draft = s;
+            iced::Task::none()
+        }
+        Message::IssueInvite => {
+            if !send_relay_ctl(app, mc_relay::RelayCtl::IssueInvite) {
+                app.toast("ретранслятор перегружен — повторите");
+            }
+            iced::Task::none()
+        }
+        Message::RedeemInvite => {
+            let code = app.onboard_invite_draft.trim().to_uppercase();
+            if code.is_empty() {
+                app.onboard_status = Some("введите код-приглашение".into());
+            } else if !send_relay_ctl(app, mc_relay::RelayCtl::RedeemInvite { code }) {
+                app.toast("ретранслятор перегружен — повторите");
+            }
+            iced::Task::none()
+        }
+        Message::OnboardReqNameChanged(s) => {
+            app.onboard_req_name = s;
+            iced::Task::none()
+        }
+        Message::OnboardReqSurnameChanged(s) => {
+            app.onboard_req_surname = s;
+            iced::Task::none()
+        }
+        Message::OnboardReqPhoneChanged(s) => {
+            app.onboard_req_phone = s;
+            iced::Task::none()
+        }
+        Message::OnboardReqEmailChanged(s) => {
+            app.onboard_req_email = s;
+            iced::Task::none()
+        }
+        Message::RequestVerification => {
+            let name = app.onboard_req_name.trim().to_string();
+            let surname = app.onboard_req_surname.trim().to_string();
+            let phone = app.onboard_req_phone.trim().to_string();
+            let email = app.onboard_req_email.trim().to_string();
+            if name.is_empty() || phone.is_empty() || email.is_empty() {
+                app.onboard_status = Some("заполните имя, телефон и email".into());
+            } else if !send_relay_ctl(
+                app,
+                mc_relay::RelayCtl::RequestVerification { name, surname, phone, email },
+            ) {
+                app.toast("ретранслятор перегружен — повторите");
+            }
+            iced::Task::none()
+        }
+        Message::RefreshVerifyRequests => {
+            if !send_relay_ctl(app, mc_relay::RelayCtl::ListVerifyRequests) {
+                app.toast("ретранслятор перегружен — повторите");
+            }
+            iced::Task::none()
+        }
+        Message::ApproveVerifyRequest(name) => {
+            if !send_relay_ctl(
+                app,
+                mc_relay::RelayCtl::VerifyAccount { name, level: 1 },
+            ) {
+                app.toast("ретранслятор перегружен — повторите");
+            }
+            iced::Task::none()
+        }
+        Message::ScanQr => {
+            #[cfg(target_os = "android")]
+            crate::video::start_qr_scan();
+            #[cfg(not(target_os = "android"))]
+            {
+                app.onboard_status =
+                    Some("QR-сканирование доступно только на Android".into());
             }
             iced::Task::none()
         }
@@ -1670,6 +1754,60 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                         }
                     } else {
                         app.sync_fetching = false;
+                    }
+                }
+                MeshEvent::InviteIssued { code, reason } => {
+                    if code.is_empty() {
+                        app.onboard_status = Some(reason.unwrap_or_else(|| "отказ".into()));
+                    } else {
+                        app.onboard_status = None;
+                        app.onboard_invite_code = Some(code.clone());
+                        app.onboard_qr_data = qr_code::Data::new(code).ok();
+                    }
+                }
+                MeshEvent::InviteRedeemed { ok, reason } => {
+                    match ok {
+                        true => {
+                            app.onboard_status = None;
+                            app.onboard_invite_draft.clear();
+                            app.onboard_invite_code = None;
+                            app.onboard_qr_data = None;
+                            app.toast("код активирован — аккаунт верифицирован");
+                        }
+                        false => {
+                            app.onboard_status =
+                                Some(reason.unwrap_or_else(|| "код не принят".into()));
+                        }
+                    }
+                }
+                MeshEvent::VerifyRequestResult { ok, reason } => {
+                    match ok {
+                        true => {
+                            app.onboard_status = Some("заявка отправлена основателю".into());
+                            app.onboard_req_name.clear();
+                            app.onboard_req_surname.clear();
+                            app.onboard_req_phone.clear();
+                            app.onboard_req_email.clear();
+                        }
+                        false => {
+                            app.onboard_status =
+                                Some(reason.unwrap_or_else(|| "заявка отклонена".into()));
+                        }
+                    }
+                }
+                MeshEvent::VerifyRequests { items } => {
+                    app.verify_requests = items;
+                }
+                MeshEvent::QrScanned { text } => {
+                    // Кадр отсканирован — активируем код и глушим камеру.
+                    #[cfg(target_os = "android")]
+                    crate::video::stop_qr_scan();
+                    let code = text.trim().to_uppercase();
+                    if !code.is_empty() {
+                        app.onboard_invite_draft = code.clone();
+                        if !send_relay_ctl(app, mc_relay::RelayCtl::RedeemInvite { code }) {
+                            app.toast("ретранслятор перегружен — повторите");
+                        }
                     }
                 }
             }
