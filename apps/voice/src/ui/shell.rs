@@ -14,14 +14,23 @@ use iced::{
     Alignment, Background, Border, Color, Element, Fill, Padding, Pixels, Theme,
 };
 
-/// Отступ сверху под системную зону Android (вырез/статус-бар):
-/// NativeActivity рисует под cutout, без отступа шапка залезает под камеру.
-pub(crate) fn top_inset(s: f32) -> f32 {
-    if cfg!(target_os = "android") {
-        26.0 * s
-    } else {
-        0.0
-    }
+/// Отступ сверху под системную зону Android (вырез/статус-бар): реальные
+/// window insets из JNI (физ. px → логические px через плотность экрана).
+/// На desktop инсеты нулевые → 0. Не умножаем на ui_scale: высота статус-бара
+/// от масштаба интерфейса приложения не зависит.
+pub(crate) fn top_inset(app: &App) -> f32 {
+    insets_to_logical(app.insets.top)
+}
+
+/// Отступ снизу (жест-навигация Android): нижняя панель не под системной зоной.
+pub(crate) fn bottom_inset(app: &App) -> f32 {
+    insets_to_logical(app.insets.bottom)
+}
+
+/// Высота клавиатуры (логические px): композер поднимаем над IME — под
+/// edge-to-edge adjustResize окно не ресайзит, клавиатура оверлеит.
+pub(crate) fn ime_inset(app: &App) -> f32 {
+    insets_to_logical(app.insets.ime)
 }
 
 pub(crate) fn view(app: &App) -> Element<'_, Message> {
@@ -136,7 +145,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         Some(
             container(Column::from_vec(top_items).spacing(px(8.0, s)))
                 .padding(Padding {
-                    top: 8.0 * s + top_inset(s),
+                    top: 8.0 * s + top_inset(app),
                     right: 8.0 * s,
                     bottom: 8.0 * s,
                     left: 8.0 * s,
@@ -237,6 +246,7 @@ pub(crate) fn compact_shell<'a>(
 
     // Нижняя навигационная панель (Telegram-style): 4 таба внизу экрана.
     // Колонкой (не Stack): контент забирает Fill сверху, бар — фикс-высота снизу.
+    // bottom_inset: на Android панель не заезжает под зону жест-навигации.
     let bottom_bar: Element<'_, Message> = container(
         row![
             bottom_tab_button(app.bottom_tab == 0, 0, s),
@@ -248,7 +258,13 @@ pub(crate) fn compact_shell<'a>(
         .align_y(Alignment::Center)
     )
     .width(Fill)
-    .height(px(ui::theme::TOUCH_TARGET, s))
+    .height(px(ui::theme::TOUCH_TARGET, s) + bottom_inset(app))
+    .padding(Padding {
+        top: 0.0,
+        right: 0.0,
+        bottom: bottom_inset(app),
+        left: 0.0,
+    })
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(C_PANEL)),
         border: Border::default()
@@ -335,7 +351,7 @@ pub(crate) fn top_bar(app: &App, s: f32) -> Element<'_, Message> {
         .width(Fill),
     )
     .padding(Padding {
-        top: 6.0 * s + top_inset(s),
+        top: 6.0 * s + top_inset(app),
         right: 12.0 * s,
         bottom: 6.0 * s,
         left: 12.0 * s,

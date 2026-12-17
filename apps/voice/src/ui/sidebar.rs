@@ -720,7 +720,7 @@ pub(crate) fn drawer_sidebar(app: &App, s: f32, width: f32) -> Element<'_, Messa
         .width(Pixels(width))
         .height(Fill)
         .padding(Padding {
-            top: top_inset(s),
+            top: top_inset(app),
             ..Default::default()
         })
         .style(move |_theme| container::Style {

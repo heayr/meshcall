@@ -19,6 +19,16 @@ pub(crate) fn subscription(_app: &App) -> iced::Subscription<Message> {
                 .filter_map(|r| r.ok())
                 .map(Message::ImeEvent)
         }),
+        // Android window insets (JNI-мост): мёртвая шина на desktop.
+        // Первичное значение — до/at старта подписки: JNI мог отправить до
+        // появления receiver'а (broadcast без receiver'ов теряется).
+        iced::Subscription::run(|| {
+            use tokio_stream::StreamExt;
+            BroadcastStream::new(insets_subscribe())
+                .filter_map(|r| r.ok())
+                .chain(tokio_stream::iter(vec![insets_current()]))
+                .map(Message::InsetsChanged)
+        }),
         iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick),
         iced::event::listen_with(window_events),
         {

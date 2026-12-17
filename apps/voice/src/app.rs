@@ -107,6 +107,9 @@ pub(crate) struct ChatMeta {
 
 pub(crate) struct App {
     pub(crate) mesh: Mesh,
+    /// Window insets Android (физ. px) — отступы шапки/нижней панели под
+    /// статус-бар/вырез/навигацию; десктоп: всегда нули.
+    pub(crate) insets: Insets,
     pub(crate) my_name: String,
     pub(crate) name_draft: String,
     pub(crate) my_id: PeerId,
@@ -315,6 +318,8 @@ pub(crate) enum Message {
     ToggleMenu,
     /// Новый размер окна (логические px) — от подписки на Window::Resized.
     WindowResized(Size),
+    /// Новые window insets (физ. px) — Android JNI-мост, перерисовка по факту.
+    InsetsChanged(Insets),
     /// Drawer-навигация (☰) на Compact: открыть/закрыть.
     ToggleDrawer,
     /// Инлайн-панель «Новый чат» в колонке чатов.
@@ -420,6 +425,7 @@ impl App {
             my_name: my_name.clone(),
             name_draft: my_name,
             mesh,
+            insets: insets_current(),
             peers: HashMap::new(),
             chats: load_chats(),
             active_chat: 0,

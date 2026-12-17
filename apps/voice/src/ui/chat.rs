@@ -3,7 +3,7 @@
 use crate::*;
 use super::theme::*;
 use super::widgets::*;
-use super::shell::{burger_button, top_inset};
+use super::shell::{burger_button, ime_inset, top_inset};
 use iced::widget::{
     button, center, column, container, qr_code, row, scrollable, space, text, text_input,
     Column, Row,
@@ -208,7 +208,7 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
     )
     .padding(if compact {
         Padding {
-            top: top_inset(s) + 8.0 * s,
+            top: top_inset(app) + 8.0 * s,
             right: 12.0 * s,
             bottom: 8.0 * s,
             left: 10.0 * s,
@@ -531,6 +531,11 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
                     .width(Fill),
             )
             .width(Fill)
+            // Поднять композер над клавиатурой: IME-оверлей не ресайзит окно.
+            .padding(Padding {
+                bottom: ime_inset(app),
+                ..Default::default()
+            })
             .style(move |_theme| container::Style {
                 background: Some(Background::Color(C_PANEL)),
                 border: Border::default()

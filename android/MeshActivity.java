@@ -3,6 +3,7 @@ package org.meshcall;
 import android.app.NativeActivity;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Insets;
 import android.os.Bundle;
 import android.os.Handler;
 import android.text.InputType;
@@ -10,6 +11,7 @@ import android.util.Log;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
@@ -93,6 +95,33 @@ public class MeshActivity extends NativeActivity {
         // nativeInit НЕ вызываем здесь: NativeActivity грузит libmeshcall.so
         // асинхронно (native-поток стартует после onCreate) — гонка. Мост
         // вызывается только на пользовательский ввод, когда либа уже загружена.
+
+        installWindowInsetsBridge();
+    }
+
+    /**
+     * Edge-to-edge (targetSdk 35): NativeActivity рисует под статус-баром и
+     * вырезом — window-оптический opt-out геометрию окна НЕ меняет (проверено).
+     * adjustResize окно НЕ ресайзит под IME (тоже проверено): клавиатура
+     * оверлеит композер — форвардим и Type.ime, Rust поднимает композер
+     * отступом = высоте клавиатуры.
+     *
+     * Слушаем реальные window insets на DecorView (systemBars | displayCutout
+     * + ime) и форвардим их (физ. px) плюс плотность экрана в Rust через JNI.
+     * Инсеты не консюмя: winit/жесты работают как есть.
+     */
+    private void installWindowInsetsBridge() {
+        final View decor = getWindow().getDecorView();
+        decor.setOnApplyWindowInsetsListener((v, insets) -> {
+            final Insets bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            final Insets ime = insets.getInsets(WindowInsets.Type.ime());
+            nativeSetInsets(bars.left, bars.top, bars.right, bars.bottom, ime.bottom);
+            nativeSetDensity(getResources().getDisplayMetrics().density);
+            // Не консюмя — дальше по иерархии (NativeContentView, жесты).
+            return insets;
+        });
+        decor.requestApplyInsets();
     }
 
     @Override
@@ -322,4 +351,10 @@ public class MeshActivity extends NativeActivity {
     private static native void nativeDeleteSurrounding(int before, int after);
 
     private static native void nativeEditorAction(int action);
+
+    /** Window insets (физ. px), ime — высота клавиатуры. Экспорт android_insets.rs. */
+    private static native void nativeSetInsets(int left, int top, int right, int bottom, int ime);
+
+    /** Плотность экрана (density) — для перевода физ. px в логические px. */
+    private static native void nativeSetDensity(float density);
 }

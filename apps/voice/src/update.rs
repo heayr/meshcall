@@ -511,6 +511,12 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
             }
             iced::Task::none()
         }
+        Message::InsetsChanged(insets) => {
+            if app.insets != insets {
+                app.insets = insets;
+            }
+            iced::Task::none()
+        }
         Message::ToggleDrawer => {
             app.drawer_open = !app.drawer_open;
             iced::Task::none()
