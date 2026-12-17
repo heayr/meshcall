@@ -99,24 +99,12 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                     });
                     trim_chat(app);
                     app.input.clear();
-                } else if let Some(token) = prof_hit {
-                    // Мат и оскорбления в собственных сообщениях тоже не уходят
-                    // (если не разрешены в настройках).
-                    app.chat_mut().push(ChatLine {
-                        who: "система".into(),
-                        ts: now_hhmm(),
-                        system: true,
-                        text: format!(
-                            "сообщение заблокировано фильтром: нецензурная лексика (совпадение: «{}»)",
-                            token
-                        ),
-                        mine: false,
-                    sent_at: None,
-                    sent_unix: None,
-                    msg_id: None,
-                    });
-                    trim_chat(app);
-                    app.input.clear();
+                } else if prof_hit.is_some() {
+                    // Собственное сообщение с лексикой не уходит (фильтр включён).
+                    // Системное сообщение о блокировке НЕ пишем: ни отправитель,
+                    // ни получатель не видят факт фильтрации и само отфильтрованное
+                    // слово (фильтр ложно срабатывает часто). Текст остаётся в
+                    // композере — видно, что сообщение не ушло.
                 } else if !app.allow_links && links::contains_link(&text) {
                     // Ссылки без разрешения юзера не уходят в сеть.
                     app.chat_mut().push(ChatLine {
@@ -1004,26 +992,12 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                         trim_chat_at(app, chat_idx);
                         return iced::Task::none();
                     }
-                    // Мат/оскорбления во входящих — прячем сообщение, пир остаётся
-                    // (если не разрешены в меню «⋯»).
-                    if !app.allow_profanity {
-                        if let Some(token) = profanity::check(&text) {
-                            app.chats[chat_idx].lines.push(ChatLine {
-                                who: "система".into(),
-                                ts: now_hhmm(),
-                                system: true,
-                                text: format!(
-                                    "сообщение скрыто: нецензурная лексика (совпадение: «{}»)",
-                                    token
-                                ),
-                                mine: false,
-                            sent_at: None,
-                            sent_unix: None,
-                            msg_id: None,
-                            });
-                            trim_chat_at(app, chat_idx);
-                            return iced::Task::none();
-                        }
+                    // Мат/оскорбления во входящих — молча прячем (пир остаётся).
+                    // Системное сообщение НЕ пишем: получатель не видит, что
+                    // сообщение отфильтровано, и отфильтрованное слово не
+                    // раскрывается.
+                    if !app.allow_profanity && profanity::check(&text).is_some() {
+                        return iced::Task::none();
                     }
                     let founder = app.peers.get(&from).map(|p| p.is_founder).unwrap_or(false);
                     let who = app

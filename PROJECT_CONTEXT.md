@@ -35,6 +35,7 @@ docs/design/          GPT_DESIGN_SPEC.md (источник истины), DECISI
 - `invite.rs` — приглашения `meshcall:peer/group`, разбор и ручное подключение.
 - `update.rs` — единый `update(app, msg)` (~1000 строк).
 - `moderation.rs` — бан пиров, фильтр имён, `trim_chat`.
+- `android_insets.rs` — мост window insets Android (cfg android): `Insets {left,top,right,bottom,ime}` (физ. px), атомики + broadcast → `Message::InsetsChanged`; JNI-экспорты `nativeSetInsets(l,t,r,b,ime)` / `nativeSetDensity`; плотность через `AtomicU32` bits (AtomicF32 в std нет). Десктоп: нули.
 - `subscription.rs` — подписки iced (события, Tick, ресайз, Ctrl+=/−/0).
 - `recovery.rs` — шифрованный экспорт/импорт идентичности.
 - `ui/theme.rs` — токены цветов/радиусов/типографики/размеров, `Breakpoint`, `px`.
@@ -58,7 +59,7 @@ docs/design/          GPT_DESIGN_SPEC.md (источник истины), DECISI
 - iced-фичи: `tokio`, `qr_code`, `svg`. Ассеты вшиты `include_bytes!` из `assets/`.
 
 ## Персистентность (config dir, MESHCALL_CONFIG_DIR)
-Голые текстовые файлы: `ui_scale.txt` (0.75..2.0), `chatnames.txt` («ключ имя»), `first/last/phone.txt` (профиль), `myaddr.txt`, `dht_on.txt`, `mic_mute.txt`, `links.txt`, `profanity.txt`, `relay.txt` (URL ретранслятора, пусто = выключен).
+Голые текстовые файлы: `ui_scale.txt` (0.75..2.0), `chatnames.txt` («ключ имя»), `first/last/phone.txt` (профиль), `myaddr.txt`, `dht_on.txt`, `mic_mute.txt`, `links.txt`, `profanity.txt` («1» = лексика разрешена; **дефолт** (нет файла) = разрешена, фильтр нецензуры выключен — ложные срабатывания; «0» = фильтр включён), `relay.txt` (URL ретранслятора, пусто = выключен).
 **История чатов — в `chats.json`** (`SavedLine`/`SavedChat`, JSON-сериализация `ChatLine`; в memory — `CHAT_HISTORY_MAX = 300`, на диск пишется всё). Загружается при старте, persists при изменении чатов (`storage.rs`).
 
 ## Ретранслятор (гибрид P2P + relay)
@@ -80,7 +81,10 @@ docs/design/          GPT_DESIGN_SPEC.md (источник истины), DECISI
 - Android: `android/build-apk.sh` (нужны ANDROID_HOME/NDK 27, build-tools 35; подпись debug-кейстом). minSdk 26 (AAudio). `Makefile`: `make apk`, `make install`, `make run`, `make logs`, `make wifi`.
 - Android на реальном устройстве проверен (2026-12-16, Nothing Phone P2131D000753, Adreno 642L): APK рендерит UI через wgpu/Vulkan, QUIC :4433, AAudio микрофон/динамик, compact-оболочка (rail + burger + chat-SCREEN с composer/QR/⋮), discovery находит пиров. Старые gralloc/Adreno-ошибки не воспроизводятся. Логи — `adb logcat -s meshcall` (cfg-gated `logcat::Writer` в `lib.rs`, tracing → `__android_log_write`; десктопный путь не тронут).
 
-## Текущее состояние (2026-12-16)
+## Текущее состояние (2026-12-17)
+- 2026-12-17: **Этап 0 редизайна** — нижняя навигация 4 вкладки (Чаты/Звонки/Контакты/Настройки) в compact-shell, 48 dp, активная cyan `C_PRIMARY`, `Message::BottomTabSelected` (089c3a6).
+- 2026-12-17: **Android edge-to-edge insets** (d9f2de3): window-оптический opt-out не сработал — мост реальных инсетов DecorView → JNI → `App.insets` → отступы шапки/нижней панели; `adjustResize` под IME окно не ресайзит — форвардим `Type.ime`, композер поднимается над клавиатурой (`ime_inset`). Проверено на Nothing Phone: контент с y≈160, композер НАД клавиатурой, IME-регрессия TESTIME. Детали — `docs/design/DECISIONS.md`.
+- 2026-12-17: **Фильтр нецензурной лексики выключен по умолчанию** (7f577e0, ложные срабатывания); тумблер остался в Настройках → Контент («0» в `profanity.txt` = фильтр включён). Фильтр имён (`name_blocked`) не тронут.
 - Редизайн по GPT_DESIGN_SPEC завершён и проверен на Xvfb; решения и отклонения iced-0.14 — в `docs/design/DECISIONS.md`.
 - `lib.rs` разбит на модули (UI — `ui/`), поведение сохранено; `cargo check`, `cargo test` (8 тестов), release-сборка проходят.
 - Неиспользуемая зависимость `futures` удалена.
