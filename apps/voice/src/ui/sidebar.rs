@@ -381,21 +381,27 @@ pub(crate) fn new_chat_panel(app: &App, s: f32) -> Element<'_, Message> {
             .into()
     };
     let join_row = row![
-        styled_input(text_input("Код чата…", &app.group_code))
-            .on_input(Message::GroupCodeChanged)
-            .on_submit(Message::JoinGroup)
-            .size(px(13.0, s))
-            .width(Fill),
+        tracked_input(
+            styled_input(text_input("Код чата…", &app.group_code))
+                .on_input(Message::GroupCodeChanged)
+                .on_submit(Message::JoinGroup)
+                .size(px(13.0, s))
+                .width(Fill),
+            FocusedFieldKind::GroupCode,
+        ),
         util_button("Войти", Message::JoinGroup, s),
     ]
     .spacing(px(6.0, s))
     .align_y(Alignment::Center);
     let connect_row = row![
-        styled_input(text_input("Ссылка-приглашение…", &app.connect_draft))
-            .on_input(Message::ConnectChanged)
-            .on_submit(Message::ConnectInvite)
-            .size(px(13.0, s))
-            .width(Fill),
+        tracked_input(
+            styled_input(text_input("Ссылка-приглашение…", &app.connect_draft))
+                .on_input(Message::ConnectChanged)
+                .on_submit(Message::ConnectInvite)
+                .size(px(13.0, s))
+                .width(Fill),
+            FocusedFieldKind::ConnectDraft,
+        ),
         util_button("Подключить", Message::ConnectInvite, s),
     ]
     .spacing(px(6.0, s))
@@ -476,21 +482,24 @@ pub(crate) fn chat_list_panel(app: &App, s: f32, width: Pixels) -> Element<'_, M
     let search = container(
         row![
             icon(ICON_SEARCH, 16.0, s),
-            text_input("Поиск чатов и людей…", &app.search_query)
-                .on_input(Message::SearchChanged)
-                .padding(if touch { [12.0 * s, 8.0 * s] } else { [9.0 * s, 8.0 * s] })
-                .size(px(if touch { 14.0 } else { 13.0 }, s))
-                .width(Fill)
-                .style(move |_theme: &Theme, _status: text_input::Status| {
-                    iced::widget::text_input::Style {
-                        background: Background::Color(Color::TRANSPARENT),
-                        border: Border::default(),
-                        icon: C_MUTED,
-                        placeholder: C_MUTED,
-                        value: C_TEXT,
-                        selection: C_PRIMARY,
-                    }
-                }),
+            tracked_input(
+                text_input("Поиск чатов и людей…", &app.search_query)
+                    .on_input(Message::SearchChanged)
+                    .padding(if touch { [12.0 * s, 8.0 * s] } else { [9.0 * s, 8.0 * s] })
+                    .size(px(if touch { 14.0 } else { 13.0 }, s))
+                    .width(Fill)
+                    .style(move |_theme: &Theme, _status: text_input::Status| {
+                        iced::widget::text_input::Style {
+                            background: Background::Color(Color::TRANSPARENT),
+                            border: Border::default(),
+                            icon: C_MUTED,
+                            placeholder: C_MUTED,
+                            value: C_TEXT,
+                            selection: C_PRIMARY,
+                        }
+                    }),
+                FocusedFieldKind::Search,
+            ),
         ]
         .spacing(px(6.0, s))
         .align_y(Alignment::Center)

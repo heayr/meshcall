@@ -3,6 +3,7 @@
 //! в одну колонку, кнопки — на всю ширину.
 
 use crate::*;
+use mc_protocol::VerificationLevel;
 use super::theme::*;
 use super::widgets::*;
 use super::shell::ime_inset;
@@ -182,11 +183,14 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
 
     // ─── Профиль: ник ───
     let nick_row = row![
-        styled_input(text_input("Твой ник…", &app.name_draft))
-            .on_input(Message::NameChanged)
-            .on_submit(Message::SaveName)
-            .size(px(14.0, s))
-            .width(Fill),
+        tracked_input(
+            styled_input(text_input("Твой ник…", &app.name_draft))
+                .on_input(Message::NameChanged)
+                .on_submit(Message::SaveName)
+                .size(px(14.0, s))
+                .width(Fill),
+            FocusedFieldKind::Name,
+        ),
         primary_button(
             "Сохранить",
             if app.name_draft.trim().is_empty() {
@@ -204,36 +208,68 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
     // ─── Профиль: публичные данные (на compact — столбиком) ───
     let fields_el: Element<'_, Message> = if compact {
         column![
-            styled_input(text_input("Имя…", &app.first_draft))
-                .on_input(Message::FirstChanged)
-                .size(px(14.0, s))
-                .width(Fill),
-            styled_input(text_input("Фамилия…", &app.last_draft))
-                .on_input(Message::LastChanged)
-                .size(px(14.0, s))
-                .width(Fill),
-            styled_input(text_input("Телефон…", &app.phone_draft))
-                .on_input(Message::PhoneChanged)
-                .size(px(14.0, s))
-                .width(Fill),
+            tracked_input(
+                styled_input(text_input("Имя…", &app.first_draft))
+                    .on_input(Message::FirstChanged)
+                    .size(px(14.0, s))
+                    .width(Fill),
+                FocusedFieldKind::First,
+            ),
+            tracked_input(
+                styled_input(text_input("Фамилия…", &app.last_draft))
+                    .on_input(Message::LastChanged)
+                    .size(px(14.0, s))
+                    .width(Fill),
+                FocusedFieldKind::Last,
+            ),
+            tracked_input(
+                styled_input(text_input("Телефон…", &app.phone_draft))
+                    .on_input(Message::PhoneChanged)
+                    .size(px(14.0, s))
+                    .width(Fill),
+                FocusedFieldKind::Phone,
+            ),
+            tracked_input(
+                styled_input(text_input("Email (задел)…", &app.email_draft))
+                    .on_input(Message::EmailChanged)
+                    .size(px(14.0, s))
+                    .width(Fill),
+                FocusedFieldKind::Email,
+            ),
         ]
         .spacing(px(8.0, s))
         .width(Fill)
         .into()
     } else {
         row![
-            styled_input(text_input("Имя…", &app.first_draft))
-                .on_input(Message::FirstChanged)
-                .size(px(14.0, s))
-                .width(Fill),
-            styled_input(text_input("Фамилия…", &app.last_draft))
-                .on_input(Message::LastChanged)
-                .size(px(14.0, s))
-                .width(Fill),
-            styled_input(text_input("Телефон…", &app.phone_draft))
-                .on_input(Message::PhoneChanged)
-                .size(px(14.0, s))
-                .width(Fill),
+            tracked_input(
+                styled_input(text_input("Имя…", &app.first_draft))
+                    .on_input(Message::FirstChanged)
+                    .size(px(14.0, s))
+                    .width(Fill),
+                FocusedFieldKind::First,
+            ),
+            tracked_input(
+                styled_input(text_input("Фамилия…", &app.last_draft))
+                    .on_input(Message::LastChanged)
+                    .size(px(14.0, s))
+                    .width(Fill),
+                FocusedFieldKind::Last,
+            ),
+            tracked_input(
+                styled_input(text_input("Телефон…", &app.phone_draft))
+                    .on_input(Message::PhoneChanged)
+                    .size(px(14.0, s))
+                    .width(Fill),
+                FocusedFieldKind::Phone,
+            ),
+            tracked_input(
+                styled_input(text_input("Email (задел)…", &app.email_draft))
+                    .on_input(Message::EmailChanged)
+                    .size(px(14.0, s))
+                    .width(Fill),
+                FocusedFieldKind::Email,
+            ),
         ]
         .spacing(px(8.0, s))
         .align_y(Alignment::Center)
@@ -270,15 +306,17 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
     };
     let founder_color = if app.my_founder { C_SUCCESS } else { C_MUTED };
 
-    let founder_login: Element<'_, Message> = styled_input(
-        text_input("Секрет основателя…", &app.founder_secret_draft)
-            .on_input(Message::FounderSecretChanged)
-            .on_submit(Message::FounderLogin)
-            .secure(true),
-    )
-    .size(px(14.0, s))
-    .width(Fill)
-    .into();
+    let founder_login: Element<'_, Message> = tracked_input(
+        styled_input(
+            text_input("Секрет основателя…", &app.founder_secret_draft)
+                .on_input(Message::FounderSecretChanged)
+                .on_submit(Message::FounderLogin)
+                .secure(true),
+        )
+        .size(px(14.0, s))
+        .width(Fill),
+        FocusedFieldKind::FounderSecret,
+    );
 
     let id_block: Element<'_, Message> = if compact {
         let mut col: Vec<Element<'_, Message>> = vec![
@@ -338,11 +376,14 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
 
     // ─── Сеть: адрес и DHT ───
     let addr_row = row![
-        styled_input(text_input("Мой адрес (host:port)…", &app.my_addr_draft))
-            .on_input(Message::MyAddrChanged)
-            .on_submit(Message::MyAddrSave)
-            .size(px(14.0, s))
-            .width(Fill),
+        tracked_input(
+            styled_input(text_input("Мой адрес (host:port)…", &app.my_addr_draft))
+                .on_input(Message::MyAddrChanged)
+                .on_submit(Message::MyAddrSave)
+                .size(px(14.0, s))
+                .width(Fill),
+            FocusedFieldKind::MyAddr,
+        ),
         primary_button(
             "Сохранить",
             if app.my_addr_draft.trim().is_empty() {
@@ -357,11 +398,14 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
     .align_y(Alignment::Center)
     .width(Fill);
 
-    let dht_input = styled_input(text_input("Bootstrap-узел (host:port)…", &app.dht_boot_draft))
-        .on_input(Message::DhtBootChanged)
-        .on_submit(Message::ToggleDht)
-        .size(px(14.0, s))
-        .width(Fill);
+    let dht_input = tracked_input(
+        styled_input(text_input("Bootstrap-узел (host:port)…", &app.dht_boot_draft))
+            .on_input(Message::DhtBootChanged)
+            .on_submit(Message::ToggleDht)
+            .size(px(14.0, s))
+            .width(Fill),
+        FocusedFieldKind::DhtBoot,
+    );
     let dht_btn_label = if app.dht_on { "DHT включён" } else { "Включить DHT" };
     let dht_btn_msg = if app.dht_on { None } else { Some(Message::ToggleDht) };
     let dht_row: Element<'_, Message> = if compact {
@@ -563,23 +607,27 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
     let recovery_body = card(
         vec![
             field_label("КОЗЫРЁК ВОССТАНОВЛЕНИЯ", s),
-            styled_input(
-                text_input("Пароль для шифрования копии…", &app.recover_pass)
-                    .on_input(Message::RecoverPassChanged)
-                    .secure(true),
-            )
-            .size(px(14.0, s))
-            .width(Fill)
-            .into(),
+            tracked_input(
+                styled_input(
+                    text_input("Пароль для шифрования копии…", &app.recover_pass)
+                        .on_input(Message::RecoverPassChanged)
+                        .secure(true),
+                )
+                .size(px(14.0, s))
+                .width(Fill),
+                FocusedFieldKind::RecoverPass,
+            ),
             rec_buttons.into(),
             field_label("КОД ВОССТАНОВЛЕНИЯ", s),
-            styled_input(
-                text_input("mc1:… (вставь код для импорта)", &app.recover_code)
-                    .on_input(Message::RecoverCodeChanged),
-            )
-            .size(px(14.0, s))
-            .width(Fill)
-            .into(),
+            tracked_input(
+                styled_input(
+                    text_input("mc1:… (вставь код для импорта)", &app.recover_code)
+                        .on_input(Message::RecoverCodeChanged),
+                )
+                .size(px(14.0, s))
+                .width(Fill),
+                FocusedFieldKind::RecoverCode,
+            ),
             hint_text(
                 "Экспорт шифрует ключ паролем и выдаёт код mc1:…. Импорт заменяет текущую личность — сохрани код в надёжном месте.",
                 s,
@@ -595,6 +643,86 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
         "Профиль",
         "Имя, фамилия и телефон передаются в сети через Hello",
         profile_body,
+        s,
+        compact,
+    ));
+
+    // ─── Верификация ───
+    let level_text = match VerificationLevel::from_u8(app.verification_level) {
+        VerificationLevel::None => "не верифицирован".to_string(),
+        VerificationLevel::User => "уровень 1 — пользователь".to_string(),
+        VerificationLevel::Moderator => "уровень 2 — модератор".to_string(),
+    };
+    let level_color = match app.verification_level {
+        0 => C_MUTED,
+        1 => C_SUCCESS,
+        2 => C_PRIMARY,
+        _ => C_MUTED,
+    };
+    let verify_btn = if app.verification_level >= 2 {
+        // Модератор может верифицировать других
+        let mut verify_col: Vec<Element<'_, Message>> = vec![
+            field_label("ВЕРИФИКАЦИЯ ДРУГОГО ПОЛЬЗОВАТЕЛЯ", s),
+            tracked_input(
+                styled_input(
+                    text_input("Peer ID (hex, 64 симв.)…", &app.verify_target_draft)
+                        .on_input(Message::VerifyTargetChanged)
+                        .size(px(14.0, s))
+                        .width(Fill),
+                ),
+                FocusedFieldKind::VerifyTarget,
+            ),
+            row![
+                ghost_button("Уровень 1 (пользователь)", Message::VerifyLevelSelected(1), s),
+                ghost_button("Уровень 2 (модератор)", Message::VerifyLevelSelected(2), s),
+            ]
+            .spacing(px(8.0, s))
+            .width(Fill)
+            .into(),
+            primary_button_wide(
+                "Верифицировать",
+                if app.verify_target_draft.len() == 64 && app.verify_level > 0 {
+                    Some(Message::DoVerifyUser)
+                } else {
+                    None
+                },
+                s,
+            ),
+        ];
+        if let Some(status) = &app.verification_status {
+            verify_col.push(hint_text(status, s));
+        }
+        Column::from_vec(verify_col).spacing(px(8.0, s)).width(Fill).into()
+    } else {
+        Column::from_vec(vec![
+            field_label("СВОЙ УРОВЕНЬ ВЕРИФИКАЦИИ", s),
+            row![
+                text(level_text)
+                    .size(px(14.5, s))
+                    .color(level_color)
+                    .font(F_SEMIBOLD)
+                    .width(Fill),
+                secondary_button_wide("Проверить уровень", Message::CheckMyVerification, s),
+            ]
+            .spacing(px(8.0, s))
+            .align_y(Alignment::Center)
+            .width(Fill)
+            .into(),
+            hint_text(
+                "Верификация выдаётся основателем VPS. Уровень 1 — пользователь, уровень 2 — модератор (может верифицировать других до уровня 1).",
+                s,
+            ),
+        ])
+        .spacing(px(8.0, s))
+        .width(Fill)
+        .into()
+    };
+    let verification_body = card(vec![verify_btn], s, compact);
+
+    blocks.push(group(
+        "Верификация",
+        "Подтверждение аккаунта основателем VPS",
+        verification_body,
         s,
         compact,
     ));

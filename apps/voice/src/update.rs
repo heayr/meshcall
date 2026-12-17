@@ -9,6 +9,7 @@ use mc_protocol::{illicit, links, profanity};
 
 pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
     // Персист: чаты пишем на диск только при изменениях, переписки.
+    // FocusedField не считается изменением чатов — это трекинг поля ввода в Settings.
     let dirty = matches!(
         &msg,
         Message::Send
@@ -19,11 +20,41 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             // Отправка по кнопке «готово» на Android-клавиатуре.
             | Message::ImeEvent(crate::ime_bridge::ImeEvent::EditorAction(2 | 6 | 7))
     );
+    let prev_screen = app.screen;
     let task = update_inner(app, msg);
+    // Смена экрана → поля перестроены, старый фокус протух: сброс.
+    // Новый фокус FocusTracker опубликует при следующем тапе.
+    if app.screen != prev_screen {
+        app.focused_field = FocusedFieldKind::None;
+    }
     if dirty {
         persist_chats(app);
     }
     task
+}
+
+/// Цель IME: в какую строку пишутся коммиты/бэкспейсы Android JNI-моста.
+/// FocusTracker при тапе публикует Message::FocusedField(kind); без фокуса
+/// (None) и в композере — приложение (app.input).
+fn ime_target_mut(app: &mut App) -> &mut String {
+    match app.focused_field {
+        FocusedFieldKind::None | FocusedFieldKind::Composer => &mut app.input,
+        FocusedFieldKind::Name => &mut app.name_draft,
+        FocusedFieldKind::First => &mut app.first_draft,
+        FocusedFieldKind::Last => &mut app.last_draft,
+        FocusedFieldKind::Phone => &mut app.phone_draft,
+        FocusedFieldKind::Email => &mut app.email_draft,
+        FocusedFieldKind::GroupCode => &mut app.group_code,
+        FocusedFieldKind::ConnectDraft => &mut app.connect_draft,
+        FocusedFieldKind::MyAddr => &mut app.my_addr_draft,
+        FocusedFieldKind::RecoverPass => &mut app.recover_pass,
+        FocusedFieldKind::RecoverCode => &mut app.recover_code,
+        FocusedFieldKind::DhtBoot => &mut app.dht_boot_draft,
+        FocusedFieldKind::Search => &mut app.search_query,
+        FocusedFieldKind::FounderSecret => &mut app.founder_secret_draft,
+        FocusedFieldKind::VerifyTarget => &mut app.verify_target_draft,
+        FocusedFieldKind::Rename => &mut app.rename_draft,
+    }
 }
 
 /// Начать исходящий звонок (голос или видео): Ring/VideoRing + ожидание ответа.
@@ -86,6 +117,10 @@ fn handle_incoming_ring(app: &mut App, from: PeerId, video: bool) {
 
 fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
     match msg {
+        Message::FocusedField(kind) => {
+            app.focused_field = kind;
+            iced::Task::none()
+        }
         Message::BottomTabSelected(tab_index) => {
             // Запоминаем экран до перехода — системная «Назад» из Настроек
             // вернётся сюда.
@@ -103,34 +138,97 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
             }
             iced::Task::none()
         }
+        Message::CheckMyVerification => {
+            if let Some(tx) = &app.mesh.relay_tx {
+                if tx.try_send(mc_relay::RelayCtl::CheckMyVerification).is_err() {
+                    app.toast("ретранслятор перегружен — повторите");
+                }
+            } else {
+                app.toast("ретранслятор выключен — проверка невозможна");
+            }
+            iced::Task::none()
+        }
+        Message::VerifyTargetChanged(s) => {
+            app.verify_target_draft = s;
+            iced::Task::none()
+        }
+        Message::VerifyLevelSelected(level) => {
+            app.verify_level = level;
+            iced::Task::none()
+        }
+        Message::DoVerifyUser => {
+            let target = match PeerId::from_hex(&app.verify_target_draft) {
+                Some(id) => id,
+                None => {
+                    app.toast("неверный формат Peer ID (нужно 64 hex-символа)");
+                    return iced::Task::none();
+                }
+            };
+            if let Some(tx) = &app.mesh.relay_tx {
+                if tx
+                    .try_send(mc_relay::RelayCtl::VerifyUser { target, level: app.verify_level })
+                    .is_err()
+                {
+                    app.toast("ретранслятор перегружен — повторите");
+                }
+            } else {
+                app.toast("ретранслятор выключен — верификация невозможна");
+            }
+            iced::Task::none()
+        }
         // Android IME (JNI-мост): Gboard шлёт текст через MeshInputConnection →
         // nativeCommitText/nativeDeleteSurrounding/nativeEditorAction → шина IME_EVENTS
         // → subscription → сюда. winit TextEvent-путь на Android мёртв (IME не идёт
         // в нативную очередь ввода), JNI — единственный живой канал.
         Message::ImeEvent(e) => match e {
             crate::ime_bridge::ImeEvent::Commit(s) => {
-                app.input.push_str(&s);
+                ime_target_mut(app).push_str(&s);
                 iced::Task::none()
             }
             crate::ime_bridge::ImeEvent::Delete { before, after } => {
                 // Курсор всегда в конце строки (MeshEdit не держит текст, IME не
                 // отслеживает позицию): before/after — UTF-16 единицы с хвоста.
                 let _ = after;
-                let mut units: Vec<u16> = app.input.encode_utf16().collect();
+                let target = ime_target_mut(app);
+                let mut units: Vec<u16> = target.encode_utf16().collect();
                 let n = (before.max(0) as usize).min(units.len());
                 units.truncate(units.len() - n);
-                app.input = String::from_utf16_lossy(&units);
+                *target = String::from_utf16_lossy(&units);
                 iced::Task::none()
             }
             // EditorInfo: DONE=2, GO=6, SEND=7 — кнопка «отправить» на клавиатуре.
             crate::ime_bridge::ImeEvent::EditorAction(action) => {
                 if matches!(action, 2 | 6 | 7) {
-                    update_inner(app, Message::Send)
+                    // Send только из композера. В остальных полях «готово» —
+                    // no-op: фокус остаётся, следующий ввод правит то же поле.
+                    if matches!(
+                        app.focused_field,
+                        FocusedFieldKind::None | FocusedFieldKind::Composer
+                    ) {
+                        update_inner(app, Message::Send)
+                    } else {
+                        iced::Task::none()
+                    }
                 } else {
                     iced::Task::none()
                 }
             }
         },
+        // Android: итог диалога RECORD_AUDIO (perm_bridge → subscription).
+        // Выдано — перезапускаем захват (на старте без пермишена микрофон
+        // открыть было нельзя; setup его не блокирует). Отказано — только лог:
+        // микрофон по дефолту выключен, пользователь включает сам.
+        Message::MicPermissionResult(granted) => {
+            if granted {
+                match app.mesh.audio.restart_capture() {
+                    Ok(()) => tracing::info!("микрофон перезапущен после выдачи пермишена"),
+                    Err(e) => tracing::warn!("захват после пермишена не поднялся: {e:#}"),
+                }
+            } else {
+                tracing::warn!("RECORD_AUDIO не выдан — микрофон недоступен");
+            }
+            iced::Task::none()
+        }
         Message::InputChanged(s) => {
             app.input = s;
             iced::Task::none()
@@ -706,6 +804,10 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
             app.phone_draft = s;
             iced::Task::none()
         }
+        Message::EmailChanged(s) => {
+            app.email_draft = s;
+            iced::Task::none()
+        }
         Message::SaveProfile => {
             let profile = Profile {
                 first: app.first_draft.trim().to_string(),
@@ -715,6 +817,8 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
             save_device("first.txt", Some(&profile.first));
             save_device("last.txt", Some(&profile.last));
             save_device("phone.txt", Some(&profile.phone));
+            // Email — только локально (email.txt), в wire не ходит.
+            save_device("email.txt", Some(app.email_draft.trim()));
             *app.mesh.profile.lock().unwrap() = Some(profile.clone());
             // Свежий hello всем онлайн — профиль видят все, кто на связи.
             app.mesh.resend_hellos();
@@ -1153,6 +1257,9 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                     app.my_founder = ok || app.mesh.is_me_founder();
                     if ok {
                         app.founder_secret_draft.clear();
+                        // Основатель = уровень 2 (relay записал это в свой
+                        // реестр при успешной авторизации).
+                        app.verification_level = 2;
                     }
                     app.chat_mut().push(ChatLine {
                         who: "система".into(),
@@ -1254,6 +1361,16 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                     if !app.muted {
                         app.mic_level = level;
                     }
+                }
+                MeshEvent::VerificationResult { target, level, success, reason } => {
+                    app.verification_status = if success {
+                        Some(format!("пользователь {} верифицирован как уровень {}", short_id(target), level))
+                    } else {
+                        reason.clone().or_else(|| Some(format!("верификация {} не удалась", short_id(target))))
+                    };
+                }
+                MeshEvent::MyVerification { level } => {
+                    app.verification_level = level;
                 }
             }
             iced::Task::none()

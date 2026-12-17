@@ -584,9 +584,24 @@ pub(crate) async fn setup(args: Args) -> Result<Mesh> {
     if spk_req.is_some() && spk_eff.is_none() {
         tracing::warn!("динамики '{:?}' недоступны — дефолт", spk_req);
     }
-    let capture =
-        mc_audio::spawn_capture_with_device(pkt_tx.clone(), mute.clone(), Some(level_tx.clone()), mic_eff.clone())
-            .context("микрофон (захват)")?;
+    let capture = match mc_audio::spawn_capture_with_device(
+        pkt_tx.clone(),
+        mute.clone(),
+        Some(level_tx.clone()),
+        mic_eff.clone(),
+    ) {
+        Ok(s) => Some(s),
+        // Android: RECORD_AUDIO мог ещё не быть выдан — диалог показывается
+        // асинхронно (lib.rs::ensure_mic_permission), а захват поднимется
+        // после выдачи через Message::MicPermissionResult → restart_capture().
+        // Старт приложения не должен блокироваться/падать без микрофона
+        // (микрофон по дефолту и так выключен — пользователь включает сам).
+        Err(e) if cfg!(target_os = "android") => {
+            tracing::warn!("микрофон недоступен ({e}) — перезапуск после выдачи пермишена");
+            None
+        }
+        Err(e) => return Err(e.context("микрофон (захват)")),
+    };
     let (out_tx, out_rx) = mpsc::channel::<Vec<f32>>(64);
     let output =
         mc_audio::spawn_output_with_device(out_rx, spk_eff.clone()).context("динамики (воспроизведение)")?;

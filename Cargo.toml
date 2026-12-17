@@ -37,7 +37,9 @@ base64 = "0.22"
 # встроенного шрифта текст не рендерится вообще. Обоснование — фикс Android.
 # image: бренд-логотип Meshcall в сайдбаре/drawer (assets/icon.png) —
 # GPT_DESIGN_SPEC §8, требует PNG-кодек.
-iced = { version = "0.14", features = ["tokio", "fira-sans", "image"] }
+# advanced: пустой feature-флаг — открывает iced::advanced (Widget/Tree/Shell)
+# для кастомного виджета FocusTracker (IME-роутинг). Ни deps, ни кода.
+iced = { version = "0.14", features = ["tokio", "fira-sans", "image", "advanced"] }
 
 [patch.crates-io]
 # Фикс Android: iced_winit 0.14.1 безусловно использует

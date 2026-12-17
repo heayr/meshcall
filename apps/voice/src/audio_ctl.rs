@@ -24,8 +24,11 @@ pub(crate) struct AudioCtl {
 }
 
 impl AudioCtl {
+    /// `capture: None` — микрофон не открыт (например, Android без
+    /// RECORD_AUDIO): приложение стартует, захват поднимется позже
+    /// через `restart_capture()` после выдачи пермишена.
     pub(crate) fn new(
-        capture: Stream,
+        capture: Option<Stream>,
         output: Stream,
         mic_device: Option<String>,
         spk_device: Option<String>,
@@ -35,7 +38,7 @@ impl AudioCtl {
         level_tx: mpsc::Sender<f32>,
     ) -> Self {
         Self {
-            capture: Arc::new(Mutex::new(Some(capture))),
+            capture: Arc::new(Mutex::new(capture)),
             output: Arc::new(Mutex::new(Some(output))),
             mic_device: Arc::new(Mutex::new(mic_device)),
             spk_device: Arc::new(Mutex::new(spk_device)),
@@ -44,6 +47,22 @@ impl AudioCtl {
             mute,
             level_tx,
         }
+    }
+
+    /// Перезапуск захвата (Android: после выдачи RECORD_AUDIO — на старте без
+    /// пермишена микрофон открыть было нельзя). Старый стрим дропается ПЕРЕД
+    /// открытием нового; устройство — сохранённое (`mic_device`).
+    pub(crate) fn restart_capture(&self) -> Result<()> {
+        drop(self.capture.lock().unwrap().take()); // освобождаем устройство
+        let stream = mc_audio::spawn_capture_with_device(
+            self.pkt_tx.clone(),
+            self.mute.clone(),
+            Some(self.level_tx.clone()),
+            self.mic_device.lock().unwrap().clone(),
+        )
+        .context("захват (после пермишена)")?;
+        *self.capture.lock().unwrap() = Some(stream);
+        Ok(())
     }
 
     /// Сменить микрофон: старый стрим дропается ПЕРЕД открытием нового

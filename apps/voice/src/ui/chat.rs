@@ -352,11 +352,14 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
         Some(
             container(
                 row![
-                    styled_input(text_input("Название чата…", &app.rename_draft))
-                        .on_input(Message::RenameChanged)
-                        .on_submit(Message::SaveRename)
-                        .size(px(13.0, s))
-                        .width(Fill),
+                    tracked_input(
+                        styled_input(text_input("Название чата…", &app.rename_draft))
+                            .on_input(Message::RenameChanged)
+                            .on_submit(Message::SaveRename)
+                            .size(px(13.0, s))
+                            .width(Fill),
+                        FocusedFieldKind::Rename,
+                    ),
                     ghost_button("Сохранить", Message::SaveRename, s),
                     ghost_button("Отмена", Message::CancelRename, s),
                 ]
@@ -491,7 +494,8 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
 
     // Системный чат доступен только для чтения.
     if chat_id.has_qr() {
-        let field = text_input("Написать сообщение…", &app.input)
+        let field = tracked_input(
+            text_input("Написать сообщение…", &app.input)
             .on_input(Message::InputChanged)
             .on_submit(Message::Send)
             .padding(if compact {
@@ -520,7 +524,9 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
                     value: C_TEXT,
                     selection: C_PRIMARY,
                 }
-            });
+            }),
+            FocusedFieldKind::Composer,
+        );
 
         // Telegram-style: одна круглая кнопка справа. Пустое поле — микрофон,
         // есть текст — отправка (accent-круг).

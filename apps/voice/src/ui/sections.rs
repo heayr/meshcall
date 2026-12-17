@@ -588,23 +588,26 @@ pub(crate) fn chats_screen(app: &App, s: f32) -> Element<'_, Message> {
     let search = container(
         row![
             icon(ICON_SEARCH, 16.0, s),
-            text_input("Поиск…", &app.search_query)
-                .on_input(Message::SearchChanged)
-                .size(px(14.0, s))
-                .padding([0.0, 0.0])
-                .width(Fill)
-                .style(
-                    move |_theme: &Theme, _status: text_input::Status| {
-                        text_input::Style {
-                            background: Background::Color(Color::TRANSPARENT),
-                            border: Border::default(),
-                            icon: C_MUTED,
-                            placeholder: C_MUTED,
-                            value: C_TEXT,
-                            selection: C_PRIMARY,
-                        }
-                    },
-                ),
+            tracked_input(
+                text_input("Поиск…", &app.search_query)
+                    .on_input(Message::SearchChanged)
+                    .size(px(14.0, s))
+                    .padding([0.0, 0.0])
+                    .width(Fill)
+                    .style(
+                        move |_theme: &Theme, _status: text_input::Status| {
+                            text_input::Style {
+                                background: Background::Color(Color::TRANSPARENT),
+                                border: Border::default(),
+                                icon: C_MUTED,
+                                placeholder: C_MUTED,
+                                value: C_TEXT,
+                                selection: C_PRIMARY,
+                            }
+                        },
+                    ),
+                FocusedFieldKind::Search,
+            ),
         ]
         .spacing(px(10.0, s))
         .align_y(Alignment::Center)

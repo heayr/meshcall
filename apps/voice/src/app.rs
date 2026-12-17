@@ -179,6 +179,12 @@ pub(crate) struct App {
     pub(crate) my_addr: Option<String>,
     /// черновик «Мой адрес» в настройках
     pub(crate) my_addr_draft: String,
+    /// черновик email (задел на будущее регистрации по почте)
+    pub(crate) email_draft: String,
+    /// черновик Peer ID для верификации другого пользователя
+    pub(crate) verify_target_draft: String,
+    /// выбранный уровень для верификации (1 или 2)
+    pub(crate) verify_level: u8,
     /// мы основатель (валидный vouche от root-ключа VPS) — ✅ на своих строках
     pub(crate) my_founder: bool,
     /// черновик секрета «входа основателя» (Настройки → Профиль)
@@ -241,6 +247,12 @@ pub(crate) struct App {
     pub(crate) prev_screen: Screen,
     /// Инлайн-панель «Новый чат» в колонке чатов открыта.
     pub(crate) new_chat_open: bool,
+    /// Какое поле ввода в фокусе (для маршрутизации IME-коммитов в Settings).
+    pub(crate) focused_field: FocusedFieldKind,
+    /// Собственный уровень верификации (0 = не верифицирован, 1 = пользователь, 2 = модератор).
+    pub(crate) verification_level: u8,
+    /// Статус последней попытки верификации (сообщение об ошибке или успех).
+    pub(crate) verification_status: Option<String>,
 }
 
 /// Масштаб интерфейса: читается из ui_scale.txt, clamp 0.75..=2.0.
@@ -425,10 +437,11 @@ pub(crate) enum Message {
     ScaleDown,
     ScaleReset,
     ScaleSet(f32),
-    /// Публичный профиль: черновики имя/фамилия/телефон + сохранение.
+    /// Публичный профиль: черновики имя/фамилия/телефон/email + сохранение.
     FirstChanged(String),
     LastChanged(String),
     PhoneChanged(String),
+    EmailChanged(String),
     SaveProfile,
     /// Переименование чата: открыть инлайн-поле / черновик / сохранить.
     OpenRename,
@@ -440,9 +453,46 @@ pub(crate) enum Message {
     /// DHT: черновик bootstrap-узла + включение (односторонее за сессию).
     DhtBootChanged(String),
     ImeEvent(ImeEvent),
+    /// Android: итог диалога RECORD_AUDIO (JNI-мост perm_bridge). true —
+    /// перезапуск захвата; false — только лог (микрофон по дефолту выключен).
+    MicPermissionResult(bool),
     ToggleDht,
+    /// Запрос уровня верификации своего аккаунта (отправляется на relay).
+    CheckMyVerification,
+    /// Черновик Peer ID для верификации.
+    VerifyTargetChanged(String),
+    /// Выбран уровень для верификации другого пользователя.
+    VerifyLevelSelected(u8),
+    /// Отправить запрос верификации на relay.
+    DoVerifyUser,
     /// Смена нижнего таба навигации (Telegram-style).
     BottomTabSelected(usize),
+    /// Какое поле ввода в фокусе (для маршрутизации IME-коммитов в Settings).
+    /// Используется вместо вечного записи в app.input, чтобы письма от Gboard/клавиатуры
+    /// попадали в нужное настройка-поле, а не всегда в композитор чатов.
+    FocusedField(FocusedFieldKind),
+}
+
+/// Какой тип поля в фокусе.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum FocusedFieldKind {
+    None,
+    Name,          // name_draft
+    First,         // first_draft
+    Last,          // last_draft
+    Phone,         // phone_draft
+    Email,         // email_draft
+    GroupCode,     // group_code
+    ConnectDraft,  // connect_draft
+    MyAddr,        // my_addr_draft
+    RecoverPass,   // recover_pass
+    RecoverCode,   // recover_code
+    DhtBoot,       // dht_boot_draft
+    Search,        // search_query
+    FounderSecret, // founder_secret_draft
+    VerifyTarget,  // verify_target_draft
+    Rename,        // rename_draft
+    Composer,      // input (композер чата)
 }
 
 impl App {
@@ -497,6 +547,8 @@ impl App {
             founder_secret_draft: String::new(),
             input: String::new(),
             muted: my_muted,
+            focused_field: FocusedFieldKind::None,
+            verification_level: 0,
             call: None,
             calling: None,
             incoming: None,
@@ -534,6 +586,7 @@ impl App {
             win_size: Size::new(960.0, 800.0),
             prev_screen: Screen::Chats,
             new_chat_open: false,
+            verification_status: None,
             chat_names: load_chat_names(),
             rename_open: false,
             rename_draft: String::new(),
@@ -541,6 +594,9 @@ impl App {
             first_draft: read_saved_device("first.txt").unwrap_or_default(),
             last_draft: read_saved_device("last.txt").unwrap_or_default(),
             phone_draft: read_saved_device("phone.txt").unwrap_or_default(),
+            email_draft: read_saved_device("email.txt").unwrap_or_default(),
+            verify_target_draft: String::new(),
+            verify_level: 0,
             dht_boot_draft: String::new(),
             dht_on: read_saved_device("dht_on.txt").is_some_and(|s| s == "1"),
         }

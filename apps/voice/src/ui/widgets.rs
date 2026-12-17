@@ -6,8 +6,13 @@ use iced::widget::{
     button, center, container, rule, space, svg, text, toggler, Svg,
 };
 use iced::widget::image::Handle;
+use iced::advanced::widget::{Operation, Tree};
+use iced::advanced::{layout, mouse, overlay, renderer, Clipboard, Layout, Shell, Widget};
+use iced::event::Event;
+use iced::touch;
 use iced::{
-    Background, Border, Color, Element, Fill, Pixels, Theme,
+    Background, Border, Color, Element, Fill, Length, Pixels, Rectangle, Renderer, Size, Theme,
+    Vector,
 };
 use std::sync::{Mutex, OnceLock};
 
@@ -484,6 +489,166 @@ pub(crate) fn styled_input<'a>(input: iced::widget::TextInput<'a, Message>) -> i
     input
         .padding([10.0, 12.0])
         .style(move |_theme: &Theme, status| input_style(status))
+}
+
+/// Отслеживает, какое текстовое поле в фокусе — для IME-роутинга (Android).
+///
+/// JNI-мост MeshEdit не знает про поля: коммиты Gboard приходят одним потоком
+/// и всегда шли в `app.input` (композер). FocusTracker при нажатии внутри
+/// границ ребёнка publishes `Message::FocusedField(kind)` — `app.focused_field`
+/// узнаёт цель для IME-коммитов. Событие НЕ capture'ит: TextInput сам ставит
+/// фокус и capture'ит нажатие в своих границах, тап мимо полей снимает фокус
+/// со всех TextInputs (клавиатура скрывается автоматически).
+pub(crate) struct FocusTracker<'a> {
+    kind: FocusedFieldKind,
+    content: Element<'a, Message>,
+}
+
+impl<'a> FocusTracker<'a> {
+    pub(crate) fn new(content: Element<'a, Message>, kind: FocusedFieldKind) -> Self {
+        Self { kind, content }
+    }
+}
+
+impl<'a> From<FocusTracker<'a>> for Element<'a, Message> {
+    fn from(t: FocusTracker<'a>) -> Self {
+        Element::new(t)
+    }
+}
+
+impl Widget<Message, Theme, Renderer> for FocusTracker<'_> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content.as_widget_mut().operate(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            operation,
+        );
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        // Press внутри границ → сообщаем, какое поле теперь в фокусе. До
+        // делегания: ребёнок capture'ит нажатие, publish уже в очереди.
+        let pressed = matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                | Event::Touch(touch::Event::FingerPressed { .. })
+        );
+        if pressed && cursor.is_over(layout.bounds()) && !shell.is_event_captured() {
+            shell.publish(Message::FocusedField(self.kind));
+        }
+
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+/// TextInput + трекинг фокуса для IME-роутинга. Обёртывать все поля ввода.
+pub(crate) fn tracked_input<'a>(
+    input: iced::widget::TextInput<'a, Message>,
+    kind: FocusedFieldKind,
+) -> Element<'a, Message> {
+    FocusTracker::new(input.into(), kind).into()
 }
 
 // ─────────────── композер ───────────────

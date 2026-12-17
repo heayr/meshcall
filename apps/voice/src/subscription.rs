@@ -19,6 +19,14 @@ pub(crate) fn subscription(_app: &App) -> iced::Subscription<Message> {
                 .filter_map(|r| r.ok())
                 .map(Message::ImeEvent)
         }),
+        // Android-пермишены (JNI-мост): итог диалога RECORD_AUDIO.
+        // Мёртвая шина на desktop, безвредна.
+        iced::Subscription::run(|| {
+            use tokio_stream::StreamExt;
+            BroadcastStream::new(perm_sender().subscribe())
+                .filter_map(|r| r.ok())
+                .map(Message::MicPermissionResult)
+        }),
         // Android window insets (JNI-мост): мёртвая шина на desktop.
         // Первичное значение — до/at старта подписки: JNI мог отправить до
         // появления receiver'а (broadcast без receiver'ов теряется).

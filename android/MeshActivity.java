@@ -607,6 +607,13 @@ public class MeshActivity extends NativeActivity {
                     }
                 });
             }
+        } else if (requestCode == 1) {
+            // Диалог RECORD_AUDIO (запрошен из Rust, ensure_mic_permission):
+            // отдаём итог в native — шина → Message::MicPermissionResult →
+            // перезапуск захвата микрофона.
+            boolean granted = grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            nativePermissionResult(requestCode, granted);
         }
     }
 
@@ -642,4 +649,7 @@ public class MeshActivity extends NativeActivity {
 
     /** Видеокадр (JPEG) с камеры — экспорт video.rs. */
     private static native void nativeVideoFrame(byte[] data);
+
+    /** Итог диалога RECORD_AUDIO (requestCode 1) — экспорт perm_bridge.rs. */
+    private static native void nativePermissionResult(int requestCode, boolean granted);
 }

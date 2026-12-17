@@ -32,6 +32,7 @@ mod ime_bridge;
 mod invite;
 mod moderation;
 mod network;
+mod perm_bridge;
 mod relay;
 mod recovery;
 mod sounds;
@@ -51,6 +52,7 @@ pub(crate) use ime_bridge::*;
 pub(crate) use invite::*;
 pub(crate) use moderation::*;
 pub(crate) use network::*;
+pub(crate) use perm_bridge::*;
 pub(crate) use sounds::*;
 pub(crate) use storage::*;
 pub(crate) use subscription::*;
@@ -373,24 +375,28 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
 }
 
 /// RECORD_AUDIO — dangerous permission: без диалога система его не даст.
-/// android-activity 0.6 не умеет запрашивать пермишены штатно
-/// (`onRequestPermissionsResult` не доходит до Rust), поэтому: показываем
-/// диалог через JNI с UI-потока и ждём, пока `checkSelfPermission` не
-/// станет GRANTED (с таймаутом — не блокируемся навечно).
+/// Диалог показываем через JNI с UI-потока и СРАЗУ возвращаемся (никакого
+/// ожидания): приложение стартует без микрофона. Результат приходит асинхронно:
+/// Java onRequestPermissionsResult → nativePermissionResult (perm_bridge.rs)
+/// → шина → `Message::MicPermissionResult` → AudioCtl::restart_capture().
+/// Блокирующий опрос состояния пермишена на старте — был багом: android_main
+/// висел до 120 c (или до ответа пользователя), GUI не появлялся.
 #[cfg(target_os = "android")]
 fn ensure_mic_permission(app: &winit::platform::android::activity::AndroidApp) {
-    use std::time::{Duration, Instant};
-
-    use jni::{JavaVM, JValue, jni_sig, jni_str, objects::JObject};
+    use jni::{JValue, jni_sig, jni_str, objects::JObject};
 
     const PERMISSION: &str = "android.permission.RECORD_AUDIO";
     const GRANTED: i32 = 0; // PackageManager.PERMISSION_GRANTED
 
-    let has_permission = |vm: &JavaVM| -> bool {
-        vm.attach_current_thread(|env: &mut jni::Env| -> jni::errors::Result<bool> {
-            let activity = unsafe {
-                JObject::from_raw(env, app.activity_as_ptr() as jni::sys::jobject)
-            };
+    let Ok(vm) = jni::JavaVM::singleton() else {
+        tracing::error!("Android: JVM недоступна — пермишен не проверить");
+        return;
+    };
+
+    let has_permission = vm
+        .attach_current_thread(|env: &mut jni::Env| -> jni::errors::Result<bool> {
+            let activity =
+                unsafe { JObject::from_raw(env, app.activity_as_ptr() as jni::sys::jobject) };
             let perm = env.new_string(PERMISSION)?;
             let granted = env
                 .call_method(
@@ -402,22 +408,17 @@ fn ensure_mic_permission(app: &winit::platform::android::activity::AndroidApp) {
                 .i()?;
             Ok(granted == GRANTED)
         })
-        .unwrap_or(false)
-    };
+        .unwrap_or(false);
 
-    let Ok(vm) = JavaVM::singleton() else {
-        tracing::error!("Android: JVM недоступна — пермишен не проверить");
-        return;
-    };
-
-    if has_permission(&vm) {
+    if has_permission {
+        tracing::info!("Android: RECORD_AUDIO уже выдан");
         return;
     }
 
     // Диалог обязан вызываться с Java main thread.
     let app_for_request = app.clone();
     app.run_on_java_main_thread(Box::new(move || {
-        let Ok(vm) = JavaVM::singleton() else {
+        let Ok(vm) = jni::JavaVM::singleton() else {
             return;
         };
         let _ = vm.with_top_local_frame(|env: &mut jni::Env| -> jni::errors::Result<()> {
@@ -430,24 +431,12 @@ fn ensure_mic_permission(app: &winit::platform::android::activity::AndroidApp) {
                 &activity,
                 jni_str!("requestPermissions"),
                 jni_sig!("([Ljava/lang/String;I)V"),
-                &[JValue::Object(&perms), JValue::Int(1)],
+                &[JValue::Object(&perms), JValue::Int(crate::perm_bridge::MIC_REQUEST_CODE)],
             )?;
             Ok(())
         });
     }));
-
-    // Ждём решения пользователя по состоянию пермишена.
-    // 120 c: на холодном устройстве permissioncontroller может
-    // показывать диалог долго (заметили ровно ~60 c на эмуляторе).
-    let deadline = Instant::now() + Duration::from_secs(120);
-    while Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(250));
-        if has_permission(&vm) {
-            tracing::info!("Android: RECORD_AUDIO выдан");
-            return;
-        }
-    }
-    tracing::warn!("Android: RECORD_AUDIO не выдан — микрофон будет недоступен");
+    tracing::info!("Android: диалог RECORD_AUDIO запрошен — захват после выдачи");
 }
 
 // Восстанавливает состояние UI, сохраненное при предыдущем запуске.
