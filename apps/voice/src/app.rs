@@ -455,7 +455,11 @@ impl App {
             recover_pass: String::new(),
             recover_code: String::new(),
             banned: HashSet::new(),
-            allow_profanity: read_saved_device("profanity.txt").is_some_and(|s| s == "1"),
+            // Фильтр нецензурной лексики по умолчанию ВЫКЛЮЧЕН (ложные срабатывания);
+            // включается явно в Настройках → Контент («0» в profanity.txt).
+            allow_profanity: read_saved_device("profanity.txt")
+                .map(|s| s == "1")
+                .unwrap_or(true),
             allow_links: read_saved_device("links.txt").is_some_and(|s| s == "1"),
             screen: Screen::Chat,
             ui_scale: load_ui_scale(),
