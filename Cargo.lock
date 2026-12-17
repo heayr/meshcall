@@ -2688,6 +2688,7 @@ dependencies = [
  "futures-util",
  "iced",
  "iced_winit",
+ "image",
  "jni",
  "mc_audio",
  "mc_net",

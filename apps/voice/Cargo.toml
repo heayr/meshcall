@@ -35,6 +35,9 @@ chacha20poly1305 = { workspace = true }
 base64 = { workspace = true }
 rand = { workspace = true }
 iced = { workspace = true, features = ["qr_code", "svg"] }
+# Декод JPEG-кадров видео в RGBA при приёме (см. util::video_handle) —
+# иначе рендер пропускает кадры (асинхронный decode) и видео мерцает.
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 time = { version = "0.3", features = ["local-offset"] }
 

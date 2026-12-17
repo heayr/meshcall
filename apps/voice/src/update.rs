@@ -1257,18 +1257,18 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                 MeshEvent::VideoFrame { from, seq, bytes } => {
                     if app.call == Some(from) {
                         app.remote_video_on = true;
-                        app.remote_video = Some((
-                            seq,
-                            iced::widget::image::Handle::from_bytes(bytes::Bytes::from(bytes)),
-                        ));
+                        // Декод в RGBA сразу: Rgba-хендл рисуется синхронно
+                        // (util::video_handle), без пропуска кадра → без мерцания.
+                        if let Some(handle) = video_handle(&bytes) {
+                            app.remote_video = Some((seq, handle));
+                        }
                     }
                 }
                 MeshEvent::LocalVideo { seq, bytes } => {
                     if app.call.is_some() && app.video_on {
-                        app.local_video = Some((
-                            seq,
-                            iced::widget::image::Handle::from_bytes(bytes::Bytes::from(bytes)),
-                        ));
+                        if let Some(handle) = video_handle(&bytes) {
+                            app.local_video = Some((seq, handle));
+                        }
                     }
                 }
                 MeshEvent::VideoState { from, on } => {

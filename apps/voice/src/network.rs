@@ -99,7 +99,8 @@ impl VideoRx {
             let bytes: Vec<u8> = self.parts.drain(..).flatten().flatten().collect();
             self.total = 0;
             self.got = 0;
-            if bytes.len() > 2 && bytes.len() < 400_000 {
+            // Лимит согласован со store_frame (video.rs): кадр 640x480 — до ~800 КБ.
+            if bytes.len() > 2 && bytes.len() < 800_000 {
                 emit(MeshEvent::VideoFrame { from, seq, bytes });
             }
         }

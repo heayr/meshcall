@@ -27,8 +27,10 @@ fn frame_slot() -> &'static Mutex<Option<(u32, Vec<u8>)>> {
 }
 
 fn store_frame(jpeg: Vec<u8>) {
-    // Защита от мусора: валидный JPEG-кадр 320x240 весит единицы-десятки КБ.
-    if jpeg.len() < 4 || jpeg.len() > 400_000 || jpeg[0] != 0xFF || jpeg[1] != 0xD8 {
+    // Защита от мусора: валидный JPEG-кадр 640x480 весит десятки-сотни КБ.
+    // Верхняя граница согласована с VideoRx (network.rs) и sync-upload iced
+    // (RGBA < 2 МБ при 640x480 ≈ 1.23 МБ — остаётся запас).
+    if jpeg.len() < 4 || jpeg.len() > 800_000 || jpeg[0] != 0xFF || jpeg[1] != 0xD8 {
         return;
     }
     CAMERA_FRAMES.fetch_add(1, Ordering::Relaxed);
@@ -149,13 +151,13 @@ mod desktop {
             dev.into(),
             "-an".into(),
             "-vf".into(),
-            "scale=320:240".into(),
+            "scale=640:480".into(),
             "-r".into(),
             fps.clone(),
             "-f".into(),
             "mjpeg".into(),
             "-q:v".into(),
-            "10".into(),
+            "6".into(),
             "pipe:1".into(),
         ]);
         let mut child = match Command::new("ffmpeg")
@@ -187,7 +189,7 @@ mod desktop {
         if let Some(stdout) = child.stdout.take() {
             tokio::spawn(read_mjpeg(stdout));
         }
-        tracing::info!("video: захват {dev} (mjpeg={mjpeg}, 320x240@{VIDEO_FPS})");
+        tracing::info!("video: захват {dev} (mjpeg={mjpeg}, 640x480@{VIDEO_FPS})");
         Some(DesktopCam {
             child,
             dev: dev.to_string(),
@@ -240,7 +242,7 @@ mod desktop {
                         }
                         let Some(eoi_rel) = find_pair(&buf, 2, 0xD9) else {
                             // Кадр ещё не целиком пришёл — копим дальше.
-                            if buf.len() > 500_000 {
+                            if buf.len() > 1_500_000 {
                                 buf.clear();
                             }
                             break;
