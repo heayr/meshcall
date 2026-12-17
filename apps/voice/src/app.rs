@@ -49,6 +49,8 @@ pub(crate) fn now_hhmm() -> String {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Screen {
     Chat,
+    Calls,
+    Contacts,
     Settings,
 }
 

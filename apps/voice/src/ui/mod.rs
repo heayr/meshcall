@@ -6,4 +6,5 @@ pub mod widgets;
 pub mod chat;
 pub mod sidebar;
 pub mod settings;
+pub mod sections;
 pub mod shell;

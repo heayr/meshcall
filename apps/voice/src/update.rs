@@ -34,8 +34,9 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
             // Смена таба меняет главный экран.
             match tab_index {
                 0 => app.screen = Screen::Chat,
-                1 => app.screen = Screen::Chat, // Groups shown in chat list
-                2 => app.screen = Screen::Settings,
+                1 => app.screen = Screen::Calls,
+                2 => app.screen = Screen::Contacts,
+                3 => app.screen = Screen::Settings,
                 _ => {},
             }
             iced::Task::none()

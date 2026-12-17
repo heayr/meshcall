@@ -5,6 +5,7 @@ use super::theme::*;
 use super::widgets::*;
 use super::chat::chat_screen;
 use super::settings::settings_screen;
+use super::sections::{calls_screen, contacts_screen};
 use super::sidebar::{chat_list_panel, drawer_sidebar, rail};
 use iced::widget::{
     button, column, container, row, space, text, Column, Stack,
@@ -28,6 +29,8 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     let main = match app.screen {
         Screen::Chat => chat_screen(app, s),
         Screen::Settings => settings_screen(app, s),
+        Screen::Calls => calls_screen(app, s),
+        Screen::Contacts => contacts_screen(app, s),
     };
 
     // Баннер звонка: входящий / исходящий / активный.
@@ -218,7 +221,7 @@ pub(crate) fn compact_shell<'a>(
         // У чата своя шапка в compact (бургер + аватар + название + иконки) —
         // отдельный top-bar не нужен, экономим ~56 px на телефоне.
         Screen::Chat => column![main_area].width(Fill).height(Fill),
-        Screen::Settings => column![top_bar(app, s), main_area]
+        _ => column![top_bar(app, s), main_area]
             .spacing(px(4.0, s))
             .width(Fill)
             .height(Fill),
@@ -232,33 +235,35 @@ pub(crate) fn compact_shell<'a>(
         })
         .into();
 
-    // Нижняя навигационная панель (Telegram-style): 3 таба внизу экрана.
+    // Нижняя навигационная панель (Telegram-style): 4 таба внизу экрана.
+    // Колонкой (не Stack): контент забирает Fill сверху, бар — фикс-высота снизу.
     let bottom_bar: Element<'_, Message> = container(
         row![
             bottom_tab_button(app.bottom_tab == 0, 0, s),
             bottom_tab_button(app.bottom_tab == 1, 1, s),
             bottom_tab_button(app.bottom_tab == 2, 2, s),
+            bottom_tab_button(app.bottom_tab == 3, 3, s),
         ]
         .spacing(px(2.0, s))
         .align_y(Alignment::Center)
     )
     .width(Fill)
-    .height(px(44.0, s))
+    .height(px(ui::theme::TOUCH_TARGET, s))
     .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(C_SURFACE_RAISED)),
+        background: Some(Background::Color(C_PANEL)),
+        border: Border::default()
+            .width(px(1.0, s))
+            .color(C_BORDER_SUBTLE),
         ..Default::default()
     })
     .into();
 
     if !app.drawer_open {
         // Возвращаем контент с нижней панелью внизу экрана.
-        Stack::from_vec(vec![
-            content,
-            container(bottom_bar).width(Fill).height(Fill).into(),
-        ])
-        .width(Fill)
-        .height(Fill)
-        .into()
+        column![content, bottom_bar]
+            .width(Fill)
+            .height(Fill)
+            .into()
     } else {
         //Drawer открыт — нижняя панель под drawer'ом.
         let drawer_w =
@@ -363,6 +368,8 @@ pub(crate) fn scrim() -> Element<'static, Message> {
 pub(crate) fn screen_title(app: &App) -> String {
     match app.screen {
         Screen::Settings => "Настройки".to_string(),
+        Screen::Calls => "Звонки".to_string(),
+        Screen::Contacts => "Контакты".to_string(),
         Screen::Chat => match app.chats.get(app.active_chat) {
             Some(c) => app.chat_title(&c.id),
             None => "Чат".to_string(),
@@ -370,37 +377,27 @@ pub(crate) fn screen_title(app: &App) -> String {
     }
 }
 
-/// Кнопка нижнего таба (Telegram-style).
+/// Кнопка нижнего таба (Telegram-style): подпись, активный — cyan.
 fn bottom_tab_button(
     is_active: bool,
     tab_index: usize,
     s: f32,
 ) -> Element<'static, Message> {
-    let labels = ["Чаты", "Группы", "Настройки"];
-    let active_bg = Color::from_rgb(0.12, 0.28, 0.20);
-    let inactive_bg = Color::from_rgb(0.0, 0.0, 0.0);
-    let active_fg = Color::from_rgb(0.18, 0.88, 0.34);
-    let inactive_fg = Color::from_rgb(0.6, 0.6, 0.6);
+    let labels = ["Чаты", "Звонки", "Контакты", "Настройки"];
+    let fg = if is_active { C_PRIMARY } else { C_MUTED };
 
     button(
         text(labels[tab_index].to_string())
-            .size(px(11.0, s))
-            .color(if is_active { active_fg } else { inactive_fg }),
+            .size(px(12.0, s))
+            .color(fg),
     )
     .width(Fill)
-    .height(px(44.0, s))
-    .style(move |_theme: &Theme, status: button::Status| {
-        let (background, text_color) = if is_active {
-            (active_bg, active_fg)
-        } else {
-            (inactive_bg, inactive_fg)
-        };
-        button::Style {
-            background: Some(Background::Color(background)),
-            text_color,
-            border: Border::default().rounded(0.0),
-            ..Default::default()
-        }
+    .height(Fill)
+    .style(move |_theme: &Theme, _status: button::Status| button::Style {
+        background: None,
+        text_color: fg,
+        border: Border::default().rounded(0.0),
+        ..Default::default()
     })
     .on_press(Message::BottomTabSelected(tab_index))
     .into()
