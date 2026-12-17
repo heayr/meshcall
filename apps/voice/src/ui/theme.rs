@@ -42,7 +42,7 @@ pub const C_INFO: Color = Color::from_rgb(0.447, 0.737, 0.922); // #72BCEB
 pub const C_BORDER: Color = Color::from_rgb(0.157, 0.204, 0.259); // #283442 границы
 pub const C_BORDER_SUBTLE: Color = Color::from_rgb(0.114, 0.149, 0.196); // #1D2632 разделители
 
-/// Затемнение под drawer/dialog (GPT_DESIGN_SPEC §2: overlay #080B11B8).
+/// Затемнение под оверлеи/dialog (GPT_DESIGN_SPEC §2: overlay #080B11B8).
 pub const C_OVERLAY: Color = Color::from_rgba(0.024, 0.031, 0.043, 0.78);
 
 // ─────────────── кнопки (§3) ───────────────
@@ -154,10 +154,6 @@ pub const BP_MEDIUM_MIN: f32 = 600.0; // < 600 — Compact
 pub const BP_EXPANDED_MIN: f32 = 900.0; // 600–899 — Medium
 pub const BP_WIDE_MIN: f32 = 1200.0; // 900–1199 — Expanded; ≥1200 — Wide
 
-/// Ширина drawer на Compact: min(304, 86% доступной ширины) (§11.2).
-pub const DRAWER_MAX: f32 = 340.0;
-pub const DRAWER_WIDTH_FRACTION: f32 = 0.88;
-
 /// Max-width контента настроек (§11.5).
 pub const SETTINGS_MAX_WIDTH: f32 = 760.0;
 
@@ -169,7 +165,7 @@ pub const SIDEBAR_WIDTH: f32 = RAIL_WIDTH + CHAT_LIST_WIDTH; // рейка + с�
 /// Брейкпоинт по логической ширине окна.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Breakpoint {
-    /// < 600 px — телефон: drawer-навигация вместо сайдбара.
+    /// < 600 px — телефон: нижняя таб-навигация вместо сайдбара.
     Compact,
     /// 600–899 px.
     Medium,

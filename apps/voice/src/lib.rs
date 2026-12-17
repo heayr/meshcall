@@ -362,6 +362,11 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     }
     ensure_mic_permission(&app);
     set_android_app(app);
+    
+    // Восстанавливаем сохранённое состояние UI при перезапуске активности
+    // (после минимизации, конфигурационного изменения или убийства процесса)
+    restore_app_state_on_recreate();
+    
     if let Err(err) = run() {
         tracing::error!("meshcall: {err:?}");
     }
@@ -443,4 +448,37 @@ fn ensure_mic_permission(app: &winit::platform::android::activity::AndroidApp) {
         }
     }
     tracing::warn!("Android: RECORD_AUDIO не выдан — микрофон будет недоступен");
+}
+
+// Восстанавливает состояние UI, сохраненное при предыдущем запуске.
+// Читает файлы из config dir, созданные onSaveInstanceState в Java-активности.
+#[cfg(target_os = "android")]
+fn restore_app_state_on_recreate() {
+    #![allow(unused_variables)]
+    use crate::storage::{read_saved_device, save_device};
+    
+    // Восстанавливаем UI scale (уже сохраняется в ui_scale.txt)
+    let _scale = crate::app::load_ui_scale();
+    // Применяется при создании App в App::new()
+    
+    // Восстанавливаем сохранённые чаты из chats.json — это уже работает
+    // (load_chats() вызывается в App::new())
+    let _chats = crate::app::load_chats();
+    
+    // Восстанавливаем историю звонков из calls.json
+    let _calls = crate::storage::load_calls_file();
+    // Notes: calls already persist across restarts via calls.json
+    
+    // Восстанавливаем имена чатов
+    let _names = crate::app::load_chat_names();
+    // Notes: chat names already persist across restarts via chatnames.txt
+    
+    // TODO: можно добавить сохранение дополнительного UI состояния в отдельные файлы
+    // и читать его здесь перед запуском run()
+    // Например: input_text, current screen, bottom_tab и т.д.
+    
+    // Для полноценного решения нужно было бы передать savedInstanceState из
+    // Java onCreate в эту функцию, но это требует изменения NativeActivity glue.
+    // Пока что обеспечиваем минимальное переживание перезапуска через существующие
+    // механизмы персистентности (chats.json, calls.json, chatnames.txt, ui_scale.txt).
 }

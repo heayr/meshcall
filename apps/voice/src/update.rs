@@ -47,7 +47,6 @@ fn start_outgoing_call(app: &mut App, peer: PeerId, video: bool) {
         app.call_started = None;
         app.screen = Screen::Calls;
         app.bottom_tab = 1;
-        app.drawer_open = false;
         app.qr_open = false;
         app.qr_data = None;
         app.invite = None;
@@ -76,7 +75,6 @@ fn handle_incoming_ring(app: &mut App, from: PeerId, video: bool) {
     app.ring_since = Some(Instant::now());
     app.screen = Screen::Calls;
     app.bottom_tab = 1;
-    app.drawer_open = false;
     app.qr_open = false;
     app.qr_data = None;
     app.invite = None;
@@ -90,6 +88,11 @@ fn handle_incoming_ring(app: &mut App, from: PeerId, video: bool) {
 fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
     match msg {
         Message::BottomTabSelected(tab_index) => {
+            // Запоминаем экран до перехода — системная «Назад» из Настроек
+            // вернётся сюда.
+            if app.screen != Screen::Settings {
+                app.prev_screen = app.screen;
+            }
             app.bottom_tab = tab_index;
             // Смена таба меняет главный экран.
             match tab_index {
@@ -388,7 +391,6 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                 app.chats[idx].unread = 0;
                 app.screen = Screen::Chat;
                 app.menu_open = false;
-                app.drawer_open = false;
                 app.qr_open = false;
                 app.qr_data = None;
                 app.invite = None;
@@ -398,7 +400,6 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
         Message::OpenDm(peer_id) => {
             app.open_chat(ChatId::Dm(peer_id));
             app.screen = Screen::Chat;
-            app.drawer_open = false;
             app.qr_open = false;
             app.qr_data = None;
             app.invite = None;
@@ -438,7 +439,6 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                     // Остаёмся на полноэкранном экране звонка.
                     app.screen = Screen::Calls;
                     app.bottom_tab = 1;
-                    app.drawer_open = false;
                     app.qr_open = false;
                     app.qr_data = None;
                     app.invite = None;
@@ -553,20 +553,11 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
         }
         Message::SwitchScreen(screen) => {
             app.screen = screen;
-            app.drawer_open = false;
             iced::Task::none()
         }
         Message::WindowResized(size) => {
             if app.win_size != size {
                 app.win_size = size;
-                // Drawer живёт только в Compact/Medium; при переходе
-                // в Expanded/Wide закрываем его.
-                if matches!(
-                    ui::theme::breakpoint_for(size.width),
-                    ui::theme::Breakpoint::Expanded | ui::theme::Breakpoint::Wide
-                ) {
-                    app.drawer_open = false;
-                }
             }
             iced::Task::none()
         }
@@ -576,27 +567,22 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
             }
             iced::Task::none()
         }
-        Message::ToggleDrawer => {
-            app.drawer_open = !app.drawer_open;
-            iced::Task::none()
-        }
         Message::ToggleNewChat => {
             app.new_chat_open = !app.new_chat_open;
             iced::Task::none()
         }
-        Message::CloseDrawer => {
-            app.drawer_open = false;
-            iced::Task::none()
-        }
         Message::Back => {
             if app.in_call() {
-                // В полноэкранном звонке «Назад» не открывает drawer/меню.
+                // Во время звонка «Назад» не листает навигацию: завершение
+                // звонка — отдельное действие (кнопка «Завершить»).
                 return iced::Task::none();
             }
-            // Сначала закрываем верхний слой: QR → меню → переименование →
-            // новый чат → drawer. Затем экран настроек → чаты. В компактной
-            // оболочке «Назад» из чата открывает список чатов (drawer).
-            // В корне — сворачиваем приложение (moveTaskToBack на Android).
+            // Стандартная Android-навигация: сначала закрываем верхний слой
+            // (QR → меню ⋮ → переименование → bottom-sheet «Новый чат»),
+            // затем экран — назад к предыдущему (чат → список чатов,
+            // настройки → экран до их открытия). В корне (Чаты/Звонки/
+            // Контакты) возвращаться некуда — сворачиваем приложение
+            // (moveTaskToBack на Android). Drawer исключён из навигации.
             if app.qr_open {
                 app.qr_open = false;
             } else if app.menu_open {
@@ -605,15 +591,22 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                 app.rename_open = false;
             } else if app.new_chat_open {
                 app.new_chat_open = false;
-            } else if app.drawer_open {
-                app.drawer_open = false;
+            } else if app.screen == Screen::Chat {
+                app.screen = Screen::Chats;
+                app.bottom_tab = 0;
             } else if app.screen == Screen::Settings {
-                app.screen = Screen::Chat;
-            } else if matches!(
-                ui::theme::breakpoint_for(app.win_size.width),
-                ui::theme::Breakpoint::Compact | ui::theme::Breakpoint::Medium
-            ) {
-                app.drawer_open = true;
+                let prev = match app.prev_screen {
+                    // Чат — дочерний экран таба «Чаты», не корень навигации.
+                    Screen::Settings | Screen::Chat => Screen::Chats,
+                    other => other,
+                };
+                app.screen = prev;
+                app.bottom_tab = match prev {
+                    Screen::Chats => 0,
+                    Screen::Calls => 1,
+                    Screen::Contacts => 2,
+                    Screen::Settings | Screen::Chat => 0,
+                };
             } else {
                 move_task_to_back();
             }

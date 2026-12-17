@@ -235,8 +235,8 @@ pub(crate) struct App {
     pub(crate) ui_scale: f32,
     /// Текущий размер окна (логические px) — источник breakpoint'ов.
     pub(crate) win_size: Size,
-    /// Drawer-навигация открыта (актуальна только на Compact).
-    pub(crate) drawer_open: bool,
+    /// Экран до перехода в Настройки — системная «Назад» возвращает сюда.
+    pub(crate) prev_screen: Screen,
     /// Инлайн-панель «Новый чат» в колонке чатов открыта.
     pub(crate) new_chat_open: bool,
 }
@@ -372,14 +372,10 @@ pub(crate) enum Message {
     WindowResized(Size),
     /// Новые window insets (физ. px) — Android JNI-мост, перерисовка по факту.
     InsetsChanged(Insets),
-    /// Drawer-навигация (☰) на Compact: открыть/закрыть.
-    ToggleDrawer,
     /// Инлайн-панель «Новый чат» в колонке чатов.
     ToggleNewChat,
-    /// Закрыть drawer (тап по подложке, выбор чата/экрана).
-    CloseDrawer,
-    /// Системная клавиша «Назад» (Android): закрыть оверлей/экран,
-    /// в корне — свернуть приложение.
+    /// Системная клавиша «Назад» (Android): закрыть оверлей/экран или
+    /// вернуться на предыдущий; в корне — свернуть приложение.
     Back,
     /// Удалить своё сообщение (<60с): индекс строки в текущем чате.
     DeleteLine(usize),
@@ -532,7 +528,7 @@ impl App {
             ui_scale: load_ui_scale(),
             // Совпадает с initial size окна в run_gui; дальше — из Resized.
             win_size: Size::new(960.0, 800.0),
-            drawer_open: false,
+            prev_screen: Screen::Chats,
             new_chat_open: false,
             chat_names: load_chat_names(),
             rename_open: false,

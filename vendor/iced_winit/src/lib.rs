@@ -227,6 +227,14 @@ where
             #[cfg(target_os = "android")]
             {
                 self.android_resumed = true;
+
+                // Android: InitWindow -> Event::Resumed. Пробрасываем, чтобы
+                // run_instance пересоздал compositor/surface после
+                // Suspended (нативное окно было уничтожено).
+                self.process_event(
+                    event_loop,
+                    Event::EventLoopAwakened(winit::event::Event::Resumed),
+                );
             }
 
             if let Some(sender) = self.system_theme.take() {
@@ -236,6 +244,26 @@ where
                         .map(conversion::theme_mode)
                         .unwrap_or_default(),
                 );
+            }
+        }
+
+        /// Android: TerminateWindow -> Event::Suspended. Нативное окно
+        /// уничтожено — сообщаем run_instance, чтобы он сбросил
+        /// устаревший surface/compositor.
+        fn suspended(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
+            #[cfg(target_os = "android")]
+            {
+                self.android_resumed = false;
+
+                self.process_event(
+                    event_loop,
+                    Event::EventLoopAwakened(winit::event::Event::Suspended),
+                );
+            }
+
+            #[cfg(not(target_os = "android"))]
+            {
+                let _ = event_loop;
             }
         }
 
@@ -577,6 +605,16 @@ async fn run_instance<P>(
     let mut is_window_opening = !is_daemon;
 
     let mut compositor = None;
+
+    // Android: окна, приотложенные на Suspended (сырой Arc<Window> живёт
+    // дольше нативного окна — при Resumed пересоздаём surface/renderer).
+    #[cfg(target_os = "android")]
+    let mut suspended_windows: Vec<(
+        window::Id,
+        Arc<winit::window::Window>,
+        bool,
+    )> = Vec::new();
+
     let mut events = Vec::new();
     let mut messages = Vec::new();
     let mut actions = 0;
@@ -1180,6 +1218,160 @@ async fn run_instance<P>(
                                 window.state.modifiers(),
                             ) {
                                 events.push((id, event));
+                            }
+                        }
+                    }
+                    event::Event::Suspended => {
+                        #[cfg(target_os = "android")]
+                        {
+                            log::info!(
+                                "Android: Event::Suspended — drop \
+                                 surface/compositor"
+                            );
+
+                            let ids: Vec<window::Id> = window_manager
+                                .iter_mut()
+                                .map(|(id, _window)| id)
+                                .collect();
+
+                            for id in ids {
+                                if let Some(window) = window_manager.remove(id)
+                                {
+                                    suspended_windows.push((
+                                        id,
+                                        window.raw.clone(),
+                                        window.exit_on_close_request,
+                                    ));
+                                }
+                            }
+
+                            // Старый UI ссылается на скоро-покинутый
+                            // рендерер — дропаем первым.
+                            let _ = ManuallyDrop::into_inner(user_interfaces);
+                            user_interfaces =
+                                ManuallyDrop::new(FxHashMap::default());
+                            ui_caches.clear();
+                            compositor = None;
+                            events.clear();
+                        }
+                    }
+                    event::Event::Resumed => {
+                        #[cfg(target_os = "android")]
+                        {
+                            if !suspended_windows.is_empty() {
+                                log::info!(
+                                    "Android: Event::Resumed — recreate \
+                                     compositor/surface"
+                                );
+
+                                // Пересоздаём compositor (как в ветке
+                                // WindowCreated): нативное окно новое, но
+                                // Arc<Window> и display handle те же.
+                                if compositor.is_none() {
+                                    let (compositor_sender, compositor_receiver) =
+                                        oneshot::channel();
+
+                                    let create_compositor = {
+                                        let window = suspended_windows
+                                            .first()
+                                            .map(|(_, window, _)| window.clone())
+                                            .expect(
+                                                "Suspended windows must exist",
+                                            );
+                                        let display_handle =
+                                            display_handle.clone();
+                                        let proxy = proxy.clone();
+                                        let default_fonts =
+                                            default_fonts.clone();
+
+                                        async move {
+                                            let shell =
+                                                Shell::new(proxy.clone());
+
+                                            let mut compositor =
+                                                <P::Renderer as compositor::Default>::Compositor::new(
+                                                    graphics_settings,
+                                                    display_handle,
+                                                    window,
+                                                    shell,
+                                                ).await;
+
+                                            if let Ok(compositor) = &mut compositor {
+                                                for font in default_fonts {
+                                                    compositor.load_font(font.clone());
+                                                }
+                                            }
+
+                                            compositor_sender
+                                                .send(compositor)
+                                                .ok()
+                                                .expect("Send compositor");
+
+                                            {
+                                                let (sender, _receiver) = oneshot::channel();
+                                                proxy.send_action(Action::Window(
+                                                    runtime::window::Action::GetLatest(sender),
+                                                ));
+                                            }
+                                        }
+                                    };
+
+                                    runtime.block_on(create_compositor);
+
+                                    match compositor_receiver
+                                        .await
+                                        .expect("Wait for compositor")
+                                    {
+                                        Ok(new_compositor) => {
+                                            compositor = Some(new_compositor);
+                                        }
+                                        Err(error) => {
+                                            let _ = control_sender
+                                                .start_send(Control::Crash(error.into()));
+                                            suspended_windows.clear();
+                                            continue;
+                                        }
+                                    }
+                                }
+
+                                // Пересоздаём окна: surface + renderer + state.
+                                for (id, window, exit_on_close_request) in
+                                    suspended_windows.drain(..)
+                                {
+                                    let logical_size = {
+                                        let window_entry = window_manager.insert(
+                                            id,
+                                            window,
+                                            &program,
+                                            compositor
+                                                .as_mut()
+                                                .expect("Compositor must be initialized"),
+                                            exit_on_close_request,
+                                            system_theme,
+                                        );
+                                        window_entry.state.logical_size()
+                                    };
+
+                                    let window_entry = window_manager
+                                        .get_mut(id)
+                                        .expect("Window that was just inserted");
+                                    let _ = user_interfaces.insert(
+                                        id,
+                                        build_user_interface(
+                                            &program,
+                                            user_interface::Cache::default(),
+                                            &mut window_entry.renderer,
+                                            logical_size,
+                                            id,
+                                        ),
+                                    );
+                                    let _ = ui_caches.insert(
+                                        id,
+                                        user_interface::Cache::default(),
+                                    );
+
+                                    window_entry.raw.request_redraw();
+                                }
                             }
                         }
                     }

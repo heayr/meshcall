@@ -1,16 +1,16 @@
-//! Левая рейка + колонка чатов/контактов + compact-drawer.
+//! Левая рейка + колонка чатов/контактов.
 
 use crate::*;
 use std::collections::HashMap;
 use super::theme::*;
 use super::widgets::*;
-use super::shell::top_inset;
+
 use iced::widget::{
     button, column, container, image, progress_bar, row,
     scrollable, space, text, text_input, Column, Row,
 };
 use iced::{
-    Alignment, Background, Border, Color, Element, Fill, Padding, Pixels, Theme,
+    Alignment, Background, Border, Color, Element, Fill, Pixels, Theme,
 };
 
 pub(crate) fn truncate_chars(src: &str, max: usize) -> String {
@@ -432,7 +432,7 @@ pub(crate) fn new_chat_panel(app: &App, s: f32) -> Element<'_, Message> {
 
 pub(crate) fn chat_list_panel(app: &App, s: f32, width: Pixels) -> Element<'_, Message> {
     // Сенсорный режим (Compact/Medium): крупнее строки и поля, шестерёнка
-    // настроек в шапке (в drawer рейки нет).
+    // настроек в шапке.
     let touch = matches!(
         ui::theme::breakpoint_for(win_size_width(app)),
         ui::theme::Breakpoint::Compact | ui::theme::Breakpoint::Medium
@@ -711,27 +711,6 @@ pub(crate) fn chat_list_panel(app: &App, s: f32, width: Pixels) -> Element<'_, M
         ..Default::default()
     })
     .into()
-}
-
-/// Compact-drawer: только список чатов во всю ширину (без рейки —
-/// настройки открываются шестерёнкой в шапке списка).
-pub(crate) fn drawer_sidebar(app: &App, s: f32, width: f32) -> Element<'_, Message> {
-    container(chat_list_panel(app, s, Pixels(width)))
-        .width(Pixels(width))
-        .height(Fill)
-        .padding(Padding {
-            top: top_inset(app),
-            ..Default::default()
-        })
-        .style(move |_theme| container::Style {
-            background: Some(Background::Color(C_PANEL)),
-            border: Border::default()
-                .width(px(1.0, s))
-                .color(C_BORDER)
-                .rounded(iced::border::Radius::new(px(0.0, s)).top_right(px(16.0, s)).bottom_right(px(16.0, s))),
-            ..Default::default()
-        })
-        .into()
 }
 
 fn win_size_width(app: &App) -> f32 {

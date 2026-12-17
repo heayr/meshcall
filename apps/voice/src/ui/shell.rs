@@ -1,4 +1,4 @@
-//! Оболочка: desktop (рейка + список чатов + контент) и compact (top-bar + drawer).
+//! Оболочка: desktop (рейка + список чатов + контент) и compact (top-bar + нижние табы).
 
 use crate::*;
 use super::theme::*;
@@ -6,7 +6,7 @@ use super::widgets::*;
 use super::chat::chat_screen;
 use super::settings::settings_screen;
 use super::sections::{calls_screen, contacts_screen, chats_screen};
-use super::sidebar::{chat_list_panel, drawer_sidebar, new_chat_panel, rail};
+use super::sidebar::{chat_list_panel, new_chat_panel, rail};
 use iced::widget::{
     button, column, container, row, space, text, Column, Stack,
 };
@@ -171,7 +171,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         )
     };
 
-    // Адаптивная оболочка: Compact/Medium (<900) — top-bar + drawer;
+    // Адаптивная оболочка: Compact/Medium (<900) — top-bar + нижние табы;
     // Expanded/Wide (≥900) — рейка + колонка чатов + контент.
     if compact {
         compact_shell(app, s, top, main)
@@ -216,8 +216,8 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
     }
 }
 
-/// Compact-оболочка: top-bar + контент; тосты/баннер — оверлей поверх контента,
-/// drawer — поверх всего через Stack. Ничего не pushится в колонку.
+/// Compact-оболочка: top-bar + контент + нижняя навигация; тосты/баннер —
+/// оверлей поверх контента. Ничего не pushится в колонку.
 pub(crate) fn compact_shell<'a>(
     app: &'a App,
     s: f32,
@@ -241,7 +241,7 @@ pub(crate) fn compact_shell<'a>(
         }
     };
     if app.in_call() {
-        // Полноэкранный звонок/видеозвонок: без top-bar, табов и drawer.
+        // Полноэкранный звонок/видеозвонок: без top-bar и табов.
         return container(main_area)
             .width(Fill)
             .height(Fill)
@@ -300,21 +300,6 @@ pub(crate) fn compact_shell<'a>(
         ..Default::default()
     })
     .into();
-
-    if app.drawer_open {
-        //Drawer открыт — нижняя панель под drawer'ом.
-        let drawer_w =
-            ui::theme::DRAWER_MAX.min(ui::theme::DRAWER_WIDTH_FRACTION * app.win_size.width);
-        return Stack::from_vec(vec![content])
-            .width(Fill)
-            .height(Fill)
-            .push(
-                row![drawer_sidebar(app, s, drawer_w), scrim()]
-                    .width(Fill)
-                    .height(Fill),
-            )
-            .into();
-    }
 
     // База: контент + нижняя навигация.
     let base: Element<'_, Message> = column![content, bottom_bar]
@@ -393,19 +378,6 @@ pub(crate) fn top_bar(app: &App, s: f32) -> Element<'_, Message> {
         ..Default::default()
     })
     .into()
-}
-
-/// Подложка под drawer: тап = закрыть drawer.
-pub(crate) fn scrim() -> Element<'static, Message> {
-    button(space::horizontal())
-        .width(Fill)
-        .height(Fill)
-        .style(move |_theme: &Theme, _status: button::Status| button::Style {
-            background: Some(Background::Color(ui::theme::C_OVERLAY)),
-            ..Default::default()
-        })
-        .on_press(Message::CloseDrawer)
-        .into()
 }
 
 /// Заголовок top-bar Compact: экран или активный чат.

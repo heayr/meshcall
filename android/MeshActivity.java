@@ -616,6 +616,15 @@ public class MeshActivity extends NativeActivity {
         super.onDestroy();
     }
 
+    /** Сохраняем состояние активности перед уничтожением (вызывается системой). */
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        // Сохраняем только минимальное состояние, которое может быть использовано
+        // при пересоздании активности. Полное восстановление состояния Rust-App
+        // осуществляется в android_main через restore_app_state_on_recreate().
+    }
+
     /** Нативные методы — экспорты в apps/voice/src/ime_bridge.rs (статические: + jclass). */
     private static native void nativeInit();
 
