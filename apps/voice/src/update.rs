@@ -17,6 +17,7 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             | Message::DeleteChat
             | Message::MeshEvent(MeshEvent::Chat { .. })
             | Message::MeshEvent(MeshEvent::Deleted { .. })
+            | Message::MeshEvent(MeshEvent::SyncHistory { .. })
             // Отправка по кнопке «готово» на Android-клавиатуре.
             | Message::ImeEvent(crate::ime_bridge::ImeEvent::EditorAction(2 | 6 | 7))
     );
@@ -54,7 +55,68 @@ fn ime_target_mut(app: &mut App) -> &mut String {
         FocusedFieldKind::FounderSecret => &mut app.founder_secret_draft,
         FocusedFieldKind::VerifyTarget => &mut app.verify_target_draft,
         FocusedFieldKind::Rename => &mut app.rename_draft,
+        FocusedFieldKind::AccountName => &mut app.account_name_draft,
+        FocusedFieldKind::AccountPass => &mut app.account_pass_draft,
+        FocusedFieldKind::AccountNickname => &mut app.account_nickname_draft,
+        FocusedFieldKind::VerifyAccountName => &mut app.verify_account_draft,
     }
+}
+
+/// Отправить конверт на relay; канал полон — тост + false (relay выключен —
+/// false без тоста: вызывающий сам проверил relay_tx.is_none()).
+fn send_relay_ctl(app: &mut App, ctl: mc_relay::RelayCtl) -> bool {
+    match &app.mesh.relay_tx {
+        Some(tx) => {
+            if tx.try_send(ctl).is_ok() {
+                true
+            } else {
+                app.toast("ретранслятор перегружен — повторите");
+                false
+            }
+        }
+        None => false,
+    }
+}
+
+/// Запушить шифртекст записи в E2EE-историю (SyncPush). Без ключа аккаунта —
+/// молча пропускаем (история пишется только когда ты в аккаунте). Слишком
+/// длинный конверт (> MAX_FRAME_LEN) тоже пропускаем — relay бы дропнул.
+fn push_sync_ct(app: &App, entry: &SyncEntry) {
+    let Some(key) = app.account_key else {
+        return;
+    };
+    let ct = encrypt_entry(&key, entry);
+    if ct.len() > mc_protocol::MAX_FRAME_LEN {
+        return;
+    }
+    if let Some(tx) = &app.mesh.relay_tx {
+        let _ = tx.try_send(mc_relay::RelayCtl::SyncPush { items: vec![ct] });
+    }
+}
+
+/// Слить одну запись истории в чат (дедуп по msg_id внутри чата).
+/// Системный чат не сливается (у него нет ключа — в историю не пушится).
+fn merge_sync_entry(app: &mut App, entry: &SyncEntry) {
+    let Some(chat_id) = ChatId::from_key(&entry.chat_key) else {
+        return;
+    };
+    let idx = app.ensure_chat(chat_id);
+    if let Some(id) = entry.msg_id {
+        if app.chats[idx].lines.iter().any(|l| l.msg_id == Some(id)) {
+            return;
+        }
+    }
+    app.chats[idx].lines.push(ChatLine {
+        who: entry.who.clone(),
+        ts: unix_hhmm(entry.ts),
+        system: false,
+        text: entry.text.clone(),
+        mine: entry.mine,
+        sent_at: None,
+        sent_unix: if entry.mine { Some(entry.ts) } else { None },
+        msg_id: entry.msg_id,
+    });
+    trim_chat_at(app, idx);
 }
 
 /// Начать исходящий звонок (голос или видео): Ring/VideoRing + ожидание ответа.
@@ -176,6 +238,103 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
             }
             iced::Task::none()
         }
+        // ─── Аккаунт (один аккаунт — все устройства) ───
+        Message::AccountNameChanged(s) => {
+            app.account_name_draft = s;
+            iced::Task::none()
+        }
+        Message::AccountPassChanged(s) => {
+            app.account_pass_draft = s;
+            iced::Task::none()
+        }
+        Message::AccountNicknameChanged(s) => {
+            app.account_nickname_draft = s;
+            iced::Task::none()
+        }
+        Message::AccountCreate => {
+            let name = app.account_name_draft.trim().to_string();
+            let pass = app.account_pass_draft.clone();
+            if !valid_name(&name) {
+                app.account_status = Some("имя: 3–32 символа, без пробелов".into());
+            } else if !valid_pass(&pass) {
+                app.account_status = Some("пароль: 6–128 символов".into());
+            } else if app.mesh.relay_tx.is_none() {
+                app.toast("ретранслятор выключен — аккаунт невозможен");
+            } else {
+                if send_relay_ctl(
+                    app,
+                    mc_relay::RelayCtl::CreateAccount { name, pass: pass.clone() },
+                ) {
+                    app.account_pass_pending = Some(pass);
+                }
+            }
+            iced::Task::none()
+        }
+        Message::AccountLogin => {
+            let name = app.account_name_draft.trim().to_string();
+            let pass = app.account_pass_draft.clone();
+            if !valid_name(&name) {
+                app.account_status = Some("имя: 3–32 символа, без пробелов".into());
+            } else if !valid_pass(&pass) {
+                app.account_status = Some("пароль: 6–128 символов".into());
+            } else if app.mesh.relay_tx.is_none() {
+                app.toast("ретранслятор выключен — вход невозможен");
+            } else {
+                if send_relay_ctl(
+                    app,
+                    mc_relay::RelayCtl::LoginAccount { name, pass: pass.clone() },
+                ) {
+                    app.account_pass_pending = Some(pass);
+                }
+            }
+            iced::Task::none()
+        }
+        Message::AccountLogout => {
+            clear_account();
+            app.account_name = None;
+            app.account_nickname = None;
+            app.account_level = 0;
+            app.account_salt = [0u8; 16];
+            app.account_key = None;
+            app.account_pass_pending = None;
+            app.account_status = None;
+            app.account_nickname_draft.clear();
+            app.sync_cursor = 0;
+            app.sync_fetching = false;
+            app.toast("вы вышли из аккаунта (другие устройства останутся привязаны до перезахода)");
+            iced::Task::none()
+        }
+        Message::AccountNicknameSave => {
+            let nick = app.account_nickname_draft.trim().to_string();
+            if app.account_name.is_none() {
+                app.account_status = Some("вы не в аккаунте".into());
+            } else if !valid_nick(&nick) {
+                app.account_status = Some("ник: 1–32 символа, без переводов строк".into());
+            } else if !send_relay_ctl(app, mc_relay::RelayCtl::SetNickname { nickname: nick }) {
+                app.toast("ретранслятор перегружен — повторите");
+            }
+            iced::Task::none()
+        }
+        Message::VerifyAccountNameChanged(s) => {
+            app.verify_account_draft = s;
+            iced::Task::none()
+        }
+        Message::VerifyAccountLevelSelected(level) => {
+            app.verify_account_level = level;
+            iced::Task::none()
+        }
+        Message::VerifyAccountDo => {
+            let name = app.verify_account_draft.trim().to_string();
+            if !valid_name(&name) {
+                app.account_status = Some("имя: 3–32 символа, без пробелов".into());
+            } else if !send_relay_ctl(
+                app,
+                mc_relay::RelayCtl::VerifyAccount { name, level: app.verify_account_level },
+            ) {
+                app.toast("ретранслятор перегружен — повторите");
+            }
+            iced::Task::none()
+        }
         // Android IME (JNI-мост): Gboard шлёт текст через MeshInputConnection →
         // nativeCommitText/nativeDeleteSurrounding/nativeEditorAction → шина IME_EVENTS
         // → subscription → сюда. winit TextEvent-путь на Android мёртв (IME не идёт
@@ -286,6 +445,21 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                     } else {
                         app.my_name.clone()
                     };
+                    let ts = now_unix();
+                    // E2EE-история: пуш шифртекста на relay (только в аккаунте).
+                    if let Some(chat_key) = app.chats[app.active_chat].id.key() {
+                        push_sync_ct(
+                            app,
+                            &SyncEntry {
+                                chat_key,
+                                who: who.clone(),
+                                text: text.clone(),
+                                msg_id: Some(msg_id),
+                                ts,
+                                mine: true,
+                            },
+                        );
+                    }
                     app.chat_mut().push(ChatLine {
                         who,
                         ts: now_hhmm(),
@@ -293,7 +467,7 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                         text,
                         mine: true,
                         sent_at: Some(Instant::now()),
-                        sent_unix: Some(now_unix()),
+                        sent_unix: Some(ts),
                         msg_id: Some(msg_id),
                     });
                     app.input.clear();
@@ -1143,6 +1317,21 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                     }
                     let short_from = app.peer_name(from);
                     app.toast(format!("{} — новое сообщение", short_from));
+                    // E2EE-история: входящее тоже пушим (на других устройствах
+                    // аккаунта — та же история; дедуп по msg_id при слиянии).
+                    if let Some(chat_key) = app.chats[chat_idx].id.key() {
+                        push_sync_ct(
+                            app,
+                            &SyncEntry {
+                                chat_key,
+                                who: who.clone(),
+                                text: text.clone(),
+                                msg_id: Some(id),
+                                ts: now_unix(),
+                                mine: false,
+                            },
+                        );
+                    }
                     app.chats[chat_idx].lines.push(ChatLine {
                         who,
                         ts: now_hhmm(),
@@ -1371,6 +1560,117 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                 }
                 MeshEvent::MyVerification { level } => {
                     app.verification_level = level;
+                }
+                MeshEvent::Registered => {
+                    // Авто-логин: account.txt есть — LoginAccount (каждый
+                    // reconnect, в т.ч. после рестарта relay).
+                    if let Some(creds) = load_account() {
+                        app.account_pass_pending = Some(creds.pass.clone());
+                        if !send_relay_ctl(
+                            app,
+                            mc_relay::RelayCtl::LoginAccount {
+                                name: creds.name,
+                                pass: creds.pass,
+                            },
+                        ) {
+                            app.account_pass_pending = None;
+                        }
+                    }
+                }
+                MeshEvent::AccountResult {
+                    ok,
+                    name,
+                    nickname,
+                    level,
+                    salt,
+                    reason,
+                } => {
+                    if !ok {
+                        app.account_status = reason;
+                        app.account_pass_pending = None;
+                        // Авто-логин не удался и мы не в аккаунте: стираем
+                        // account.txt — иначе цикл ретраев каждый reconnect.
+                        if app.account_name.is_none() {
+                            clear_account();
+                        }
+                    } else if let Some(pass) = app.account_pass_pending.take() {
+                        // Свой Create/Login: креды на диск, ключ истории,
+                        // выборка страницы записей.
+                        save_account(&name, &pass);
+                        app.account_name = Some(name.clone());
+                        app.account_nickname =
+                            if nickname.is_empty() { None } else { Some(nickname.clone()) };
+                        app.account_level = level;
+                        app.account_salt = salt;
+                        app.account_pass_draft.clear();
+                        if let Some(key) = derive_account_key(&pass, &salt) {
+                            app.account_key = Some(key);
+                            app.sync_cursor = 0;
+                            app.sync_fetching = true;
+                            if !send_relay_ctl(
+                                app,
+                                mc_relay::RelayCtl::SyncFetch { after_seq: 0 },
+                            ) {
+                                app.sync_fetching = false;
+                            }
+                        }
+                        app.account_status = None;
+                        app.toast(format!("Добро пожаловать, @{name}"));
+                    } else if salt != [0u8; 16]
+                        && app
+                            .account_name
+                            .as_deref()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(&name))
+                    {
+                        // Итог SetNickname своего аккаунта (соль настоящая).
+                        app.account_nickname =
+                            if nickname.is_empty() { None } else { Some(nickname) };
+                        app.account_level = level;
+                        app.account_status = None;
+                        app.toast("Ник обновлён");
+                    }
+                    // Иначе — итог VerifyAccount для верификатора (salt [0;16],
+                    // имя — цель): только статус, своё состояние не трогаем.
+                }
+                MeshEvent::AccountEvent { name, nickname, level } => {
+                    // Ник/уровень аккаунта сменили на другом устройстве.
+                    if app
+                        .account_name
+                        .as_deref()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(&name))
+                    {
+                        app.account_nickname =
+                            if nickname.is_empty() { None } else { Some(nickname) };
+                        app.account_level = level;
+                    }
+                }
+                MeshEvent::Denied { reason } => {
+                    app.toast(reason);
+                }
+                MeshEvent::SyncHistory { items } => {
+                    if items.is_empty() {
+                        // Пустая страница — история выкачана до конца.
+                        app.sync_fetching = false;
+                    } else if let Some(key) = app.account_key {
+                        let mut max_seq = app.sync_cursor;
+                        for item in &items {
+                            if let Some(entry) = decrypt_entry(&key, &item.ct) {
+                                merge_sync_entry(app, &entry);
+                            }
+                            max_seq = max_seq.max(item.seq);
+                        }
+                        app.sync_cursor = max_seq;
+                        // Следующая страница (страница ограничена, seq строго
+                        // растёт — цикл завершится пустой страницей).
+                        if !send_relay_ctl(
+                            app,
+                            mc_relay::RelayCtl::SyncFetch { after_seq: max_seq },
+                        ) {
+                            app.sync_fetching = false;
+                        }
+                    } else {
+                        app.sync_fetching = false;
+                    }
                 }
             }
             iced::Task::none()

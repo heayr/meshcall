@@ -253,6 +253,32 @@ pub(crate) struct App {
     pub(crate) verification_level: u8,
     /// Статус последней попытки верификации (сообщение об ошибке или успех).
     pub(crate) verification_status: Option<String>,
+    /// Имя аккаунта (один аккаунт — все устройства); None — не в аккаунте.
+    pub(crate) account_name: Option<String>,
+    /// Ник аккаунта (сменю сам; другие устройства получают AccountEvent).
+    pub(crate) account_nickname: Option<String>,
+    /// Уровень аккаунта (0 — не верифицирован: гейт relay отклоняет запись).
+    pub(crate) account_level: u8,
+    /// Соль с relay — ключ истории выводится из пароля + соли.
+    pub(crate) account_salt: [u8; 16],
+    /// Ключ E2EE-истории (argon2id из пароля+соли); None — история не шифруется.
+    pub(crate) account_key: Option<[u8; 32]>,
+    /// Пароль для текущей Create/Login — забирается при AccountResult.
+    pub(crate) account_pass_pending: Option<String>,
+    /// Черновики аккаунт-форм (настройки).
+    pub(crate) account_name_draft: String,
+    pub(crate) account_pass_draft: String,
+    pub(crate) account_nickname_draft: String,
+    /// Черновик «верифицировать аккаунт по имени» (основатель).
+    pub(crate) verify_account_draft: String,
+    /// Выбранный уровень для верификации аккаунта (1 или 2).
+    pub(crate) verify_account_level: u8,
+    /// Статус аккаунт-операций (ошибка или успех).
+    pub(crate) account_status: Option<String>,
+    /// Курсор выборки истории: последний seq на relay.
+    pub(crate) sync_cursor: u64,
+    /// Идёт пагинация истории (после логина тянем страницы до пустой).
+    pub(crate) sync_fetching: bool,
 }
 
 /// Масштаб интерфейса: читается из ui_scale.txt, clamp 0.75..=2.0.
@@ -465,6 +491,26 @@ pub(crate) enum Message {
     VerifyLevelSelected(u8),
     /// Отправить запрос верификации на relay.
     DoVerifyUser,
+    /// Черновик имени аккаунта.
+    AccountNameChanged(String),
+    /// Черновик пароля аккаунта.
+    AccountPassChanged(String),
+    /// Черновик ника аккаунта.
+    AccountNicknameChanged(String),
+    /// Создать аккаунт (имя+пароль → relay).
+    AccountCreate,
+    /// Войти в аккаунт (имя+пароль → relay).
+    AccountLogin,
+    /// Выйти из аккаунта (локально: account.txt + состояние).
+    AccountLogout,
+    /// Сохранить новый ник аккаунта (→ relay SetNickname).
+    AccountNicknameSave,
+    /// Черновик имени аккаунта для верификации (основатель).
+    VerifyAccountNameChanged(String),
+    /// Выбран уровень верификации аккаунта.
+    VerifyAccountLevelSelected(u8),
+    /// Верифицировать аккаунт по имени (→ relay VerifyAccount).
+    VerifyAccountDo,
     /// Смена нижнего таба навигации (Telegram-style).
     BottomTabSelected(usize),
     /// Какое поле ввода в фокусе (для маршрутизации IME-коммитов в Settings).
@@ -492,6 +538,10 @@ pub(crate) enum FocusedFieldKind {
     FounderSecret, // founder_secret_draft
     VerifyTarget,  // verify_target_draft
     Rename,        // rename_draft
+    AccountName,       // account_name_draft
+    AccountPass,       // account_pass_draft
+    AccountNickname,   // account_nickname_draft
+    VerifyAccountName, // verify_account_draft
     Composer,      // input (композер чата)
 }
 
@@ -587,6 +637,20 @@ impl App {
             prev_screen: Screen::Chats,
             new_chat_open: false,
             verification_status: None,
+            account_name: None,
+            account_nickname: None,
+            account_level: 0,
+            account_salt: [0u8; 16],
+            account_key: None,
+            account_pass_pending: None,
+            account_name_draft: String::new(),
+            account_pass_draft: String::new(),
+            account_nickname_draft: String::new(),
+            verify_account_draft: String::new(),
+            verify_account_level: 1,
+            account_status: None,
+            sync_cursor: 0,
+            sync_fetching: false,
             chat_names: load_chat_names(),
             rename_open: false,
             rename_draft: String::new(),

@@ -81,6 +81,9 @@ async fn session(
                     }
                     Ok(RelayEvent::Registered) => {
                         tracing::info!("relay: зарегистрирован {}", short_id(mesh.my_id));
+                        // Auto-login: UI по этому событию шлёт LoginAccount
+                        // из account.txt (каждый reconnect — повторный логин).
+                        emit(MeshEvent::Registered);
                         // свежие hello видят и relay-only пиры. Сервер дропает
                         // не-конверты, поэтому hello едет внутри Data{to: None}.
                         let hello = mesh.hello_bytes();
@@ -112,6 +115,32 @@ async fn session(
                     }
                     Ok(RelayEvent::MyVerification { level }) => {
                         emit(MeshEvent::MyVerification { level });
+                    }
+                    Ok(RelayEvent::AccountResult {
+                        ok,
+                        name,
+                        nickname,
+                        level,
+                        salt,
+                        reason,
+                    }) => {
+                        emit(MeshEvent::AccountResult {
+                            ok,
+                            name,
+                            nickname,
+                            level,
+                            salt,
+                            reason,
+                        });
+                    }
+                    Ok(RelayEvent::AccountEvent { name, nickname, level }) => {
+                        emit(MeshEvent::AccountEvent { name, nickname, level });
+                    }
+                    Ok(RelayEvent::Denied { reason }) => {
+                        emit(MeshEvent::Denied { reason });
+                    }
+                    Ok(RelayEvent::SyncHistory { items }) => {
+                        emit(MeshEvent::SyncHistory { items });
                     }
                     Ok(RelayEvent::FounderResult { vouch, reason }) => {
                         match vouch {

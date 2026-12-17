@@ -23,6 +23,7 @@ use std::sync::atomic::AtomicU64;
 use iced::{Size, Theme};
 use ui::theme::{C_BG, C_DANGER, C_PRIMARY, C_SUCCESS, C_TEXT, C_WARNING, F_REGULAR};
 
+mod account;
 mod android_insets;
 mod app;
 mod audio_ctl;
@@ -43,6 +44,7 @@ mod update;
 mod util;
 mod video;
 
+pub(crate) use account::*;
 pub(crate) use android_insets::*;
 pub(crate) use app::*;
 pub(crate) use audio_ctl::*;

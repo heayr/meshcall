@@ -53,6 +53,25 @@ pub(crate) enum MeshEvent {
     },
     /// Уровень верификации своего аккаунта (ответ на CheckMyVerification или при регистрации).
     MyVerification { level: u8 },
+    /// Регистрация на relay завершена — авто-логин в аккаунт (account.txt).
+    Registered,
+    /// Итог аккаунт-операции (Create/Login/SetNickname/VerifyAccount).
+    /// `salt` — при успехе (ключ истории); VerifyAccount отвечает salt=[0;16]
+    /// и именем ЦЕЛИ (своё состояние не трогать).
+    AccountResult {
+        ok: bool,
+        name: String,
+        nickname: String,
+        level: u8,
+        salt: [u8; 16],
+        reason: Option<String>,
+    },
+    /// Аккаунт изменился (ник/уровень) — другим онлайн-устройствам аккаунта.
+    AccountEvent { name: String, nickname: String, level: u8 },
+    /// Запись отклонена гейтом relay (аккаунт не верифицирован).
+    Denied { reason: String },
+    /// Страница E2EE-истории (шифртекст блобы; расшифровка на сайте UI).
+    SyncHistory { items: Vec<mc_relay::SyncItem> },
 }
 
 pub(crate) static EVENTS: OnceLock<broadcast::Sender<MeshEvent>> = OnceLock::new();

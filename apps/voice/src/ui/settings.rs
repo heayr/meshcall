@@ -637,12 +637,120 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
         compact,
     );
 
+    // ─── Аккаунт (один аккаунт — все устройства) ───
+    let account_body = if app.account_name.is_none() {
+        let ready = valid_name(&app.account_name_draft) && valid_pass(&app.account_pass_draft);
+        let btns = row![
+            primary_button(
+                "Создать",
+                if ready { Some(Message::AccountCreate) } else { None },
+                s,
+            ),
+            primary_button(
+                "Войти",
+                if ready { Some(Message::AccountLogin) } else { None },
+                s,
+            ),
+        ]
+        .spacing(px(8.0, s))
+        .align_y(Alignment::Center);
+        let mut col: Vec<Element<'_, Message>> = vec![
+            field_label("ИМЯ АККАУНТА", s),
+            tracked_input(
+                styled_input(
+                    text_input("3–32 символа, без пробелов…", &app.account_name_draft)
+                        .on_input(Message::AccountNameChanged)
+                        .size(px(14.0, s))
+                        .width(Fill),
+                ),
+                FocusedFieldKind::AccountName,
+            ),
+            field_label("ПАРОЛЬ", s),
+            tracked_input(
+                styled_input(
+                    text_input("6–128 символов…", &app.account_pass_draft)
+                        .on_input(Message::AccountPassChanged)
+                        .secure(true)
+                        .size(px(14.0, s))
+                        .width(Fill),
+                ),
+                FocusedFieldKind::AccountPass,
+            ),
+            btns.into(),
+            hint_text(
+                "Один аккаунт — все устройства: профиль и E2EE-история чатов синхронизируются через ретранслятор (пароль знает только ты). До верификации основателем писать в чаты нельзя.",
+                s,
+            ),
+        ];
+        if let Some(status) = &app.account_status {
+            col.push(hint_text(status, s));
+        }
+        Column::from_vec(col).spacing(px(8.0, s)).width(Fill).into()
+    } else {
+        let name = app.account_name.clone().unwrap_or_default();
+        let level_hint = match app.account_level {
+            0 => "не верифицирован — писать в чаты нельзя",
+            1 => "верифицирован (уровень 1)",
+            2 => "верифицирован (уровень 2)",
+            _ => "не верифицирован",
+        }
+        .to_string();
+        let mut col: Vec<Element<'_, Message>> = vec![
+            field_label("В АККАУНТЕ", s),
+            row![
+                column![
+                    text(format!("@{name}")).size(px(14.5, s)).color(C_TEXT).font(F_SEMIBOLD).width(Fill),
+                    text(level_hint).size(px(12.0, s)).color(
+                        if app.account_level >= 1 { C_SUCCESS } else { C_MUTED },
+                    ),
+                ]
+                .spacing(px(2.0, s))
+                .width(Fill),
+                ghost_button("Выйти", Message::AccountLogout, s),
+            ]
+            .spacing(px(8.0, s))
+            .align_y(Alignment::Center)
+            .width(Fill)
+            .into(),
+            field_label("НИК", s),
+            tracked_input(
+                styled_input(
+                    text_input(
+                        app.account_nickname.as_deref().unwrap_or("Ник виден другим устройствам…"),
+                        &app.account_nickname_draft,
+                    )
+                    .on_input(Message::AccountNicknameChanged)
+                    .size(px(14.0, s))
+                    .width(Fill),
+                ),
+                FocusedFieldKind::AccountNickname,
+            ),
+            primary_button_wide("Сохранить ник", Some(Message::AccountNicknameSave), s),
+            hint_text(
+                "Ник и уровень обновляются на всех твоих устройствах. История чатов шифруется ключом из пароля + соли.",
+                s,
+            ),
+        ];
+        if let Some(status) = &app.account_status {
+            col.push(hint_text(status, s));
+        }
+        Column::from_vec(col).spacing(px(8.0, s)).width(Fill).into()
+    };
+    let account_card = card(vec![account_body], s, compact);
+
     let mut blocks: Vec<Element<'_, Message>> = Vec::new();
     blocks.push(hero);
     blocks.push(group(
         "Профиль",
         "Имя, фамилия и телефон передаются в сети через Hello",
         profile_body,
+        s,
+        compact,
+    ));
+    blocks.push(group(
+        "Аккаунт",
+        "Один аккаунт на всех устройствах",
+        account_card,
         s,
         compact,
     ));
@@ -683,6 +791,32 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
                 "Верифицировать",
                 if app.verify_target_draft.len() == 64 && app.verify_level > 0 {
                     Some(Message::DoVerifyUser)
+                } else {
+                    None
+                },
+                s,
+            ),
+            field_label("ВЕРИФИЦИРОВАТЬ АККАУНТ ПО ИМЕНИ", s),
+            tracked_input(
+                styled_input(
+                    text_input("Имя аккаунта…", &app.verify_account_draft)
+                        .on_input(Message::VerifyAccountNameChanged)
+                        .size(px(14.0, s))
+                        .width(Fill),
+                ),
+                FocusedFieldKind::VerifyAccountName,
+            ),
+            row![
+                ghost_button("Уровень 1 (пользователь)", Message::VerifyAccountLevelSelected(1), s),
+                ghost_button("Уровень 2 (модератор)", Message::VerifyAccountLevelSelected(2), s),
+            ]
+            .spacing(px(8.0, s))
+            .width(Fill)
+            .into(),
+            primary_button_wide(
+                "Выдать уровень аккаунту",
+                if valid_name(&app.verify_account_draft) {
+                    Some(Message::VerifyAccountDo)
                 } else {
                     None
                 },
