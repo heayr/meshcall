@@ -372,7 +372,7 @@ fn section_label(label: &str, s: f32) -> Element<'static, Message> {
 
 // ─────────────── панель «Новый чат» ───────────────
 
-fn new_chat_panel(app: &App, s: f32) -> Element<'_, Message> {
+pub(crate) fn new_chat_panel(app: &App, s: f32) -> Element<'_, Message> {
     let label = |t: &str| -> Element<'static, Message> {
         text(t.to_string())
             .size(px(11.0, s))

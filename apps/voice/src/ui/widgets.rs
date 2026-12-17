@@ -43,7 +43,21 @@ pub(crate) const ICON_PLUS: &[u8] = include_bytes!("../../../../assets/icons/plu
 pub(crate) const ICON_MIC: &[u8] = include_bytes!("../../../../assets/icons/mic.svg");
 pub(crate) const ICON_MIC_MUTED: &[u8] = include_bytes!("../../../../assets/icons/mic_muted.svg");
 pub(crate) const ICON_PHONE: &[u8] = include_bytes!("../../../../assets/icons/phone.svg");
+pub(crate) const ICON_BACK: &[u8] = include_bytes!("../../../../assets/icons/back.svg");
+pub(crate) const ICON_PLUS_DARK: &[u8] = include_bytes!("../../../../assets/icons/plus_dark.svg");
 pub(crate) const ICON_QR: &[u8] = include_bytes!("../../../../assets/icons/qr.svg");
+pub(crate) const ICON_TAB_CHAT: &[u8] = include_bytes!("../../../../assets/icons/tab_chat.svg");
+pub(crate) const ICON_TAB_CHAT_ACTIVE: &[u8] = include_bytes!("../../../../assets/icons/tab_chat_active.svg");
+pub(crate) const ICON_TAB_CALLS: &[u8] = include_bytes!("../../../../assets/icons/tab_calls.svg");
+pub(crate) const ICON_TAB_CALLS_ACTIVE: &[u8] = include_bytes!("../../../../assets/icons/tab_calls_active.svg");
+pub(crate) const ICON_TAB_CONTACTS: &[u8] = include_bytes!("../../../../assets/icons/tab_contacts.svg");
+pub(crate) const ICON_TAB_CONTACTS_ACTIVE: &[u8] = include_bytes!("../../../../assets/icons/tab_contacts_active.svg");
+pub(crate) const ICON_TAB_SETTINGS: &[u8] = include_bytes!("../../../../assets/icons/tab_settings.svg");
+pub(crate) const ICON_TAB_SETTINGS_ACTIVE: &[u8] = include_bytes!("../../../../assets/icons/tab_settings_active.svg");
+pub(crate) const ICON_CALL_ACCEPT: &[u8] = include_bytes!("../../../../assets/icons/call_accept.svg");
+pub(crate) const ICON_CALL_END: &[u8] = include_bytes!("../../../../assets/icons/call_end.svg");
+pub(crate) const ICON_MIC_WHITE: &[u8] = include_bytes!("../../../../assets/icons/mic_white.svg");
+pub(crate) const ICON_MIC_MUTED_WHITE: &[u8] = include_bytes!("../../../../assets/icons/mic_muted_white.svg");
 
 /// Кэш svg::Handle по указателю статического массива байтов.
 /// Свежий handle каждый кадр = новый id → рендерер ре-растеризует SVG → мерцание.
@@ -251,7 +265,7 @@ pub(crate) fn ghost_button(label: &str, msg: Message, s: f32) -> Element<'static
         .into()
 }
 
-/// Кнопка-иконка 40×40: прозрачная, hover-подложка, r12.
+/// Круглая кнопка-иконка 44×44: прозрачная, hover-подложка (Telegram-style touch 44+).
 pub(crate) fn icon_ghost_button(
     icon_bytes: &'static [u8],
     icon_size: f32,
@@ -259,8 +273,8 @@ pub(crate) fn icon_ghost_button(
     s: f32,
 ) -> Element<'static, Message> {
     button(icon(icon_bytes, icon_size, s))
-        .width(px(40.0, s))
-        .height(px(40.0, s))
+        .width(px(44.0, s))
+        .height(px(44.0, s))
         .padding(0.0)
         .style(move |_theme: &Theme, status: button::Status| {
             let background = match status {
@@ -272,7 +286,7 @@ pub(crate) fn icon_ghost_button(
             button::Style {
                 background,
                 text_color: C_TEXT_SECONDARY,
-                border: Border::default().rounded(12.0 * s),
+                border: Border::default().rounded(22.0 * s),
                 ..Default::default()
             }
         })
@@ -290,8 +304,8 @@ pub(crate) fn icon_toggle_button(
     s: f32,
 ) -> Element<'static, Message> {
     button(icon(icon_bytes, icon_size, s))
-        .width(px(40.0, s))
-        .height(px(40.0, s))
+        .width(px(44.0, s))
+        .height(px(44.0, s))
         .padding(0.0)
         .style(move |_theme: &Theme, status: button::Status| {
             let background = if active {
@@ -307,7 +321,7 @@ pub(crate) fn icon_toggle_button(
             button::Style {
                 background,
                 text_color: C_TEXT_SECONDARY,
-                border: Border::default().rounded(12.0 * s),
+                border: Border::default().rounded(22.0 * s),
                 ..Default::default()
             }
         })
@@ -430,7 +444,8 @@ pub(crate) fn send_icon_button(msg: Option<Message>, s: f32) -> Element<'static,
     btn.into()
 }
 
-/// Круглая кнопка микрофона в композере: muted — danger-подложка.
+/// Круглая кнопка микрофона в композере: нейтральная подложка; mute виден
+/// только по иконке (красный перечёркнутый микрофон), без кричащей заливки.
 pub(crate) fn mic_icon_button(muted: bool, s: f32) -> Element<'static, Message> {
     button(icon(if muted { ICON_MIC_MUTED } else { ICON_MIC }, 18.0, s))
         .width(px(44.0, s))
@@ -439,7 +454,6 @@ pub(crate) fn mic_icon_button(muted: bool, s: f32) -> Element<'static, Message> 
         .style(move |_theme: &Theme, status: button::Status| {
             let bg = match status {
                 button::Status::Hovered | button::Status::Pressed => C_SURFACE_HOVER,
-                _ if muted => C_DANGER_SOFT,
                 _ => C_SURFACE_RAISED,
             };
             button::Style {
@@ -450,5 +464,35 @@ pub(crate) fn mic_icon_button(muted: bool, s: f32) -> Element<'static, Message> 
             }
         })
         .on_press(Message::ToggleMic)
+        .into()
+}
+
+/// Цветная круглая кнопка с белой иконкой (действия звонка: ответить /
+/// отклонить / завершить / микрофон).
+pub(crate) fn solid_round_button(
+    icon_bytes: &'static [u8],
+    icon_size: f32,
+    diameter: f32,
+    bg: Color,
+    msg: Message,
+    s: f32,
+) -> Element<'static, Message> {
+    button(icon(icon_bytes, icon_size, s))
+        .width(px(diameter, s))
+        .height(px(diameter, s))
+        .padding(0.0)
+        .style(move |_theme: &Theme, status: button::Status| {
+            let bg = match status {
+                button::Status::Hovered | button::Status::Pressed => Color { a: 0.82, ..bg },
+                _ => bg,
+            };
+            button::Style {
+                background: Some(Background::Color(bg)),
+                text_color: Color::WHITE,
+                border: Border::default().rounded((diameter * 0.5) * s),
+                ..Default::default()
+            }
+        })
+        .on_press(msg)
         .into()
 }

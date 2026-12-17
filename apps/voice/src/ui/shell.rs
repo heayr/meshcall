@@ -6,7 +6,7 @@ use super::widgets::*;
 use super::chat::chat_screen;
 use super::settings::settings_screen;
 use super::sections::{calls_screen, contacts_screen, chats_screen};
-use super::sidebar::{chat_list_panel, drawer_sidebar, rail};
+use super::sidebar::{chat_list_panel, drawer_sidebar, new_chat_panel, rail};
 use iced::widget::{
     button, column, container, row, space, text, Column, Stack,
 };
@@ -51,8 +51,11 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         Screen::Contacts => contacts_screen(app, s),
     };
 
-    // Баннер звонка: входящий / исходящий / активный.
-    let banner: Option<Element<'_, Message>> = if let Some(from) = app.incoming {
+    // Баннер звонка: входящий / исходящий / активный. На экране «Звонки»
+    // баннер не нужен — там полноэкранный UI звонка с теми же действиями.
+    let banner: Option<Element<'_, Message>> = if matches!(app.screen, Screen::Calls) {
+        None
+    } else if let Some(from) = app.incoming {
         let name = app.peer_name(from);
         Some(
             container(
@@ -233,7 +236,7 @@ pub(crate) fn compact_shell<'a>(
         }
     };
     let col = match app.screen {
-        // У чата своя шапка в compact (бургер + аватар + название + иконки),
+        // У чата своя шапка в compact (назад + аватар + название + иконки),
         // у списка чатов — собственная шапка. Отдельный top-bar не нужен.
         Screen::Chats | Screen::Chat => column![main_area].width(Fill).height(Fill),
         _ => column![top_bar(app, s), main_area]
@@ -250,9 +253,10 @@ pub(crate) fn compact_shell<'a>(
         })
         .into();
 
-    // Нижняя навигационная панель (Telegram-style): 4 таба внизу экрана.
+    // Нижняя навигационная панель (Telegram-style): 4 таба (иконка + подпись).
     // Колонкой (не Stack): контент забирает Fill сверху, бар — фикс-высота снизу.
     // bottom_inset: на Android панель не заезжает под зону жест-навигации.
+    const BOTTOM_NAV_H: f32 = 58.0;
     let bottom_bar: Element<'_, Message> = container(
         row![
             bottom_tab_button(app.bottom_tab == 0, 0, s),
@@ -262,9 +266,10 @@ pub(crate) fn compact_shell<'a>(
         ]
         .spacing(px(2.0, s))
         .align_y(Alignment::Center)
+        .width(Fill)
     )
     .width(Fill)
-    .height(px(ui::theme::TOUCH_TARGET, s) + bottom_inset(app))
+    .height(px(BOTTOM_NAV_H, s) + bottom_inset(app))
     .padding(Padding {
         top: 0.0,
         right: 0.0,
@@ -280,17 +285,11 @@ pub(crate) fn compact_shell<'a>(
     })
     .into();
 
-    if !app.drawer_open {
-        // Возвращаем контент с нижней панелью внизу экрана.
-        column![content, bottom_bar]
-            .width(Fill)
-            .height(Fill)
-            .into()
-    } else {
+    if app.drawer_open {
         //Drawer открыт — нижняя панель под drawer'ом.
         let drawer_w =
             ui::theme::DRAWER_MAX.min(ui::theme::DRAWER_WIDTH_FRACTION * app.win_size.width);
-        Stack::from_vec(vec![content])
+        return Stack::from_vec(vec![content])
             .width(Fill)
             .height(Fill)
             .push(
@@ -298,69 +297,76 @@ pub(crate) fn compact_shell<'a>(
                     .width(Fill)
                     .height(Fill),
             )
+            .into();
+    }
+
+    // База: контент + нижняя навигация.
+    let base: Element<'_, Message> = column![content, bottom_bar]
+        .width(Fill)
+        .height(Fill)
+        .into();
+
+    if app.new_chat_open {
+        // Bottom sheet «Новый чат» (FAB на экране «Чаты»): всё в зоне
+        // большого пальца. Тап по затемнению или по крестику закрывает.
+        let dismiss: Element<'_, Message> = button(space::horizontal())
+            .width(Fill)
+            .height(Fill)
+            .padding(0.0)
+            .style(move |_theme: &Theme, _status: button::Status| button::Style {
+                background: Some(Background::Color(C_OVERLAY)),
+                ..Default::default()
+            })
+            .on_press(Message::ToggleNewChat)
+            .into();
+        let sheet: Element<'_, Message> = container(new_chat_panel(app, s))
+            .width(Fill)
+            .padding(Padding {
+                top: 12.0 * s,
+                right: 12.0 * s,
+                bottom: 12.0 * s + bottom_inset(app),
+                left: 12.0 * s,
+            })
+            .style(move |_theme: &Theme| container::Style {
+                background: Some(Background::Color(C_PANEL)),
+                border: Border::default()
+                    .rounded(
+                        iced::border::Radius::new(px(0.0, s))
+                            .top_left(px(20.0, s))
+                            .top_right(px(20.0, s)),
+                    )
+                    .width(px(1.0, s))
+                    .color(C_BORDER_SUBTLE),
+                ..Default::default()
+            })
+            .into();
+        let overlay: Element<'_, Message> = column![dismiss, sheet]
+            .width(Fill)
+            .height(Fill)
+            .into();
+        Stack::from_vec(vec![base])
+            .width(Fill)
+            .height(Fill)
+            .push(overlay)
             .into()
+    } else {
+        base
     }
 }
 
-/// Кнопка-бургер (открыть drawer) — в top-bar настроек и в шапке чата.
-pub(crate) fn burger_button(s: f32) -> Element<'static, Message> {
-    let bar = move |color: Color| {
-        container(space::horizontal())
-            .width(px(20.0, s))
-            .height(px(2.5, s))
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(color)),
-                border: Border::default().rounded(1.5 * s),
-                ..Default::default()
-            })
-    };
-    button(
-        column![bar(C_TEXT), bar(C_TEXT), bar(C_TEXT)]
-            .spacing(px(4.5, s))
-            .align_x(Alignment::Center),
-    )
-    .width(px(44.0, s))
-    .height(px(44.0, s))
-    .padding(0.0)
-    .style(move |_theme, status: button::Status| {
-        let background = match status {
-            button::Status::Hovered | button::Status::Pressed => {
-                Some(Background::Color(C_SURFACE_HOVER))
-            }
-            _ => None,
-        };
-        button::Style {
-            background,
-            text_color: C_TEXT,
-            border: Border::default().rounded(10.0 * s),
-            ..Default::default()
-        }
-    })
-    .on_press(Message::ToggleDrawer)
-    .into()
-}
-
-/// Top-bar Compact: бургер + заголовок экрана (настройки).
+/// Top-bar Compact: крупный заголовок экрана (Звонки / Контакты / Настройки).
 pub(crate) fn top_bar(app: &App, s: f32) -> Element<'_, Message> {
-    let burger = burger_button(s);
-
     container(
-        row![
-            burger,
-            text(screen_title(app))
-                .size(px(17.0, s))
-                .font(F_SEMIBOLD)
-                .color(C_TEXT),
-        ]
-        .spacing(px(10.0, s))
-        .align_y(Alignment::Center)
-        .width(Fill),
+        text(screen_title(app))
+            .size(px(23.0, s))
+            .font(F_SEMIBOLD)
+            .color(C_TEXT),
     )
     .padding(Padding {
-        top: 6.0 * s + top_inset(app),
-        right: 12.0 * s,
-        bottom: 6.0 * s,
-        left: 12.0 * s,
+        top: 4.0 * s + top_inset(app),
+        right: 16.0 * s,
+        bottom: 4.0 * s,
+        left: 16.0 * s,
     })
     .width(Fill)
     .style(move |_theme| container::Style {
@@ -400,22 +406,45 @@ pub(crate) fn screen_title(app: &App) -> String {
     }
 }
 
-/// Кнопка нижнего таба (Telegram-style): подпись, активный — cyan.
+/// Кнопка нижнего таба (Telegram-style): иконка + подпись, активный — cyan.
 fn bottom_tab_button(
     is_active: bool,
     tab_index: usize,
     s: f32,
 ) -> Element<'static, Message> {
     let labels = ["Чаты", "Звонки", "Контакты", "Настройки"];
+    let icon_bytes: &'static [u8] = match (tab_index, is_active) {
+        (0, true) => ICON_TAB_CHAT_ACTIVE,
+        (0, false) => ICON_TAB_CHAT,
+        (1, true) => ICON_TAB_CALLS_ACTIVE,
+        (1, false) => ICON_TAB_CALLS,
+        (2, true) => ICON_TAB_CONTACTS_ACTIVE,
+        (2, false) => ICON_TAB_CONTACTS,
+        (_, true) => ICON_TAB_SETTINGS_ACTIVE,
+        (_, false) => ICON_TAB_SETTINGS,
+    };
     let fg = if is_active { C_PRIMARY } else { C_MUTED };
 
     button(
-        text(labels[tab_index].to_string())
-            .size(px(12.0, s))
-            .color(fg),
+        column![
+            icon(icon_bytes, 22.0, s),
+            text(labels[tab_index].to_string())
+                .size(px(11.0, s))
+                .font(if is_active { F_MEDIUM } else { F_REGULAR })
+                .color(fg),
+        ]
+        .spacing(px(2.0, s))
+        .align_x(Alignment::Center)
+        .width(Fill),
     )
     .width(Fill)
     .height(Fill)
+    .padding(Padding {
+        top: 5.0 * s,
+        right: 0.0,
+        bottom: 5.0 * s,
+        left: 0.0,
+    })
     .style(move |_theme: &Theme, _status: button::Status| button::Style {
         background: None,
         text_color: fg,

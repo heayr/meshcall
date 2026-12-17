@@ -7,72 +7,136 @@ use super::widgets::*;
 use super::shell::top_inset;
 
 use iced::widget::{
-    button, column, container, row, scrollable, space, text, text_input, Column,
+    button, center, column, container, row, scrollable, space, text, text_input, Column, Stack,
 };
 
 use iced::{
     Alignment, Background, Border, Color, Element, Fill, Padding, Theme,
 };
 
+/// Кнопка-действие звонка: цветной круг 64 + подпись снизу (Telegram-style).
+fn call_control(
+    icon_bytes: &'static [u8],
+    label: &str,
+    bg: Color,
+    msg: Message,
+    s: f32,
+) -> Element<'static, Message> {
+    column![
+        solid_round_button(icon_bytes, 26.0, 64.0, bg, msg, s),
+        text(label.to_string())
+            .size(px(12.0, s))
+            .color(C_TEXT_SECONDARY),
+    ]
+    .spacing(px(8.0, s))
+    .align_x(Alignment::Center)
+    .into()
+}
+
 /// «Звонки». История звонков пока не персистится — честный пустой стейт;
-/// при активном звонке показываем карточку текущего состояния.
+/// при активном звонке — полноэкранный экран звонка (аватар, имя, действия).
 pub(crate) fn calls_screen(app: &App, s: f32) -> Element<'_, Message> {
     let peer = app
         .incoming
         .as_ref()
         .or(app.calling.as_ref())
         .or(app.call.as_ref());
-    let body: Element<'_, Message> = match peer {
-        Some(p) => {
-            let name = app.peer_name(*p);
-            let status = if app.incoming.is_some() {
-                "Входящий звонок"
-            } else if app.calling.is_some() {
-                "Набираем…"
-            } else {
-                "Идёт звонок"
-            };
-            container(
-                column![
-                    avatar_auto(&name, 64.0, s),
-                    text(name).size(px(16.0, s)).font(F_MEDIUM).color(C_TEXT),
-                    text(status).size(px(13.0, s)).color(C_TEXT_SECONDARY),
-                ]
-                .spacing(px(8.0, s))
-                .align_x(Alignment::Center)
-                .width(Fill),
-            )
-            .padding(Padding {
-                top: 32.0 * s,
-                right: 16.0 * s,
-                bottom: 32.0 * s,
-                left: 16.0 * s,
-            })
-            .width(Fill)
-            .into()
-        }
-        None => container(
-            column![
-                text("Звонков пока нет").size(px(14.0, s)).color(C_MUTED),
-                text("Здесь появится история звонков").size(px(12.0, s)).color(C_TEXT_DISABLED),
+    if let Some(p) = peer {
+        let name = app.peer_name(*p);
+        let incoming = app.incoming.is_some();
+        let calling = app.calling.is_some();
+        let status = if incoming {
+            "Входящий звонок"
+        } else if calling {
+            "Набираем…"
+        } else {
+            "Идёт звонок"
+        };
+
+        let controls: Element<'_, Message> = if incoming {
+            row![
+                call_control(ICON_CALL_END, "Отклонить", C_DANGER, Message::DeclineCall, s),
+                call_control(ICON_CALL_ACCEPT, "Ответить", C_SUCCESS, Message::AnswerCall, s),
             ]
-            .spacing(px(4.0, s))
-            .align_x(Alignment::Center)
-            .width(Fill),
-        )
-        .padding(Padding {
-            top: 48.0 * s,
-            right: 16.0 * s,
-            bottom: 48.0 * s,
-            left: 16.0 * s,
-        })
-        .width(Fill)
-        .into(),
-    };
-    scrollable(container(body).width(Fill).height(Fill))
+            .spacing(px(56.0, s))
+            .align_y(Alignment::Start)
+            .into()
+        } else if calling {
+            row![call_control(ICON_CALL_END, "Отмена", C_DANGER, Message::CancelCall, s)].into()
+        } else {
+            let mic_icon = if app.muted {
+                ICON_MIC_MUTED_WHITE
+            } else {
+                ICON_MIC_WHITE
+            };
+            let mic_bg = if app.muted {
+                C_SURFACE_PRESSED
+            } else {
+                C_SURFACE_RAISED
+            };
+            row![
+                call_control(
+                    mic_icon,
+                    if app.muted { "Вкл. микрофон" } else { "Микрофон" },
+                    mic_bg,
+                    Message::ToggleMic,
+                    s,
+                ),
+                call_control(ICON_CALL_END, "Завершить", C_DANGER, Message::EndCall, s),
+            ]
+            .spacing(px(56.0, s))
+            .align_y(Alignment::Start)
+            .into()
+        };
+
+        return container(center(
+            column![
+                avatar_auto(&name, 112.0, s),
+                column![
+                    text(name).size(px(22.0, s)).font(F_SEMIBOLD).color(C_TEXT),
+                    text(status).size(px(14.0, s)).color(C_TEXT_SECONDARY),
+                ]
+                .spacing(px(4.0, s))
+                .align_x(Alignment::Center),
+                container(controls).padding(Padding {
+                    top: 28.0 * s,
+                    ..Default::default()
+                }),
+            ]
+            .spacing(px(16.0, s))
+            .align_x(Alignment::Center),
+        ))
         .width(Fill)
         .height(Fill)
-        .into()
+        .into();
+    }
+
+    // Пустой стейт в стиле Telegram: иконка в мягком круге + подписи по центру.
+    container(center(
+        column![
+            container(center(icon(ICON_PHONE, 34.0, s)))
+                .width(px(96.0, s))
+                .height(px(96.0, s))
+                .style(move |_theme: &Theme| container::Style {
+                    background: Some(Background::Color(C_SURFACE)),
+                    border: Border::default().rounded(48.0 * s),
+                    ..Default::default()
+                }),
+            text("Звонков пока нет")
+                .size(px(16.0, s))
+                .font(F_SEMIBOLD)
+                .color(C_TEXT),
+            text("История звонков появится здесь")
+                .size(px(13.0, s))
+                .color(C_MUTED),
+        ]
+        .spacing(px(8.0, s))
+        .align_x(Alignment::Center),
+    ))
+    .width(Fill)
+    .height(Fill)
+    .padding(Padding::from(24.0 * s))
+    .into()
 }
 
 /// «Контакты»: найденные пиры. Тап по строке — открыть личку.
@@ -175,15 +239,15 @@ fn truncate_chat_text(src: &str, max: usize) -> String {
 pub(crate) fn chats_screen(app: &App, s: f32) -> Element<'_, Message> {
     let q = app.search_query.trim().to_lowercase();
 
-    // Заголовок: крупный, ниже статуса Android (top_inset на десктопе 0).
+    // Заголовок: крупный, ниже статуса Android (без бургера — меню не нужно).
     let header = container(
         text("Чаты").size(px(23.0, s)).font(F_SEMIBOLD).color(C_TEXT),
     )
     .width(Fill)
     .padding(Padding {
-        top: 10.0 * s + top_inset(app),
+        top: 4.0 * s + top_inset(app),
         right: 16.0 * s,
-        bottom: 8.0 * s,
+        bottom: 4.0 * s,
         left: 16.0 * s,
     });
 
@@ -371,7 +435,7 @@ pub(crate) fn chats_screen(app: &App, s: f32) -> Element<'_, Message> {
     .width(Fill)
     .height(Fill);
 
-    container(
+    let base: Element<'_, Message> = container(
         column![
             header,
             container(search).width(Fill).padding([0.0, 16.0 * s]),
@@ -383,5 +447,49 @@ pub(crate) fn chats_screen(app: &App, s: f32) -> Element<'_, Message> {
     )
     .width(Fill)
     .height(Fill)
-    .into()
+    .into();
+
+    // FAB «Новый чат» (Telegram-style): круглая accent-кнопка справа снизу,
+    // в зоне большого пальца; открывает bottom sheet с действиями.
+    let fab = button(icon(ICON_PLUS_DARK, 24.0, s))
+        .width(px(56.0, s))
+        .height(px(56.0, s))
+        .padding(0.0)
+        .style(move |_theme: &Theme, status: button::Status| {
+            let bg = match status {
+                button::Status::Hovered => BTN_PRIMARY_HOVER,
+                button::Status::Pressed => BTN_PRIMARY_PRESSED,
+                _ => C_PRIMARY,
+            };
+            button::Style {
+                background: Some(Background::Color(bg)),
+                text_color: BTN_PRIMARY_TEXT,
+                border: Border::default().rounded(28.0 * s),
+                shadow: iced::Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+                    offset: iced::Vector::new(0.0, 3.0 * s),
+                    blur_radius: 8.0 * s,
+                },
+                ..Default::default()
+            }
+        })
+        .on_press(Message::ToggleNewChat);
+    let fab_layer: Element<'_, Message> = container(fab)
+        .width(Fill)
+        .height(Fill)
+        .padding(Padding {
+            top: 0.0,
+            right: 16.0 * s,
+            bottom: 16.0 * s,
+            left: 0.0,
+        })
+        .align_x(Alignment::End)
+        .align_y(Alignment::End)
+        .into();
+
+    Stack::from_vec(vec![base])
+        .width(Fill)
+        .height(Fill)
+        .push(fab_layer)
+        .into()
 }

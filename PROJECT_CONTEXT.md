@@ -41,9 +41,9 @@ docs/design/          GPT_DESIGN_SPEC.md (источник истины), DECISI
 - `ui/theme.rs` — токены цветов/радиусов/типографики/размеров, `Breakpoint`, `px`.
 - `ui/widgets.rs` — SVG-иконки/кэш handle, кнопки, тумблер, круглый `avatar`/`avatar_auto`, инпуты, круглые mic/send.
 - `ui/sidebar.rs` — узкая icon-рейка (`rail`, 64 px), колонка чатов (`chat_list_panel`, 284 px: профиль, поиск, «В сети», чаты, инлайн-панель «Новый чат», микрофон), `drawer_sidebar`.
-- `ui/chat.rs` — экран чата: шапка с иконками phone/QR/⋮ (⋮ лишь для DM/групп — переименование/удаление; тумблеры контента переехали в Настройки → Контент), бабблы (свои cyan `C_MINE` с тёмным `C_MINE_TEXT`), пустое состояние, композер, QR-панель, меню/rename.
+- `ui/chat.rs` — экран чата: compact-шапка (назад ← + аватар + имя + phone/QR/⋮; ⋮ лишь для DM/групп), бабблы (свои — `C_ACCENT_SOFT` + светлый `C_TEXT`, имя отправителя только у входящих), разделитель даты по центру, композер (одна круглая кнопка: пусто → микрофон, есть текст → отправка), QR-панель, меню/rename.
 - `ui/settings.rs` — настройки: центрированная колонка карточек (max 760): hero-профиль, сеть (адрес+DHT), аудио, контент, поручительства, масштаб, восстановление.
-- `ui/shell.rs` — desktop (≥900: рейка + колонка чатов + контент) и compact/medium (<900: top-bar + drawer `drawer_sidebar`), баннеры/тосты — оверлей `Stack` поверх контента (не push в колонку), `view`/`screen_title`.
+- `ui/shell.rs` — desktop (≥900: рейка + колонка чатов + контент) и compact/medium (<900: top-bar с крупным заголовком без бургера + нижние табы 58), bottom sheet «Новый чат» (`new_chat_open`), баннеры/тосты — оверлей `Stack` поверх контента (не push в колонку), `view`/`screen_title`. Drawer `drawer_sidebar` на compact больше не открывается (бургер убран — неудобно тянуться вверх).
 
 ## Точки входа
 - Десктоп: `apps/voice/src/main.rs` → `meshcall::run()` (`lib.rs`).
@@ -52,8 +52,8 @@ docs/design/          GPT_DESIGN_SPEC.md (источник истины), DECISI
 
 ## Ключевые факты GUI
 - Редизайн в стиле лёгкого Telegram-подобного мессенджера: 3-колоночный desktop (icon-рейка 64 px + чаты 284 px + контент), Fira Sans (4 веса вшиты через `.font()`), SVG-иконки, бренд PNG 32×32.
-- Палитра/токены — `ui/theme.rs` (`C_BG #0B0F14`, `C_PANEL #11161D`, `C_PRIMARY #56B6E0`, `C_MINE = C_PRIMARY` + `C_MINE_TEXT #081118`, `RAIL_WIDTH=64`, `CHAT_LIST_WIDTH=284`, `SIDEBAR_WIDTH=348`, `DRAWER_MAX=340`, `SETTINGS_MAX_WIDTH=760`); `px(v,s)` — ручной масштаб `ui_scale` (0.75..2.0).
-- Breakpoints: Compact <600, Medium 600–899 (оба — top-bar + drawer `drawer_sidebar`), Expanded 900–1199, Wide ≥1200 (desktop 3 колонки). Новый чат — инлайн-панель в списке чатов (`App.new_chat_open`, `Message::ToggleNewChat`), закрывается при CreateGroup/JoinGroup/ConnectDone.
+- Палитра/токены — `ui/theme.rs` (`C_BG #0B0F14`, `C_PANEL #11161D`, `C_PRIMARY #56B6E0`, `C_ACCENT_SOFT #1B3A4D` (свои пузыри) + `C_TEXT`, `RAIL_WIDTH=64`, `CHAT_LIST_WIDTH=284`, `SIDEBAR_WIDTH=348`, `DRAWER_MAX=340`, `SETTINGS_MAX_WIDTH=760`); `px(v,s)` — ручной масштаб `ui_scale` (0.75..2.0).
+- Breakpoints: Compact <600, Medium 600–899 (оба — compact-shell: крупный заголовок + нижняя навигация 4 таба с иконками; бургер убран), Expanded 900–1199, Wide ≥1200 (desktop 3 колонки). Новый чат: на desktop — инлайн-панель в списке, на compact — FAB «+» справа снизу открывает bottom sheet (`App.new_chat_open`, `Message::ToggleNewChat`), закрывается при CreateGroup/JoinGroup/ConnectDone.
 - Окно 960×800, min 680×480, `.centered()`. `Handle` бренда закэширован (`OnceLock`) — без пере-декада/мерцания.
 - Аватары центрируются виджетом `iced::widget::center(text(...))` внутри контейнера.
 - iced-фичи: `tokio`, `qr_code`, `svg`. Ассеты вшиты `include_bytes!` из `assets/`.
