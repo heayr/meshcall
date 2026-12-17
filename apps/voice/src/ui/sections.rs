@@ -4,14 +4,15 @@
 use crate::*;
 use super::theme::*;
 use super::widgets::*;
-use super::shell::top_inset;
+use super::shell::{bottom_inset, top_inset};
 
 use iced::widget::{
-    button, center, column, container, row, scrollable, space, text, text_input, Column, Stack,
+    button, center, column, container, image::Image, row, scrollable, space, text, text_input,
+    Column, Stack,
 };
 
 use iced::{
-    Alignment, Background, Border, Color, Element, Fill, Padding, Theme,
+    Alignment, Background, Border, Color, ContentFit, Element, Fill, Padding, Theme,
 };
 
 /// Кнопка-действие звонка: цветной круг 64 + подпись снизу (Telegram-style).
@@ -33,8 +34,53 @@ fn call_control(
     .into()
 }
 
-/// «Звонки». История звонков пока не персистится — честный пустой стейт;
-/// при активном звонке — полноэкранный экран звонка (аватар, имя, действия).
+/// Таймер активного звонка (m:ss) по call_started.
+fn call_timer(app: &App) -> String {
+    app.call_started
+        .map(|t| format_dur(t.elapsed().as_secs().min(u32::MAX as u64) as u32))
+        .unwrap_or_default()
+}
+
+/// Время записи истории как HH:MM (локально).
+fn call_time(at: u64) -> String {
+    let Ok(utc) = time::OffsetDateTime::from_unix_timestamp(at as i64) else {
+        return String::new();
+    };
+    let local = time::OffsetDateTime::now_local()
+        .map(|n| n.offset())
+        .unwrap_or(time::UtcOffset::UTC);
+    let t = utc.to_offset(local);
+    format!("{:02}:{:02}", t.hour(), t.minute())
+}
+
+/// Строка статуса/направления записи истории звонка.
+fn call_history_line(e: &CallEntry) -> String {
+    let base = match e.outcome.as_str() {
+        "answered" => {
+            if e.dir_out {
+                "Исходящий"
+            } else {
+                "Входящий"
+            }
+        }
+        "missed" => "Пропущенный",
+        "declined" => "Отклонён",
+        "cancelled" => "Отменён",
+        "no_answer" => "Нет ответа",
+        _ => "",
+    };
+    let mut line = if e.video {
+        format!("Видео · {base}")
+    } else {
+        base.to_string()
+    };
+    if e.dur > 0 {
+        line.push_str(&format!(" · {}", format_dur(e.dur)));
+    }
+    line
+}
+
+/// «Звонки»: активный звонок (полноэкранный голос/видео) либо история звонков.
 pub(crate) fn calls_screen(app: &App, s: f32) -> Element<'_, Message> {
     let peer = app
         .incoming
@@ -45,12 +91,33 @@ pub(crate) fn calls_screen(app: &App, s: f32) -> Element<'_, Message> {
         let name = app.peer_name(*p);
         let incoming = app.incoming.is_some();
         let calling = app.calling.is_some();
+        let active = app.call.is_some();
+        let timer = call_timer(app);
+
+        let video_mode = active
+            && (app.video_on
+                || app.remote_video_on
+                || app.remote_video.is_some()
+                || app.video_ever
+                || app.call_video_request
+                || app.incoming_video);
+
         let status = if incoming {
-            "Входящий звонок"
+            if app.incoming_video {
+                "Входящий видеозвонок".to_string()
+            } else {
+                "Входящий звонок".to_string()
+            }
         } else if calling {
-            "Набираем…"
+            if app.call_video_request {
+                "Видеозвонок…".to_string()
+            } else {
+                "Набираем…".to_string()
+            }
+        } else if timer.is_empty() {
+            "Соединение…".to_string()
         } else {
-            "Идёт звонок"
+            timer.clone()
         };
 
         let controls: Element<'_, Message> = if incoming {
@@ -74,20 +141,157 @@ pub(crate) fn calls_screen(app: &App, s: f32) -> Element<'_, Message> {
             } else {
                 C_SURFACE_RAISED
             };
+            let video_icon = if app.video_on {
+                ICON_VIDEO_WHITE
+            } else {
+                ICON_VIDEO_OFF_WHITE
+            };
+            let video_bg = if app.video_on {
+                C_SURFACE_RAISED
+            } else {
+                C_SURFACE_PRESSED
+            };
             row![
                 call_control(
                     mic_icon,
-                    if app.muted { "Вкл. микрофон" } else { "Микрофон" },
+                    if app.muted { "Вкл. микро" } else { "Микрофон" },
                     mic_bg,
                     Message::ToggleMic,
                     s,
                 ),
+                call_control(
+                    video_icon,
+                    if app.video_on { "Видео" } else { "Видео выкл" },
+                    video_bg,
+                    Message::ToggleVideo,
+                    s,
+                ),
                 call_control(ICON_CALL_END, "Завершить", C_DANGER, Message::EndCall, s),
             ]
-            .spacing(px(56.0, s))
+            .spacing(px(28.0, s))
             .align_y(Alignment::Start)
             .into()
         };
+
+        if video_mode {
+            // Видеорежим: сверху имя/таймер, по центру кадр собеседника
+            // (Fill) с PiP локального превью, снизу кнопки.
+            let header: Element<'_, Message> = container(
+                column![
+                    text(name.clone())
+                        .size(px(18.0, s))
+                        .font(F_SEMIBOLD)
+                        .color(C_TEXT),
+                    text(status.clone())
+                        .size(px(13.0, s))
+                        .color(C_TEXT_SECONDARY),
+                ]
+                .spacing(px(2.0, s))
+                .align_x(Alignment::Center)
+                .width(Fill),
+            )
+            .width(Fill)
+            .padding(Padding {
+                top: 12.0 * s + top_inset(app),
+                right: 16.0 * s,
+                bottom: 8.0 * s,
+                left: 16.0 * s,
+            })
+            .into();
+
+            let video_base: Element<'_, Message> = if let Some((_, handle)) = app.remote_video.clone() {
+                container(
+                    Image::new(handle)
+                        .content_fit(ContentFit::Cover)
+                        .width(Fill)
+                        .height(Fill),
+                )
+                .width(Fill)
+                .height(Fill)
+                .style(move |_theme: &Theme| container::Style {
+                    background: Some(Background::Color(Color::from_rgb(0.03, 0.04, 0.055))),
+                    ..Default::default()
+                })
+                .into()
+            } else {
+                let hint = if app.remote_video_on {
+                    "Видео собеседника…"
+                } else {
+                    "Камера собеседника выключена"
+                };
+                container(center(
+                    column![
+                        avatar_auto(&name, 112.0, s),
+                        text(hint).size(px(14.0, s)).color(C_TEXT_SECONDARY),
+                    ]
+                    .spacing(px(12.0, s))
+                    .align_x(Alignment::Center),
+                ))
+                .width(Fill)
+                .height(Fill)
+                .style(move |_theme: &Theme| container::Style {
+                    background: Some(Background::Color(Color::from_rgb(0.03, 0.04, 0.055))),
+                    ..Default::default()
+                })
+                .into()
+            };
+
+            let video_area: Element<'_, Message> = if let Some((_, handle)) = app.local_video.clone() {
+                let pip: Element<'_, Message> = container(
+                    Image::new(handle)
+                        .content_fit(ContentFit::Cover)
+                        .width(px(88.0, s))
+                        .height(px(116.0, s)),
+                )
+                .width(px(88.0, s))
+                .height(px(116.0, s))
+                .padding(px(2.0, s))
+                .style(move |_theme: &Theme| container::Style {
+                    background: Some(Background::Color(C_PANEL)),
+                    border: Border::default()
+                        .rounded(10.0 * s)
+                        .width(px(1.0, s))
+                        .color(Color::from_rgba(1.0, 1.0, 1.0, 0.35)),
+                    ..Default::default()
+                })
+                .into();
+                let pip_layer: Element<'_, Message> = container(pip)
+                    .width(Fill)
+                    .height(Fill)
+                    .padding(Padding {
+                        top: 0.0,
+                        right: 16.0 * s,
+                        bottom: 16.0 * s,
+                        left: 0.0,
+                    })
+                    .align_x(Alignment::End)
+                    .align_y(Alignment::End)
+                    .into();
+                Stack::from_vec(vec![video_base])
+                    .width(Fill)
+                    .height(Fill)
+                    .push(pip_layer)
+                    .into()
+            } else {
+                video_base
+            };
+
+            let bottom: Element<'_, Message> = container(controls)
+                .width(Fill)
+                .center_x(Fill)
+                .padding(Padding {
+                    top: 12.0 * s,
+                    right: 0.0,
+                    bottom: 18.0 * s + bottom_inset(app),
+                    left: 0.0,
+                })
+                .into();
+
+            return column![header, video_area, bottom]
+                .width(Fill)
+                .height(Fill)
+                .into();
+        }
 
         return container(center(
             column![
@@ -111,35 +315,134 @@ pub(crate) fn calls_screen(app: &App, s: f32) -> Element<'_, Message> {
         .into();
     }
 
-    // Пустой стейт в стиле Telegram: иконка в мягком круге + подписи по центру.
-    container(center(
-        column![
-            container(center(icon(ICON_PHONE, 34.0, s)))
-                .width(px(96.0, s))
-                .height(px(96.0, s))
-                .style(move |_theme: &Theme| container::Style {
-                    background: Some(Background::Color(C_SURFACE)),
-                    border: Border::default().rounded(48.0 * s),
-                    ..Default::default()
-                }),
-            text("Звонков пока нет")
-                .size(px(16.0, s))
-                .font(F_SEMIBOLD)
-                .color(C_TEXT),
-            text("История звонков появится здесь")
-                .size(px(13.0, s))
-                .color(C_MUTED),
-        ]
-        .spacing(px(8.0, s))
-        .align_x(Alignment::Center),
-    ))
-    .width(Fill)
-    .height(Fill)
-    .padding(Padding::from(24.0 * s))
-    .into()
+    // История звонков: пустой стейт или список (calls.json, новые первыми).
+    if app.call_log.is_empty() {
+        return container(center(
+            column![
+                container(center(icon(ICON_PHONE, 34.0, s)))
+                    .width(px(96.0, s))
+                    .height(px(96.0, s))
+                    .style(move |_theme: &Theme| container::Style {
+                        background: Some(Background::Color(C_SURFACE)),
+                        border: Border::default().rounded(48.0 * s),
+                        ..Default::default()
+                    }),
+                text("Звонков пока нет")
+                    .size(px(16.0, s))
+                    .font(F_SEMIBOLD)
+                    .color(C_TEXT),
+                text("История звонков появится здесь")
+                    .size(px(13.0, s))
+                    .color(C_MUTED),
+            ]
+            .spacing(px(8.0, s))
+            .align_x(Alignment::Center),
+        ))
+        .width(Fill)
+        .height(Fill)
+        .padding(Padding::from(24.0 * s))
+        .into();
+    }
+
+    let idle = !app.call_busy();
+    let empty_slot = || -> Element<'static, Message> {
+        container(space::horizontal())
+            .width(px(44.0, s))
+            .height(px(44.0, s))
+            .into()
+    };
+    let items: Vec<Element<'_, Message>> = app
+        .call_log
+        .iter()
+        .map(|e| {
+            let name = e.name.clone();
+            let peer_id = PeerId::from_hex(&e.peer);
+            let missed = e.outcome == "missed" || (e.outcome == "declined" && !e.dir_out);
+            let icon_bytes = if missed {
+                ICON_CALL_MISSED
+            } else if e.dir_out {
+                ICON_CALL_OUT
+            } else {
+                ICON_CALL_IN
+            };
+            let status_color = if missed {
+                C_DANGER
+            } else if e.outcome == "answered" {
+                C_TEXT_SECONDARY
+            } else {
+                C_MUTED
+            };
+            let status_line = call_history_line(e);
+            let when = call_time(e.at);
+
+            let info = column![
+                text(truncate_chat_text(&name, 22))
+                    .size(px(15.0, s))
+                    .font(F_MEDIUM)
+                    .color(if missed { C_DANGER } else { C_TEXT }),
+                row![
+                    icon(icon_bytes, 13.0, s),
+                    text(truncate_chat_text(&status_line, 28))
+                        .size(px(12.0, s))
+                        .color(status_color),
+                ]
+                .spacing(px(4.0, s))
+                .align_y(Alignment::Center),
+            ]
+            .spacing(px(3.0, s))
+            .width(Fill);
+
+            let phone_btn: Element<'_, Message> = match peer_id {
+                Some(id) if idle => {
+                    icon_ghost_button(ICON_PHONE, 18.0, Message::CallPeer(id), s)
+                }
+                _ => empty_slot(),
+            };
+            let video_btn: Element<'_, Message> = match peer_id {
+                Some(id) if idle => {
+                    icon_ghost_button(ICON_VIDEO, 18.0, Message::CallPeerVideo(id), s)
+                }
+                _ => empty_slot(),
+            };
+
+            container(
+                row![
+                    avatar_auto(&name, 44.0, s),
+                    info,
+                    container(text(when).size(px(11.5, s)).color(C_MUTED))
+                        .padding(Padding {
+                            top: 0.0,
+                            right: 4.0 * s,
+                            bottom: 0.0,
+                            left: 0.0,
+                        }),
+                    phone_btn,
+                    video_btn,
+                ]
+                .spacing(px(8.0, s))
+                .align_y(Alignment::Center)
+                .width(Fill),
+            )
+            .width(Fill)
+            .padding(Padding {
+                top: 6.0 * s,
+                right: 8.0 * s,
+                bottom: 6.0 * s,
+                left: 12.0 * s,
+            })
+            .into()
+        })
+        .collect();
+
+    let list = Column::from_vec(items).spacing(px(0.0, s)).width(Fill);
+    scrollable(container(list).width(Fill).padding([4.0 * s, 0.0]))
+        .width(Fill)
+        .height(Fill)
+        .into()
 }
 
-/// «Контакты»: найденные пиры. Тап по строке — открыть личку.
+/// «Контакты»: найденные пиры. Тап по строке — открыть личку,
+/// кнопки справа — голосовой/видеозвонок.
 pub(crate) fn contacts_screen(app: &App, s: f32) -> Element<'_, Message> {
     let mut rows: Vec<(PeerId, String)> = app
         .peers
@@ -172,6 +475,13 @@ pub(crate) fn contacts_screen(app: &App, s: f32) -> Element<'_, Message> {
             .into();
     }
 
+    let idle = !app.call_busy();
+    let empty_slot = || -> Element<'static, Message> {
+        container(space::horizontal())
+            .width(px(40.0, s))
+            .height(px(40.0, s))
+            .into()
+    };
     let items: Vec<Element<'_, Message>> = rows
         .into_iter()
         .map(|(id, name)| {
@@ -188,12 +498,12 @@ pub(crate) fn contacts_screen(app: &App, s: f32) -> Element<'_, Message> {
             ]
             .spacing(px(12.0, s))
             .align_y(Alignment::Center);
-            button(row_content)
+            let open_btn = button(row_content)
                 .width(Fill)
                 .height(px(56.0, s))
                 .padding(Padding {
                     top: 6.0 * s,
-                    right: 16.0 * s,
+                    right: 8.0 * s,
                     bottom: 6.0 * s,
                     left: 16.0 * s,
                 })
@@ -211,8 +521,31 @@ pub(crate) fn contacts_screen(app: &App, s: f32) -> Element<'_, Message> {
                         ..Default::default()
                     }
                 })
-                .on_press(Message::OpenDm(id))
-                .into()
+                .on_press(Message::OpenDm(id));
+            let phone_btn: Element<'_, Message> = if idle {
+                icon_ghost_button(ICON_PHONE, 18.0, Message::CallPeer(id), s)
+            } else {
+                empty_slot()
+            };
+            let video_btn: Element<'_, Message> = if idle {
+                icon_ghost_button(ICON_VIDEO, 18.0, Message::CallPeerVideo(id), s)
+            } else {
+                empty_slot()
+            };
+            container(
+                row![open_btn, phone_btn, video_btn]
+                    .spacing(px(0.0, s))
+                    .align_y(Alignment::Center)
+                    .width(Fill),
+            )
+            .width(Fill)
+            .padding(Padding {
+                top: 0.0,
+                right: 8.0 * s,
+                bottom: 0.0,
+                left: 0.0,
+            })
+            .into()
         })
         .collect();
 

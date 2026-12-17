@@ -231,21 +231,18 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
     };
 
     // Фиксированные слоты не дают кнопкам шапки смещаться между чатами.
-    let call_btn: Element<'_, Message> = match chat_id {
-        ChatId::Dm(p)
-            if app.call.is_none() && app.calling.is_none() && app.incoming.is_none() =>
-        {
-            icon_ghost_button(ICON_PHONE, 18.0, Message::CallPeer(*p), s)
+    let call_idle = !app.call_busy();
+    let call_slot = |icon_bytes: &'static [u8], msg_for: fn(PeerId) -> Message| -> Element<'_, Message> {
+        match chat_id {
+            ChatId::Dm(p) if call_idle => icon_ghost_button(icon_bytes, 18.0, msg_for(*p), s),
+            _ => container(space::horizontal())
+                .width(px(44.0, s))
+                .height(px(44.0, s))
+                .into(),
         }
-        ChatId::Dm(_) => container(space::horizontal())
-            .width(px(44.0, s))
-            .height(px(44.0, s))
-            .into(),
-        _ => container(space::horizontal())
-            .width(px(44.0, s))
-            .height(px(44.0, s))
-            .into(),
     };
+    let call_btn = call_slot(ICON_PHONE, Message::CallPeer);
+    let video_btn = call_slot(ICON_VIDEO, Message::CallPeerVideo);
 
     let qr_slot: Element<'_, Message> = if chat_id.has_qr() {
         icon_toggle_button(ICON_QR, 18.0, app.qr_open, Message::ToggleQr, s)
@@ -309,6 +306,7 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
     ));
     header_cells.push(title_col);
     header_cells.push(call_btn);
+    header_cells.push(video_btn);
     header_cells.push(qr_slot);
     header_cells.push(more_slot);
 

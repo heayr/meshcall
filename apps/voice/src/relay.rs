@@ -173,6 +173,21 @@ async fn dispatch(
                 handle_ring_end(mesh, from);
             }
         }
+        Ok(Wire::VideoRing { from: f }) => {
+            if f == from {
+                handle_video_ring(mesh, from);
+            }
+        }
+        Ok(Wire::VideoState { from: f, on }) => {
+            if f == from {
+                handle_video_state(mesh, from, on);
+            }
+        }
+        Ok(Wire::VideoFrame { from: f, seq, idx, total, payload }) => {
+            if f == from {
+                handle_video_frame(mesh, from, seq, idx, total, payload);
+            }
+        }
         Ok(Wire::VoiceFrame { from: f, payload, .. }) => {
             if f == from {
                 handle_voice(mesh, from, &payload, decoder, buf).await;

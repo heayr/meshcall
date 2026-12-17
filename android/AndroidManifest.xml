@@ -18,6 +18,10 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Микрофон: dangerous permission, запрашивается в android_main(). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Камера: dangerous permission, запрашивается при первом видеозвонке. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.front" android:required="false" />
 
     <application
         android:label="MeshCall"

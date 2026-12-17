@@ -103,6 +103,12 @@ pub enum Message {
     RingAck { from: PeerId },
     /// Звонок закончен или отклонён (так же — при обрыве соединения).
     RingEnd { from: PeerId },
+    /// Видеозвонок: пир зовёт нас в видеозвонок (личка).
+    VideoRing { from: PeerId },
+    /// Видеокадр (JPEG), разбитый на чанки: seq — номер кадра, idx/total — чанк.
+    VideoFrame { from: PeerId, seq: u32, idx: u16, total: u16, payload: Vec<u8> },
+    /// Состояние видео собеседника в звонке (вкл/выкл).
+    VideoState { from: PeerId, on: bool },
 }
 
 /// Куда адресовано сообщение: личка или группа.

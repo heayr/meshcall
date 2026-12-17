@@ -293,3 +293,26 @@ pub(crate) fn save_chats_file(chats: &[SavedChat]) -> anyhow::Result<()> {
     std::fs::write(dir.join("chats.json"), json)?;
     Ok(())
 }
+
+// ─────────────── история звонков: calls.json ───────────────
+
+/// Загрузить историю звонков (calls.json). Нет/битый файл — пусто.
+pub(crate) fn load_calls_file() -> Vec<CallEntry> {
+    let dir = match config_dir() {
+        Ok(d) => d,
+        Err(_) => return Vec::new(),
+    };
+    let Ok(bytes) = std::fs::read(dir.join("calls.json")) else {
+        return Vec::new();
+    };
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+/// Сохранить историю звонков (calls.json).
+pub(crate) fn save_calls_file(calls: &[CallEntry]) -> anyhow::Result<()> {
+    let dir = config_dir()?;
+    std::fs::create_dir_all(&dir)?;
+    let json = serde_json::to_vec(calls)?;
+    std::fs::write(dir.join("calls.json"), json)?;
+    Ok(())
+}

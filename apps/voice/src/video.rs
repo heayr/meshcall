@@ -1,0 +1,362 @@
+//! Видеозвонки: захват камеры и отправка кадров.
+//!
+//! Десктоп: ffmpeg (v4l2) пишет MJPEG в stdout — кадры уже JPEG, режем по
+//! SOI/EOI и отдаём в сетевой цикл. Android: Java-мост `MeshActivity`
+//! (Camera API + YuvImage.compressToJpeg) зовёт `nativeVideoFrame`.
+//! Сетевой цикл (`spawn_video_loop`) шлёт свежий кадр чанками `Wire::VideoFrame`
+//! текущему собеседнику в звонке, когда `mesh.video_on` включён.
+
+use crate::*;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+/// Размер чанка видео в датаграмме (QUIC datagram ~1200 байт).
+pub(crate) const VIDEO_CHUNK: usize = 1000;
+/// Кадров в секунду (ffmpeg -r на десктопе; Android троттлит свой ~11 fps).
+pub(crate) const VIDEO_FPS: u32 = 15;
+
+/// Последний кадр с локальной камеры: (seq, JPEG-байты).
+static CAMERA_FRAME: OnceLock<Mutex<Option<(u32, Vec<u8>)>>> = OnceLock::new();
+static CAMERA_SEQ: AtomicU32 = AtomicU32::new(0);
+/// Сколько кадров всего принято — для проверки живости захвата.
+static CAMERA_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+fn frame_slot() -> &'static Mutex<Option<(u32, Vec<u8>)>> {
+    CAMERA_FRAME.get_or_init(|| Mutex::new(None))
+}
+
+fn store_frame(jpeg: Vec<u8>) {
+    // Защита от мусора: валидный JPEG-кадр 320x240 весит единицы-десятки КБ.
+    if jpeg.len() < 4 || jpeg.len() > 400_000 || jpeg[0] != 0xFF || jpeg[1] != 0xD8 {
+        return;
+    }
+    CAMERA_FRAMES.fetch_add(1, Ordering::Relaxed);
+    let seq = CAMERA_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    if let Ok(mut slot) = frame_slot().lock() {
+        *slot = Some((seq, jpeg));
+    }
+}
+
+fn latest_frame() -> Option<(u32, Vec<u8>)> {
+    frame_slot().lock().ok().and_then(|g| g.clone())
+}
+
+fn clear_frame() {
+    if let Ok(mut slot) = frame_slot().lock() {
+        *slot = None;
+    }
+}
+
+/// JNI-мост Android: Java отдаёт готовый JPEG-кадр.
+#[cfg(target_os = "android")]
+pub(crate) fn push_android_frame(jpeg: Vec<u8>) {
+    store_frame(jpeg);
+}
+
+#[cfg(target_os = "android")]
+mod android {
+    pub(super) fn call_video(enabled: bool) {
+        use jni::{JavaVM, jni_str, jni_sig};
+        let Ok(vm) = JavaVM::singleton() else {
+            return;
+        };
+        let _ = vm.attach_current_thread(|env: &mut jni::Env| -> jni::errors::Result<()> {
+            let class = jni_str!("org/meshcall/MeshActivity");
+            if enabled {
+                env.call_static_method(class, jni_str!("startVideo"), jni_sig!("()V"), &[])?;
+            } else {
+                env.call_static_method(class, jni_str!("stopVideo"), jni_sig!("()V"), &[])?;
+            }
+            Ok(())
+        });
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_meshcall_MeshActivity_nativeVideoFrame(
+        mut env: jni::EnvUnowned<'_>,
+        _class: jni::objects::JClass<'_>,
+        data: jni::objects::JByteArray<'_>,
+    ) {
+        let _ = env
+            .with_env(|env| -> jni::errors::Result<()> {
+                let bytes = env.convert_byte_array(&data)?;
+                super::push_android_frame(bytes);
+                Ok(())
+            })
+            .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+mod desktop {
+    use super::{CAMERA_FRAMES, VIDEO_FPS};
+    use std::process::Stdio;
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    use tokio::process::{Child, ChildStdout, Command};
+
+    /// Одна попытка захвата: ffmpeg-процесс + момент старта + счётчик кадров
+    /// на момент старта (для проверки, что кадры вообще идут).
+    pub(super) struct DesktopCam {
+        child: Child,
+        dev: String,
+        #[allow(dead_code)]
+        mjpeg: bool,
+        frames_at_start: u64,
+        started: Instant,
+    }
+
+    /// Все видеоустройства: /dev/video0, /dev/video1, …
+    /// (сортировка по номеру; metadata-устройства отсеются на открытии).
+    pub(super) fn devices() -> Vec<String> {
+        let Ok(rd) = std::fs::read_dir("/dev") else {
+            return Vec::new();
+        };
+        let mut devs: Vec<(u32, String)> = rd.filter_map(|e| {
+            let name = e.ok()?.file_name().into_string().ok()?;
+            let num: u32 = name.strip_prefix("video")?.parse().ok()?;
+            Some((num, format!("/dev/{name}")))
+        })
+        .collect();
+        devs.sort();
+        devs.into_iter().map(|(_, p)| p).collect()
+    }
+
+    /// Запустить ffmpeg на устройстве `dev`. Вариант `mjpeg=true` просит
+    /// нативный MJPEG камеры (стабильнее fps); false — согласованный формат
+    /// (YUYV и т.п.). stderr читаем в фоне: при loglevel=error там только
+    /// ошибки — логируем в tracing, чтобы видеть busy/нет формата.
+    pub(super) fn spawn(dev: &str, mjpeg: bool) -> Option<DesktopCam> {
+        let fps = VIDEO_FPS.to_string();
+        let mut args: Vec<String> = vec![
+            "-hide_banner".into(),
+            "-loglevel".into(),
+            "error".into(),
+            "-nostdin".into(),
+            "-thread_queue_size".into(),
+            "64".into(),
+            "-f".into(),
+            "v4l2".into(),
+        ];
+        if mjpeg {
+            args.push("-input_format".into());
+            args.push("mjpeg".into());
+        }
+        args.extend([
+            "-i".into(),
+            dev.into(),
+            "-an".into(),
+            "-vf".into(),
+            "scale=320:240".into(),
+            "-r".into(),
+            fps.clone(),
+            "-f".into(),
+            "mjpeg".into(),
+            "-q:v".into(),
+            "10".into(),
+            "pipe:1".into(),
+        ]);
+        let mut child = match Command::new("ffmpeg")
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!("video: ffmpeg не запустился ({dev}): {e}");
+                return None;
+            }
+        };
+        let stderr = child.stderr.take();
+        if let Some(stderr) = stderr {
+            let dev_owned = dev.to_string();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if !line.trim().is_empty() {
+                        tracing::warn!("video: ffmpeg({dev_owned}): {line}");
+                    }
+                }
+            });
+        }
+        if let Some(stdout) = child.stdout.take() {
+            tokio::spawn(read_mjpeg(stdout));
+        }
+        tracing::info!("video: захват {dev} (mjpeg={mjpeg}, 320x240@{VIDEO_FPS})");
+        Some(DesktopCam {
+            child,
+            dev: dev.to_string(),
+            mjpeg,
+            frames_at_start: CAMERA_FRAMES.load(Ordering::Relaxed),
+            started: Instant::now(),
+        })
+    }
+
+    /// Жив ли захват: процесс цел и кадры идут (или ещё идёт прогрев 3 с).
+    /// Мёртвый ffmpeg (busy, формат, вынули кабель) → перезапуск/перебор.
+    pub(super) fn healthy(cam: &mut DesktopCam) -> bool {
+        match cam.child.try_wait() {
+            Ok(None) => {}
+            Ok(Some(_)) | Err(_) => return false,
+        }
+        if cam.started.elapsed() > Duration::from_secs(3)
+            && CAMERA_FRAMES.load(Ordering::Relaxed) == cam.frames_at_start
+        {
+            return false;
+        }
+        true
+    }
+
+    pub(super) async fn stop(mut cam: DesktopCam) {
+        let _ = cam.child.kill().await;
+        let _ = cam.child.wait().await;
+        tracing::info!("video: захват остановлен ({})", cam.dev);
+    }
+
+    /// Поток JPEG-кадров из stdout ffmpeg: режем по SOI (FFD8) / EOI (FFD9).
+    async fn read_mjpeg(mut stdout: ChildStdout) {
+        let mut buf: Vec<u8> = Vec::with_capacity(64 * 1024);
+        let mut tmp = [0u8; 8192];
+        loop {
+            match stdout.read(&mut tmp).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&tmp[..n]);
+                    loop {
+                        let Some(soi) = find_pair(&buf, 0, 0xD8) else {
+                            if buf.len() > 2 {
+                                let keep = buf.len() - 2;
+                                buf.drain(..keep);
+                            }
+                            break;
+                        };
+                        if soi > 0 {
+                            buf.drain(..soi);
+                        }
+                        let Some(eoi_rel) = find_pair(&buf, 2, 0xD9) else {
+                            // Кадр ещё не целиком пришёл — копим дальше.
+                            if buf.len() > 500_000 {
+                                buf.clear();
+                            }
+                            break;
+                        };
+                        let end = eoi_rel + 2;
+                        let frame: Vec<u8> = buf[..end].to_vec();
+                        buf.drain(..end);
+                        super::store_frame(frame);
+                    }
+                }
+            }
+        }
+    }
+
+    fn find_pair(buf: &[u8], from: usize, second: u8) -> Option<usize> {
+        if buf.len() < 2 || from >= buf.len() - 1 {
+            return None;
+        }
+        (from..buf.len() - 1).find(|&i| buf[i] == 0xFF && buf[i + 1] == second)
+    }
+}
+
+/// Сетевой видео-цикл: пока идёт звонок и `video_on`, шлёт свежие кадры
+/// собеседнику и эмитит `LocalVideo` для превью.
+pub(crate) fn spawn_video_loop(mesh: Mesh) {
+    tokio::spawn(async move {
+        #[cfg(not(target_os = "android"))]
+        let mut cam: Option<desktop::DesktopCam> = None;
+        // Попытки захвата: (устройство, mjpeg-формат); перебираем по кругу.
+        #[cfg(not(target_os = "android"))]
+        let mut cycle: Vec<(String, bool)> = Vec::new();
+        #[cfg(not(target_os = "android"))]
+        let mut cycle_idx = 0usize;
+        #[cfg(target_os = "android")]
+        let mut cam_on = false;
+        let mut last_seq: u32 = 0;
+        let mut next_try = std::time::Instant::now();
+        let mut tick = tokio::time::interval(Duration::from_millis(50));
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            let active = mesh.call.lock().unwrap().is_some();
+            let want = active && mesh.video_on.load(Ordering::Relaxed);
+            if want {
+                #[cfg(not(target_os = "android"))]
+                {
+                    let healthy = cam
+                        .as_mut()
+                        .map_or(false, |c| desktop::healthy(c));
+                    if !healthy && std::time::Instant::now() >= next_try {
+                        if let Some(c) = cam.take() {
+                            desktop::stop(c).await;
+                        }
+                        // Полный круг без успеха — пересканировать устройства
+                        // (камеру могли воткнуть/вынуть между попытками).
+                        if !cycle.is_empty() && cycle_idx == 0 {
+                            cycle.clear();
+                        }
+                        if cycle.is_empty() {
+                            let devs = desktop::devices();
+                            if devs.is_empty() {
+                                tracing::warn!("video: камера не найдена (/dev/video*)");
+                                next_try = std::time::Instant::now() + Duration::from_secs(3);
+                            } else {
+                                for dev in &devs {
+                                    cycle.push((dev.clone(), true));
+                                    cycle.push((dev.clone(), false));
+                                }
+                                cycle_idx = 0;
+                            }
+                        }
+                        if let Some((dev, mjpeg)) = cycle.get(cycle_idx).cloned() {
+                            cycle_idx = (cycle_idx + 1) % cycle.len().max(1);
+                            cam = desktop::spawn(&dev, mjpeg);
+                            next_try = std::time::Instant::now() + Duration::from_secs(2);
+                            last_seq = 0;
+                            clear_frame();
+                        }
+                    }
+                }
+                #[cfg(target_os = "android")]
+                if !cam_on {
+                    android::call_video(true);
+                    cam_on = true;
+                    last_seq = 0;
+                    clear_frame();
+                }
+                if let Some((seq, bytes)) = latest_frame() {
+                    if seq != last_seq {
+                        last_seq = seq;
+                        emit(MeshEvent::LocalVideo {
+                            seq,
+                            bytes: bytes.clone(),
+                        });
+                        mesh.send_video_frame(&bytes);
+                    }
+                }
+            } else {
+                // Камера не нужна вне звонка/при выключенном видео.
+                #[cfg(not(target_os = "android"))]
+                {
+                    if let Some(c) = cam.take() {
+                        desktop::stop(c).await;
+                        clear_frame();
+                    }
+                    cycle.clear();
+                    cycle_idx = 0;
+                }
+                #[cfg(target_os = "android")]
+                if cam_on {
+                    android::call_video(false);
+                    cam_on = false;
+                    clear_frame();
+                }
+                let _ = last_seq;
+            }
+        }
+    });
+}

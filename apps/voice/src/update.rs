@@ -27,6 +27,66 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
     task
 }
 
+/// Начать исходящий звонок (голос или видео): Ring/VideoRing + ожидание ответа.
+fn start_outgoing_call(app: &mut App, peer: PeerId, video: bool) {
+    if app.call_busy() {
+        return;
+    }
+    let sent = if video {
+        app.mesh.send_video_ring(peer)
+    } else {
+        app.mesh.send_ring(peer)
+    };
+    if sent {
+        app.calling = Some(peer);
+        app.ring_since = Some(Instant::now());
+        app.call_outgoing = true;
+        app.call_video_request = video;
+        app.incoming_video = false;
+        app.call_ring_unix = now_unix();
+        app.call_started = None;
+        app.screen = Screen::Calls;
+        app.bottom_tab = 1;
+        app.drawer_open = false;
+        app.qr_open = false;
+        app.qr_data = None;
+        app.invite = None;
+    } else {
+        app.toast("пир оффлайн — звонок не состоялся");
+    }
+}
+
+/// Входящий звонок/видеозвонок: занято — RingEnd, иначе ринг + экран звонка.
+fn handle_incoming_ring(app: &mut App, from: PeerId, video: bool) {
+    if app.in_call() {
+        let mut inc = app.mesh.incoming.lock().unwrap();
+        if *inc == Some(from) {
+            *inc = None;
+        }
+        drop(inc);
+        app.mesh.send_ring_end(from);
+        return;
+    }
+    app.incoming = Some(from);
+    app.incoming_video = video;
+    app.call_outgoing = false;
+    app.call_video_request = false;
+    app.call_started = None;
+    app.call_ring_unix = now_unix();
+    app.ring_since = Some(Instant::now());
+    app.screen = Screen::Calls;
+    app.bottom_tab = 1;
+    app.drawer_open = false;
+    app.qr_open = false;
+    app.qr_data = None;
+    app.invite = None;
+    // Рингтон: отдельный std-поток, слушает mesh.incoming.
+    spawn_ringtone(app.mesh.out_tx.clone(), app.mesh.incoming.clone());
+    let name = app.peer_name(from);
+    let kind = if video { "видеозвонок" } else { "звонок" };
+    app.toast(format!("входящий {} от {}", kind, name));
+}
+
 fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
     match msg {
         Message::BottomTabSelected(tab_index) => {
@@ -345,57 +405,68 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
             iced::Task::none()
         }
         Message::CallPeer(peer_id) => {
-            // Звонок только когда всё свободно.
-            if app.call.is_none() && app.calling.is_none() && app.incoming.is_none() {
-                if app.mesh.send_ring(peer_id) {
-                    app.calling = Some(peer_id);
-                    app.ring_since = Some(Instant::now());
-                } else {
-                    app.toast("пир оффлайн — звонок не состоялся");
-                }
+            start_outgoing_call(app, peer_id, false);
+            iced::Task::none()
+        }
+        Message::CallPeerVideo(peer_id) => {
+            start_outgoing_call(app, peer_id, true);
+            iced::Task::none()
+        }
+        Message::ToggleVideo => {
+            if app.call.is_some() {
+                let on = !app.video_on;
+                app.set_video_local(on);
             }
             iced::Task::none()
         }
         Message::AnswerCall => {
-            if let Some(peer) = app.incoming.take() {
+            if let Some(peer) = app.incoming {
                 app.ring_since = None;
                 *app.mesh.incoming.lock().unwrap() = None; // рингтон утихнет
                 *app.mesh.call.lock().unwrap() = Some(peer);
                 if app.mesh.send_ring_ack(peer) {
+                    app.incoming = None;
                     app.call = Some(peer);
+                    app.call_started = Some(Instant::now());
                     // Во время звонка микрофон сам включается (без персиста).
                     app.muted_before_call = Some(app.muted);
                     app.muted = false;
                     app.mesh.mute.store(false, Ordering::Relaxed);
-                    app.open_chat(ChatId::Dm(peer));
-                    app.screen = Screen::Chat;
+                    if app.incoming_video {
+                        app.set_video_local(true);
+                    }
+                    // Остаёмся на полноэкранном экране звонка.
+                    app.screen = Screen::Calls;
+                    app.bottom_tab = 1;
+                    app.drawer_open = false;
                     app.qr_open = false;
                     app.qr_data = None;
                     app.invite = None;
                 } else {
-                    app.end_call();
+                    app.finish_call("missed");
                     app.toast("звонок не состоялся — пир оффлайн");
                 }
             }
             iced::Task::none()
         }
         Message::DeclineCall => {
-            if let Some(peer) = app.incoming.take() {
+            if let Some(peer) = app.incoming {
                 app.mesh.send_ring_end(peer);
-                app.end_call();
+                app.finish_call("declined");
             }
             iced::Task::none()
         }
         Message::CancelCall => {
-            if let Some(peer) = app.calling.take() {
+            if let Some(peer) = app.calling {
                 app.mesh.send_ring_end(peer);
+                app.finish_call("cancelled");
             }
             iced::Task::none()
         }
         Message::EndCall => {
-            if let Some(peer) = app.call.take() {
+            if let Some(peer) = app.call {
                 app.mesh.send_ring_end(peer);
-                app.end_call();
+                app.finish_call("answered");
                 app.toast("звонок завершён");
             }
             iced::Task::none()
@@ -518,6 +589,10 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
             iced::Task::none()
         }
         Message::Back => {
+            if app.in_call() {
+                // В полноэкранном звонке «Назад» не открывает drawer/меню.
+                return iced::Task::none();
+            }
             // Сначала закрываем верхний слой: QR → меню → переименование →
             // новый чат → drawer. Затем экран настроек → чаты. В компактной
             // оболочке «Назад» из чата открывает список чатов (drawer).
@@ -903,25 +978,19 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
             // Тосты тухнут через 5с.
             app.toasts.retain(|(_, t)| now.duration_since(*t) < Duration::from_secs(5));
             // Входящий звонок авто-отменяется через 30с.
-            if app.incoming.is_some()
-                && app
-                    .ring_since
-                    .is_some_and(|t| now.duration_since(t) > Duration::from_secs(30))
-            {
-                if let Some(from) = app.incoming.take() {
+            let ring_expired = app
+                .ring_since
+                .is_some_and(|t| now.duration_since(t) > Duration::from_secs(30));
+            if ring_expired {
+                if let Some(from) = app.incoming {
                     app.mesh.send_ring_end(from);
-                    app.end_call();
+                    app.finish_call("missed");
                     app.toast("звонок пропущен");
                 }
-            }
-            // Исходящий звонок без ответа — тоже 30с.
-            if app.calling.is_some()
-                && app
-                    .ring_since
-                    .is_some_and(|t| now.duration_since(t) > Duration::from_secs(30))
-            {
-                if let Some(peer) = app.calling.take() {
+                // Исходящий звонок без ответа — тоже 30с.
+                if let Some(peer) = app.calling {
                     app.mesh.send_ring_end(peer);
+                    app.finish_call("no_answer");
                     app.toast("нет ответа — звонок отменён");
                 }
             }
@@ -1135,22 +1204,10 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                     }
                 }
                 MeshEvent::Ring { from } => {
-                    // Входящий звонок: если заняты — вежливо сбрасываем.
-                    if app.incoming.is_some() || app.calling.is_some() || app.call.is_some() {
-                        let mut inc = app.mesh.incoming.lock().unwrap();
-                        if *inc == Some(from) {
-                            *inc = None;
-                        }
-                        drop(inc);
-                        app.mesh.send_ring_end(from);
-                        return iced::Task::none();
-                    }
-                    app.incoming = Some(from);
-                    app.ring_since = Some(Instant::now());
-                    // Рингтон: отдельный std-поток, слушает mesh.incoming.
-                    spawn_ringtone(app.mesh.out_tx.clone(), app.mesh.incoming.clone());
-                    let name = app.peer_name(from);
-                    app.toast(format!("входящий звонок от {}", name));
+                    handle_incoming_ring(app, from, false);
+                }
+                MeshEvent::RingVideo { from } => {
+                    handle_incoming_ring(app, from, true);
                 }
                 MeshEvent::RingAck { from } => {
                     // Ответ на наш звонок — соединяемся.
@@ -1159,12 +1216,17 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                         app.ring_since = None;
                         *app.mesh.call.lock().unwrap() = Some(from);
                         app.call = Some(from);
+                        app.call_started = Some(Instant::now());
                         // Во время звонка микрофон сам включается (без персиста).
                         app.muted_before_call = Some(app.muted);
                         app.muted = false;
                         app.mesh.mute.store(false, Ordering::Relaxed);
-                        app.open_chat(ChatId::Dm(from));
-                        app.screen = Screen::Chat;
+                        if app.call_video_request {
+                            app.set_video_local(true);
+                        }
+                        // Остаёмся на полноэкранном экране звонка.
+                        app.screen = Screen::Calls;
+                        app.bottom_tab = 1;
                         app.qr_open = false;
                         app.qr_data = None;
                         app.invite = None;
@@ -1178,10 +1240,43 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                 }
                 MeshEvent::RingEnd { from } => {
                     // Отклонён/завершён/пир ушёл — если это был наш звонок.
-                    if app.incoming == Some(from) || app.calling == Some(from) || app.call == Some(from) {
-                        app.end_call();
+                    if app.incoming == Some(from) {
+                        // Входящий не успели принять — пропущенный.
+                        app.finish_call("missed");
+                        let name = app.peer_name(from);
+                        app.toast(format!("пропущенный звонок от {}", name));
+                    } else if app.calling == Some(from) {
+                        // Пир отклонил/сбросил до ответа.
+                        app.finish_call("declined");
+                    } else if app.call == Some(from) {
+                        app.finish_call("answered");
                         let name = app.peer_name(from);
                         app.toast(format!("звонок с {} завершён", name));
+                    }
+                }
+                MeshEvent::VideoFrame { from, seq, bytes } => {
+                    if app.call == Some(from) {
+                        app.remote_video_on = true;
+                        app.remote_video = Some((
+                            seq,
+                            iced::widget::image::Handle::from_bytes(bytes::Bytes::from(bytes)),
+                        ));
+                    }
+                }
+                MeshEvent::LocalVideo { seq, bytes } => {
+                    if app.call.is_some() && app.video_on {
+                        app.local_video = Some((
+                            seq,
+                            iced::widget::image::Handle::from_bytes(bytes::Bytes::from(bytes)),
+                        ));
+                    }
+                }
+                MeshEvent::VideoState { from, on } => {
+                    if app.call == Some(from) {
+                        app.remote_video_on = on;
+                        if !on {
+                            app.remote_video = None;
+                        }
                     }
                 }
                 MeshEvent::MicLevel(level) => {

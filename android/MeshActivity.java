@@ -1,11 +1,22 @@
 package org.meshcall;
 
+import android.Manifest;
 import android.app.NativeActivity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.ImageFormat;
 import android.graphics.Insets;
+import android.graphics.Matrix;
+import android.graphics.Rect;
+import android.graphics.SurfaceTexture;
+import android.graphics.YuvImage;
+import android.hardware.Camera;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.util.Log;
 import android.view.Gravity;
@@ -18,6 +29,10 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
+import java.io.ByteArrayOutputStream;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * NativeActivity с невидимым фокусируемым MeshEdit + статический JNI-мост IME.
@@ -343,6 +358,263 @@ public class MeshActivity extends NativeActivity {
         }
     }
 
+    // ─────────────── видеозвонки: Camera API → JPEG → nativeVideoFrame ───────────────
+    // Камера живёт только во время видеозвонка (startVideo/stopVideo из Rust).
+    // Превью-кадры NV21 конвертируются в JPEG 240x320 (поворот под портрет) на
+    // фоновом потоке с троттлингом ~10 fps и уходят в Rust мостом nativeVideoFrame.
+
+    private static final Object sCamLock = new Object();
+    private static volatile Camera sCamera = null;
+    private static volatile boolean sVideoWanted = false;
+    private static volatile boolean sEncoding = false;
+    private static volatile int sCamPreviewW = 0;
+    private static volatile int sCamPreviewH = 0;
+    private static volatile int sCamRotation = 90;
+    private static volatile long sLastFrameMs = 0;
+    private static SurfaceTexture sCamDummyTexture = null;
+    private static final ExecutorService sVideoExec = Executors.newSingleThreadExecutor();
+
+    /** Включить камеру (видеозвонок): вызывается из Rust по JNI. */
+    @SuppressWarnings("unused")
+    public static void startVideo() {
+        final MeshActivity a = sActivity;
+        if (a == null) {
+            return;
+        }
+        a.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                startVideoOnUi(a);
+            }
+        });
+    }
+
+    private static void startVideoOnUi(MeshActivity a) {
+        synchronized (sCamLock) {
+            sVideoWanted = true;
+            if (sCamera != null) {
+                return;
+            }
+            if (a.checkSelfPermission(Manifest.permission.CAMERA)
+                    != PackageManager.PERMISSION_GRANTED) {
+                a.requestPermissions(new String[] { Manifest.permission.CAMERA }, 2);
+                return;
+            }
+            try {
+                int camId = 0;
+                boolean facingFront = false;
+                Camera.CameraInfo info = new Camera.CameraInfo();
+                int count = Camera.getNumberOfCameras();
+                for (int i = 0; i < count; i++) {
+                    Camera.getCameraInfo(i, info);
+                    if (info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT) {
+                        camId = i;
+                        facingFront = true;
+                        break;
+                    }
+                }
+                Camera.getCameraInfo(camId, info);
+                Camera cam = Camera.open(camId);
+                if (cam == null) {
+                    Log.w(TAG, "video: камера недоступна");
+                    return;
+                }
+                Camera.Parameters p = cam.getParameters();
+                List<Camera.Size> sizes = p.getSupportedPreviewSizes();
+                Camera.Size best = null;
+                if (sizes != null && !sizes.isEmpty()) {
+                    // Ближайший к 4:3 размер до 640px (меньше данных для сети/CPU).
+                    float bestScore = Float.MAX_VALUE;
+                    for (Camera.Size sz : sizes) {
+                        if (sz.width > 640 || sz.height > 640) {
+                            continue;
+                        }
+                        float aspect = (float) sz.width / (float) sz.height;
+                        float score = Math.abs(aspect - 4f / 3f) * 10f
+                                + Math.abs(sz.width - 640) / 640f;
+                        if (score < bestScore) {
+                            bestScore = score;
+                            best = sz;
+                        }
+                    }
+                    if (best == null) {
+                        best = sizes.get(0);
+                    }
+                    p.setPreviewSize(best.width, best.height);
+                    p.setPreviewFormat(ImageFormat.NV21);
+                    cam.setParameters(p);
+                }
+                Camera.Size sz = p.getPreviewSize();
+                final int pw = sz.width;
+                final int ph = sz.height;
+                sCamPreviewW = pw;
+                sCamPreviewH = ph;
+                // Поворот кадра под текущую ориентацию экрана (портрет).
+                int degrees = 0;
+                int rot = a.getWindowManager().getDefaultDisplay().getRotation();
+                if (rot == android.view.Surface.ROTATION_90) degrees = 90;
+                else if (rot == android.view.Surface.ROTATION_180) degrees = 180;
+                else if (rot == android.view.Surface.ROTATION_270) degrees = 270;
+                int result;
+                if (facingFront) {
+                    result = (info.orientation + degrees) % 360;
+                    result = (360 - result) % 360;
+                } else {
+                    result = (info.orientation - degrees + 360) % 360;
+                }
+                sCamRotation = result;
+                SurfaceTexture dummy = new SurfaceTexture(0);
+                sCamDummyTexture = dummy;
+                cam.setPreviewTexture(dummy);
+                int bufSize = pw * ph * ImageFormat.getBitsPerPixel(ImageFormat.NV21) / 8;
+                cam.addCallbackBuffer(new byte[bufSize]);
+                cam.setPreviewCallbackWithBuffer(new Camera.PreviewCallback() {
+                    @Override
+                    public void onPreviewFrame(final byte[] data, Camera camera) {
+                        if (data == null) {
+                            return;
+                        }
+                        long now = SystemClock.uptimeMillis();
+                        if (!sVideoWanted || sEncoding || now - sLastFrameMs < 90) {
+                            camera.addCallbackBuffer(data);
+                            return;
+                        }
+                        sLastFrameMs = now;
+                        sEncoding = true;
+                        final byte[] copy = data.clone();
+                        final int w = sCamPreviewW;
+                        final int h = sCamPreviewH;
+                        final int rotation = sCamRotation;
+                        camera.addCallbackBuffer(data);
+                        sVideoExec.execute(new Runnable() {
+                            @Override
+                            public void run() {
+                                try {
+                                    encodeVideoFrame(copy, w, h, rotation);
+                                } finally {
+                                    sEncoding = false;
+                                }
+                            }
+                        });
+                    }
+                });
+                sCamera = cam;
+                cam.startPreview();
+                Log.i(TAG, "video: камера " + camId + " " + pw + "x" + ph + " rot=" + result);
+            } catch (Throwable t) {
+                Log.w(TAG, "video: камера не запустилась", t);
+                stopVideoInternal();
+            }
+        }
+    }
+
+    private static void encodeVideoFrame(byte[] data, int w, int h, int rotation) {
+        if (!sVideoWanted) {
+            return;
+        }
+        try {
+            YuvImage yuv = new YuvImage(data, ImageFormat.NV21, w, h, null);
+            ByteArrayOutputStream tmp = new ByteArrayOutputStream();
+            if (!yuv.compressToJpeg(new Rect(0, 0, w, h), 55, tmp)) {
+                return;
+            }
+            byte[] jpg = tmp.toByteArray();
+            Bitmap src = BitmapFactory.decodeByteArray(jpg, 0, jpg.length);
+            if (src == null) {
+                return;
+            }
+            boolean swap = (rotation % 180) != 0;
+            float srcW = swap ? src.getHeight() : src.getWidth();
+            float srcH = swap ? src.getWidth() : src.getHeight();
+            float sx = 240f / srcW;
+            float sy = 320f / srcH;
+            Matrix m = new Matrix();
+            m.postRotate(rotation);
+            m.postScale(sx, sy);
+            Bitmap out = Bitmap.createBitmap(src, 0, 0, src.getWidth(), src.getHeight(), m, true);
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            out.compress(Bitmap.CompressFormat.JPEG, 45, baos);
+            if (out != src) {
+                out.recycle();
+            }
+            src.recycle();
+            if (sVideoWanted) {
+                nativeVideoFrame(baos.toByteArray());
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "video: кадр не кодируется", t);
+        }
+    }
+
+    /** Выключить камеру (конец звонка / видео выкл): вызывается из Rust по JNI. */
+    @SuppressWarnings("unused")
+    public static void stopVideo() {
+        final MeshActivity a = sActivity;
+        if (a == null) {
+            stopVideoInternal();
+            return;
+        }
+        a.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                stopVideoInternal();
+            }
+        });
+    }
+
+    private static void stopVideoInternal() {
+        sVideoWanted = false;
+        Camera cam;
+        synchronized (sCamLock) {
+            cam = sCamera;
+            sCamera = null;
+        }
+        if (cam != null) {
+            try {
+                cam.setPreviewCallbackWithBuffer(null);
+            } catch (Throwable ignored) {
+            }
+            try {
+                cam.stopPreview();
+            } catch (Throwable ignored) {
+            }
+            try {
+                cam.release();
+            } catch (Throwable ignored) {
+            }
+        }
+        if (sCamDummyTexture != null) {
+            try {
+                sCamDummyTexture.release();
+            } catch (Throwable ignored) {
+            }
+            sCamDummyTexture = null;
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 2 && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            final MeshActivity a = sActivity;
+            if (a != null && sVideoWanted) {
+                a.runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        startVideoOnUi(a);
+                    }
+                });
+            }
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopVideoInternal();
+        super.onDestroy();
+    }
+
     /** Нативные методы — экспорты в apps/voice/src/ime_bridge.rs (статические: + jclass). */
     private static native void nativeInit();
 
@@ -357,4 +629,7 @@ public class MeshActivity extends NativeActivity {
 
     /** Плотность экрана (density) — для перевода физ. px в логические px. */
     private static native void nativeSetDensity(float density);
+
+    /** Видеокадр (JPEG) с камеры — экспорт video.rs. */
+    private static native void nativeVideoFrame(byte[] data);
 }

@@ -10,7 +10,7 @@ use mc_relay::RelayCtl;
 use quinn::{Connection, Endpoint};
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
@@ -56,6 +56,12 @@ pub(crate) struct Mesh {
     pub(crate) call: Arc<Mutex<Option<PeerId>>>,
     /// Входящий звонок: рингтон играет (пока здесь Some), ждём Ответить/Отклонить.
     pub(crate) incoming: Arc<Mutex<Option<PeerId>>>,
+    /// Локальная камера включена в звонке (VideoState).
+    pub(crate) video_on: Arc<AtomicBool>,
+    /// Счётчик исходящих видеокадров.
+    pub(crate) video_seq: Arc<AtomicU32>,
+    /// Сборка входящих видеокадров из чанков (один собеседник в звонке).
+    pub(crate) video_rx: Arc<Mutex<VideoRx>>,
     // ── для DHT на лету (кнопка «Включить DHT» в настройках) ──
     pub(crate) identity_key: IdentityKey,
     pub(crate) ca_cert_der: Vec<u8>,
@@ -63,6 +69,41 @@ pub(crate) struct Mesh {
     pub(crate) dht_port: u16,
     /// Клин found_tx: живёт в.Mesh, чтобы found_rx диалера не умирал.
     pub(crate) dht_found_tx: mpsc::Sender<DiscoveredPeer>,
+}
+
+/// Сборка видеокадра из чанков `Wire::VideoFrame`.
+#[derive(Default)]
+pub(crate) struct VideoRx {
+    seq: u32,
+    total: u16,
+    parts: Vec<Option<Vec<u8>>>,
+    got: u16,
+}
+
+impl VideoRx {
+    pub(crate) fn push(&mut self, from: PeerId, seq: u32, idx: u16, total: u16, payload: Vec<u8>) {
+        if total == 0 || idx >= total || total > 4096 || payload.len() > 4096 {
+            return;
+        }
+        if self.seq != seq || self.total != total {
+            self.seq = seq;
+            self.total = total;
+            self.parts = vec![None; total as usize];
+            self.got = 0;
+        }
+        if self.parts[idx as usize].is_none() {
+            self.parts[idx as usize] = Some(payload);
+            self.got += 1;
+        }
+        if self.got == self.total {
+            let bytes: Vec<u8> = self.parts.drain(..).flatten().flatten().collect();
+            self.total = 0;
+            self.got = 0;
+            if bytes.len() > 2 && bytes.len() < 400_000 {
+                emit(MeshEvent::VideoFrame { from, seq, bytes });
+            }
+        }
+    }
 }
 
 impl Mesh {
@@ -190,6 +231,68 @@ impl Mesh {
     /// Завершить/отклонить звонок (RingEnd).
     pub(crate) fn send_ring_end(&self, peer: PeerId) -> bool {
         self.send_call_msg(peer, &Wire::RingEnd { from: self.my_id })
+    }
+
+    /// Позвонить с видео (VideoRing).
+    pub(crate) fn send_video_ring(&self, peer: PeerId) -> bool {
+        self.send_call_msg(peer, &Wire::VideoRing { from: self.my_id })
+    }
+
+    /// Сообщить собеседнику состояние своего видео (вкл/выкл).
+    pub(crate) fn send_video_state(&self, peer: PeerId, on: bool) -> bool {
+        self.send_call_msg(
+            peer,
+            &Wire::VideoState {
+                from: self.my_id,
+                on,
+            },
+        )
+    }
+
+    /// Отправить JPEG-кадр текущему собеседнику в звонке: чанки по
+    /// VIDEO_CHUNK байт через QUIC datagram или relay.
+    pub(crate) fn send_video_frame(&self, jpeg: &[u8]) -> bool {
+        let Some(peer) = *self.call.lock().unwrap() else {
+            return false;
+        };
+        if jpeg.is_empty() {
+            return false;
+        }
+        let chunks: Vec<&[u8]> = jpeg.chunks(crate::video::VIDEO_CHUNK).collect();
+        if chunks.len() > u16::MAX as usize {
+            return false;
+        }
+        let total = chunks.len() as u16;
+        let seq = self.video_seq.fetch_add(1, Ordering::Relaxed);
+        let conns = self.conns.lock().unwrap();
+        for (i, chunk) in chunks.iter().enumerate() {
+            let frame = encode(&Wire::VideoFrame {
+                from: self.my_id,
+                seq,
+                idx: i as u16,
+                total,
+                payload: chunk.to_vec(),
+            });
+            if let Some(list) = conns.get(&peer) {
+                let bytes = bytes::Bytes::from(frame);
+                for conn in list {
+                    let _ = conn.send_datagram(bytes.clone());
+                }
+            } else if let Some(tx) = &self.relay_tx {
+                if tx
+                    .try_send(RelayCtl::Data {
+                        to: Some(peer),
+                        frame,
+                    })
+                    .is_err()
+                {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        true
     }
 
     /// Выдать vouche конкретному пиру (только если мы основатель).
@@ -386,6 +489,43 @@ pub(crate) fn handle_ring_ack(mesh: &Mesh, from: PeerId) {
     emit(MeshEvent::RingAck { from });
 }
 
+/// Входящий видеозвонок: занято — RingEnd, иначе как Ring, но RingVideo.
+pub(crate) fn handle_video_ring(mesh: &Mesh, from: PeerId) {
+    let mut inc = mesh.incoming.lock().unwrap();
+    if inc.is_none() {
+        *inc = Some(from);
+        drop(inc);
+        emit(MeshEvent::RingVideo { from });
+    } else {
+        drop(inc);
+        let _ = mesh.send_ring_end(from);
+    }
+}
+
+pub(crate) fn handle_video_state(mesh: &Mesh, from: PeerId, on: bool) {
+    // Фильтрацию по активному звонку делает UI.
+    let _ = mesh;
+    emit(MeshEvent::VideoState { from, on });
+}
+
+/// Входящий чанк видеокадра: собираем и эмитим целый JPEG.
+pub(crate) fn handle_video_frame(
+    mesh: &Mesh,
+    from: PeerId,
+    seq: u32,
+    idx: u16,
+    total: u16,
+    payload: Vec<u8>,
+) {
+    if *mesh.call.lock().unwrap() != Some(from) {
+        return;
+    }
+    mesh.video_rx
+        .lock()
+        .unwrap()
+        .push(from, seq, idx, total, payload);
+}
+
 /// Звонок закончен/отклонён — чистим состояние.
 pub(crate) fn handle_ring_end(mesh: &Mesh, from: PeerId) {
     let mut call = mesh.call.lock().unwrap();
@@ -509,6 +649,9 @@ pub(crate) async fn setup(args: Args) -> Result<Mesh> {
         profile: Arc::new(Mutex::new(load_profile())),
         call: Arc::new(Mutex::new(None)),
         incoming: Arc::new(Mutex::new(None)),
+        video_on: Arc::new(AtomicBool::new(false)),
+        video_seq: Arc::new(AtomicU32::new(0)),
+        video_rx: Arc::new(Mutex::new(VideoRx::default())),
         identity_key,
         ca_cert_der: certs.ca_cert_der.clone(),
         quic_port: args.port,
@@ -564,6 +707,9 @@ pub(crate) async fn setup(args: Args) -> Result<Mesh> {
             tracing::info!("net: heartbeat #{n}");
         }
     });
+
+    // Видеозвонки: цикл локальной камеры (ffmpeg на десктопе, Java-мост на Android).
+    crate::video::spawn_video_loop(mesh.clone());
 
     // LAN discovery: отвечает на DISCOVER, отдаёт найденных пиров (addr + cert)
     if !args.no_lan {
@@ -840,6 +986,24 @@ pub(crate) fn spawn_reader(mesh: Mesh, conn: Arc<Connection>) {
                             continue; // чужой from — дроп
                         }
                         handle_ring_end(&mesh, from);
+                    }
+                    Ok(Wire::VideoRing { from }) => {
+                        if Some(from) != peer_id {
+                            continue; // чужой from — дроп
+                        }
+                        handle_video_ring(&mesh, from);
+                    }
+                    Ok(Wire::VideoState { from, on }) => {
+                        if Some(from) != peer_id {
+                            continue; // чужой from — дроп
+                        }
+                        handle_video_state(&mesh, from, on);
+                    }
+                    Ok(Wire::VideoFrame { from, seq, idx, total, payload }) => {
+                        if Some(from) != peer_id {
+                            continue; // чужой from — дроп
+                        }
+                        handle_video_frame(&mesh, from, seq, idx, total, payload);
                     }
                     Ok(Wire::VoiceFrame { from, payload, .. }) => {
                         if Some(from) != peer_id {

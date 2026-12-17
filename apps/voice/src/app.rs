@@ -2,6 +2,7 @@
 
 use crate::*;
 use iced::widget::qr_code;
+use serde::{Deserialize, Serialize};
 use iced::Size;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
@@ -106,6 +107,34 @@ pub(crate) struct ChatMeta {
     pub(crate) unread: u32,
 }
 
+/// Запись истории звонков (calls.json).
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct CallEntry {
+    /// PeerId hex (для повторного звонка).
+    pub(crate) peer: String,
+    /// Имя на момент звонка.
+    pub(crate) name: String,
+    /// true — исходящий, false — входящий.
+    pub(crate) dir_out: bool,
+    /// answered | missed | declined | cancelled | no_answer
+    pub(crate) outcome: String,
+    /// В звонке было видео.
+    pub(crate) video: bool,
+    /// Unix-время начала звонка/ринга.
+    pub(crate) at: u64,
+    /// Длительность разговора (сек), 0 если не соединились.
+    pub(crate) dur: u32,
+}
+
+/// Формат длительности: 1:05 / 12:34 / 1:02:03.
+pub(crate) fn format_dur(secs: u32) -> String {
+    if secs >= 3600 {
+        format!("{}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
+    } else {
+        format!("{}:{:02}", secs / 60, secs % 60)
+    }
+}
+
 pub(crate) struct App {
     pub(crate) mesh: Mesh,
     /// Window insets Android (физ. px) — отступы шапки/нижней панели под
@@ -166,6 +195,28 @@ pub(crate) struct App {
     pub(crate) toasts: Vec<(String, Instant)>,
     /// Мьют микрофона до звонка — вернуть после завершения (без персиста).
     pub(crate) muted_before_call: Option<bool>,
+    /// История звонков (calls.json), новые — первыми.
+    pub(crate) call_log: Vec<CallEntry>,
+    /// Текущий звонок исходящий (направление для истории).
+    pub(crate) call_outgoing: bool,
+    /// Когда звонок соединился (для таймера и длительности в истории).
+    pub(crate) call_started: Option<Instant>,
+    /// Когда начался ринг (unix) — время в истории.
+    pub(crate) call_ring_unix: u64,
+    /// Исходящий звонок запрошен с видео (CallPeerVideo).
+    pub(crate) call_video_request: bool,
+    /// Входящий ринг — видеозвонок.
+    pub(crate) incoming_video: bool,
+    /// Локальная камера включена в звонке.
+    pub(crate) video_on: bool,
+    /// Видео использовалось в этом звонке (для истории).
+    pub(crate) video_ever: bool,
+    /// Собеседник сообщил, что его видео включено.
+    pub(crate) remote_video_on: bool,
+    /// Последний видеокадр собеседника (seq, handle).
+    pub(crate) remote_video: Option<(u32, iced::widget::image::Handle)>,
+    /// Последний локальный кадр для превью (seq, handle).
+    pub(crate) local_video: Option<(u32, iced::widget::image::Handle)>,
     pub(crate) mic_level: f32,
     pub(crate) mic_devices: Vec<String>,
     pub(crate) spk_devices: Vec<String>,
@@ -351,6 +402,10 @@ pub(crate) enum Message {
     OpenChat(usize),
     /// Позвонить пиру (личка): Ring + ожидание ответа.
     CallPeer(PeerId),
+    /// Позвонить с видео (VideoRing).
+    CallPeerVideo(PeerId),
+    /// Вкл/выкл локальное видео в активном звонке.
+    ToggleVideo,
     /// Ответить на входящий звонок (RingAck).
     AnswerCall,
     /// Отклонить входящий звонок (RingEnd).
@@ -448,6 +503,17 @@ impl App {
             ring_since: None,
             toasts: Vec::new(),
             muted_before_call: None,
+            call_log: load_calls_file(),
+            call_outgoing: false,
+            call_started: None,
+            call_ring_unix: 0,
+            call_video_request: false,
+            incoming_video: false,
+            video_on: false,
+            video_ever: false,
+            remote_video_on: false,
+            remote_video: None,
+            local_video: None,
             mic_level: 0.0,
             mic_devices,
             spk_devices,
@@ -522,7 +588,65 @@ impl App {
             .unwrap_or_else(|| short_id(id))
     }
 
-    /// Завершение звонка/ринга: сброс всего стейта + возврат мьюта микрофона.
+    /// Идёт звонок/ринг (любая фаза) — оболочка прячет табы и показывает
+    /// полноэкранный экран звонка.
+    pub(crate) fn in_call(&self) -> bool {
+        self.call.is_some() || self.calling.is_some() || self.incoming.is_some()
+    }
+
+    /// Звонок занят — новые звонки не принимаем.
+    pub(crate) fn call_busy(&self) -> bool {
+        self.in_call()
+    }
+
+    /// Включить/выключить локальное видео в активном звонке и сообщить пиру.
+    pub(crate) fn set_video_local(&mut self, on: bool) {
+        self.video_on = on;
+        self.mesh.video_on.store(on, Ordering::Relaxed);
+        if on {
+            self.video_ever = true;
+        } else {
+            self.local_video = None;
+        }
+        if let Some(p) = self.call {
+            self.mesh.send_video_state(p, on);
+        }
+    }
+
+    /// Завершить звонок/ринг: записать итог в историю (calls.json), сбросить
+    /// стейт звонка/видео и вернуть мьют микрофона.
+    pub(crate) fn finish_call(&mut self, outcome: &str) {
+        if let Some(peer) = self.call.or(self.calling).or(self.incoming) {
+            let dur = self
+                .call_started
+                .map(|t| t.elapsed().as_secs().min(u32::MAX as u64) as u32)
+                .unwrap_or(0);
+            let at = if self.call_ring_unix > 0 {
+                self.call_ring_unix
+            } else {
+                now_unix()
+            };
+            let entry = CallEntry {
+                peer: peer.to_hex(),
+                name: self.peer_name(peer),
+                dir_out: self.call_outgoing,
+                outcome: outcome.to_string(),
+                video: self.video_ever || self.call_video_request || self.incoming_video,
+                at,
+                dur,
+            };
+            self.call_log.insert(0, entry);
+            if self.call_log.len() > 100 {
+                self.call_log.truncate(100);
+            }
+            if let Err(e) = save_calls_file(&self.call_log) {
+                tracing::warn!("calls.json: {e}");
+            }
+        }
+        self.end_call();
+    }
+
+    /// Полный сброс состояния звонка/ринга/видео + возврат мьюта микрофона.
     /// mic_mute.txt не трогаем — там и так состояние «до звонка».
     pub(crate) fn end_call(&mut self) {
         *self.mesh.call.lock().unwrap() = None;
@@ -531,6 +655,17 @@ impl App {
         self.calling = None;
         self.incoming = None;
         self.ring_since = None;
+        self.call_started = None;
+        self.call_ring_unix = 0;
+        self.call_outgoing = false;
+        self.call_video_request = false;
+        self.incoming_video = false;
+        self.video_on = false;
+        self.video_ever = false;
+        self.remote_video_on = false;
+        self.remote_video = None;
+        self.local_video = None;
+        self.mesh.video_on.store(false, Ordering::Relaxed);
         if let Some(m) = self.muted_before_call.take() {
             self.muted = m;
             self.mesh.mute.store(m, Ordering::Relaxed);

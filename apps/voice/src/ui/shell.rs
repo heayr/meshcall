@@ -41,19 +41,24 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
         ui::theme::Breakpoint::Compact | ui::theme::Breakpoint::Medium
     );
 
-    let main = match app.screen {
-        // compact: «Чаты» — список; десктоп: список и так колонкой слева.
-        Screen::Chats if compact => chats_screen(app, s),
-        Screen::Chats => chat_screen(app, s),
-        Screen::Chat => chat_screen(app, s),
-        Screen::Settings => settings_screen(app, s),
-        Screen::Calls => calls_screen(app, s),
-        Screen::Contacts => contacts_screen(app, s),
+    // Пока идёт звонок/ринг — в главной области всегда экран звонка.
+    let main = if app.in_call() {
+        calls_screen(app, s)
+    } else {
+        match app.screen {
+            // compact: «Чаты» — список; десктоп: список и так колонкой слева.
+            Screen::Chats if compact => chats_screen(app, s),
+            Screen::Chats => chat_screen(app, s),
+            Screen::Chat => chat_screen(app, s),
+            Screen::Settings => settings_screen(app, s),
+            Screen::Calls => calls_screen(app, s),
+            Screen::Contacts => contacts_screen(app, s),
+        }
     };
 
     // Баннер звонка: входящий / исходящий / активный. На экране «Звонки»
     // баннер не нужен — там полноэкранный UI звонка с теми же действиями.
-    let banner: Option<Element<'_, Message>> = if matches!(app.screen, Screen::Calls) {
+    let banner: Option<Element<'_, Message>> = if app.in_call() || matches!(app.screen, Screen::Calls) {
         None
     } else if let Some(from) = app.incoming {
         let name = app.peer_name(from);
@@ -235,6 +240,17 @@ pub(crate) fn compact_shell<'a>(
                 .into()
         }
     };
+    if app.in_call() {
+        // Полноэкранный звонок/видеозвонок: без top-bar, табов и drawer.
+        return container(main_area)
+            .width(Fill)
+            .height(Fill)
+            .style(move |_theme: &Theme| container::Style {
+                background: Some(Background::Color(C_BG)),
+                ..Default::default()
+            })
+            .into();
+    }
     let col = match app.screen {
         // У чата своя шапка в compact (назад + аватар + название + иконки),
         // у списка чатов — собственная шапка. Отдельный top-bar не нужен.

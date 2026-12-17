@@ -34,6 +34,14 @@ pub(crate) enum MeshEvent {
     RingAck { from: PeerId },
     /// Звонок закончен/отклонён (RingEnd или пир отключился).
     RingEnd { from: PeerId },
+    /// Входящий видеозвонок (VideoRing).
+    RingVideo { from: PeerId },
+    /// Очередной восстановленный видеокадр собеседника (JPEG).
+    VideoFrame { from: PeerId, seq: u32, bytes: Vec<u8> },
+    /// Локальный видеокадр (для превью в углу экрана звонка).
+    LocalVideo { seq: u32, bytes: Vec<u8> },
+    /// Собеседник включил/выключил видео.
+    VideoState { from: PeerId, on: bool },
 }
 
 pub(crate) static EVENTS: OnceLock<broadcast::Sender<MeshEvent>> = OnceLock::new();

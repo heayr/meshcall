@@ -58,6 +58,12 @@ pub(crate) const ICON_CALL_ACCEPT: &[u8] = include_bytes!("../../../../assets/ic
 pub(crate) const ICON_CALL_END: &[u8] = include_bytes!("../../../../assets/icons/call_end.svg");
 pub(crate) const ICON_MIC_WHITE: &[u8] = include_bytes!("../../../../assets/icons/mic_white.svg");
 pub(crate) const ICON_MIC_MUTED_WHITE: &[u8] = include_bytes!("../../../../assets/icons/mic_muted_white.svg");
+pub(crate) const ICON_VIDEO: &[u8] = include_bytes!("../../../../assets/icons/video.svg");
+pub(crate) const ICON_VIDEO_WHITE: &[u8] = include_bytes!("../../../../assets/icons/video_white.svg");
+pub(crate) const ICON_VIDEO_OFF_WHITE: &[u8] = include_bytes!("../../../../assets/icons/video_off_white.svg");
+pub(crate) const ICON_CALL_OUT: &[u8] = include_bytes!("../../../../assets/icons/call_out.svg");
+pub(crate) const ICON_CALL_IN: &[u8] = include_bytes!("../../../../assets/icons/call_in.svg");
+pub(crate) const ICON_CALL_MISSED: &[u8] = include_bytes!("../../../../assets/icons/call_missed.svg");
 
 /// Кэш svg::Handle по указателю статического массива байтов.
 /// Свежий handle каждый кадр = новый id → рендерер ре-растеризует SVG → мерцание.

@@ -40,6 +40,7 @@ mod subscription;
 mod ui;
 mod update;
 mod util;
+mod video;
 
 pub(crate) use android_insets::*;
 pub(crate) use app::*;
