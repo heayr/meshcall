@@ -5,6 +5,9 @@
 //! но `android_main` в него приезжает из rlib-части `meshcall` —
 //! дублировать символ здесь нельзя.
 
+// Без консольного окна на Windows (release).
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+
 fn main() -> anyhow::Result<()> {
     meshcall::run()
 }
