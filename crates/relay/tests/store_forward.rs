@@ -39,20 +39,33 @@ impl RelayProc {
                 url,
             };
         }
-        Self::spawn_local(None)
+        Self::spawn_local(&[])
     }
 
     /// Локальный relay С включённой founder-auth (тестовый secret + root seed).
     fn start_founder() -> Self {
-        Self::spawn_local(Some((TEST_FOUNDER_SECRET, TEST_ROOT_SEED_HEX)))
+        Self::spawn_local(&[
+            ("MC_FOUNDER_SECRET", TEST_FOUNDER_SECRET),
+            ("MC_FOUNDER_ROOT_KEY", TEST_ROOT_SEED_HEX),
+        ])
+    }
+
+    /// Локальный relay С founder-auth и персистентным реестром верификации
+    /// (`MC_VERIFICATION_FILE`) — уровни переживают перезапуск relay.
+    fn start_founder_with_verification_file(path: &std::path::Path) -> Self {
+        Self::spawn_local(&[
+            ("MC_FOUNDER_SECRET", TEST_FOUNDER_SECRET),
+            ("MC_FOUNDER_ROOT_KEY", TEST_ROOT_SEED_HEX),
+            ("MC_VERIFICATION_FILE", path.to_str().expect("utf-8 path")),
+        ])
     }
 
     /// Локальный relay БЕЗ env: founder-auth fail-closed (отказ всем).
     fn start_no_founder_env() -> Self {
-        Self::spawn_local(None)
+        Self::spawn_local(&[])
     }
 
-    fn spawn_local(env: Option<(&str, &str)>) -> Self {
+    fn spawn_local(envs: &[(&str, &str)]) -> Self {
         let port = {
             let l = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
             l.local_addr().expect("local_addr").port()
@@ -62,9 +75,8 @@ impl RelayProc {
         cmd.arg(addr.to_string())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        if let Some((secret, seed)) = env {
-            cmd.env("MC_FOUNDER_SECRET", secret)
-                .env("MC_FOUNDER_ROOT_KEY", seed);
+        for (k, v) in envs {
+            cmd.env(k, v);
         }
         let child = cmd.spawn().expect("spawn meshcall-relay");
 
@@ -460,9 +472,10 @@ async fn founder_auth_correct_secret_signs_vouch() {
     };
     let root = IdentityKey::from_bytes(&seed);
     assert_eq!(v.creator_pub, root.public(), "подписал не тот ключ");
-    let mut payload = Vec::with_capacity(40);
+    let mut payload = Vec::with_capacity(41);
     payload.extend_from_slice(&v.target.0);
     payload.extend_from_slice(&v.ts.to_be_bytes());
+    payload.push(v.level);
     let arr: [u8; 64] = v.sig.as_slice().try_into().expect("sig 64 байта");
     let sig = ed25519_dalek::Signature::from_bytes(&arr);
     assert!(
@@ -553,4 +566,167 @@ async fn remote_founder_auth_verifies_under_baked_root() {
         v.verify(),
         "vouche боевого relay не прошёл verify() под FOUNDER_ROOT_PUB"
     );
+}
+
+/// Мой уровень верификации: CheckMyVerification → MyVerification.
+async fn my_level(ws: &mut Ws) -> u8 {
+    send_ctl(ws, RelayCtl::CheckMyVerification).await;
+    match next_event(ws, Duration::from_secs(2)).await {
+        Some(RelayEvent::MyVerification { level }) => level,
+        other => panic!("ожидали MyVerification, получили {other:?}"),
+    }
+}
+
+/// Выдать уровень: VerifyUser → VerificationResult.
+async fn verify(ws: &mut Ws, target: PeerId, level: u8) -> RelayEvent {
+    send_ctl(ws, RelayCtl::VerifyUser { target, level }).await;
+    next_event(ws, Duration::from_secs(2))
+        .await
+        .expect("VerificationResult")
+}
+
+/// Полный цикл верификации (deadlock-fix): FounderAuth ставит основателю
+/// уровень 2 в реестр (иначе verifier_level < 2 → отказ верификации);
+/// основатель выдаёт уровень 1 обычному пиру и уровень 2 модератору;
+/// модератор НЕ может назначить уровень 2; CheckMyVerification отражает
+/// уровни; назначение уровня 0 / >2 и выше своего — отказ.
+#[tokio::test]
+async fn verification_flow_founder_grants_levels() {
+    let relay = RelayProc::start_founder();
+
+    // Основатель: Register → FounderAuth (успех) → уровень 2 в реестре.
+    let founder = IdentityKey::generate();
+    let mut fws = register(&relay.url, &founder).await;
+    send_ctl(
+        &mut fws,
+        RelayCtl::FounderAuth {
+            secret: TEST_FOUNDER_SECRET.into(),
+            name: "тест-основатель".into(),
+        },
+    )
+    .await;
+    let ev = next_event(&mut fws, Duration::from_secs(2))
+        .await
+        .expect("FounderResult");
+    assert!(
+        matches!(ev, RelayEvent::FounderResult { vouch: Some(_), reason: None }),
+        "founder auth: {ev:?}"
+    );
+    assert_eq!(my_level(&mut fws).await, 2, "основатель должен видеть свой уровень 2");
+
+    // Обычный пир: уровень 0.
+    let target = IdentityKey::generate();
+    let mut tws = register(&relay.url, &target).await;
+    assert_eq!(my_level(&mut tws).await, 0, "до верификации уровень 0");
+
+    // Кандидат в модераторы: уровень 0.
+    let cand = IdentityKey::generate();
+    let mut cws = register(&relay.url, &cand).await;
+    assert_eq!(my_level(&mut cws).await, 0);
+
+    // Основатель выдаёт target уровень 1 → успех, target видит 1.
+    match verify(&mut fws, target.peer_id(), 1).await {
+        RelayEvent::VerificationResult { target: t, level, success, reason } => {
+            assert_eq!(t, target.peer_id());
+            assert_eq!(level, 1);
+            assert!(success, "verify target→1: {reason:?}");
+        }
+        other => panic!("ожидали VerificationResult, получили {other:?}"),
+    }
+    assert_eq!(my_level(&mut tws).await, 1);
+
+    // Основатель выдаёт кандидату уровень 2 → успех (он в founders).
+    match verify(&mut fws, cand.peer_id(), 2).await {
+        RelayEvent::VerificationResult { level, success, reason, .. } => {
+            assert_eq!(level, 2);
+            assert!(success, "verify cand→2: {reason:?}");
+        }
+        other => panic!("ожидали VerificationResult, получили {other:?}"),
+    }
+    assert_eq!(my_level(&mut cws).await, 2);
+
+    // Кандидат-модератор (уровень 2) верифицирует target уровень 1 → успех.
+    match verify(&mut cws, target.peer_id(), 1).await {
+        RelayEvent::VerificationResult { success, reason, .. } => {
+            assert!(success, "moderator verify target→1: {reason:?}");
+        }
+        other => panic!("ожидали VerificationResult, получили {other:?}"),
+    }
+
+    // Кандидат-модератор НЕ основатель: уровень 2 — отказ.
+    match verify(&mut cws, target.peer_id(), 2).await {
+        RelayEvent::VerificationResult { success, reason, .. } => {
+            assert!(!success, "модератор не должен назначать уровень 2");
+            assert_eq!(reason.as_deref(), Some("только основатель может назначить уровень 2"));
+        }
+        other => panic!("ожидали VerificationResult, получили {other:?}"),
+    }
+    // Уровень target не пострадал от отказа.
+    assert_eq!(my_level(&mut tws).await, 1);
+
+    // Уровень 0 и уровень выше 2 — отказ.
+    match verify(&mut fws, target.peer_id(), 0).await {
+        RelayEvent::VerificationResult { success, .. } => {
+            assert!(!success, "уровень 0 — отказ");
+        }
+        other => panic!("ожидали VerificationResult, получили {other:?}"),
+    }
+    match verify(&mut fws, target.peer_id(), 3).await {
+        RelayEvent::VerificationResult { success, .. } => {
+            assert!(!success, "уровень 3 — отказ");
+        }
+        other => panic!("ожидали VerificationResult, получили {other:?}"),
+    }
+    assert_eq!(my_level(&mut tws).await, 1, "отказы не меняют уровень");
+
+    // Пир без прав (уровень 0) не может верифицировать никого.
+    match verify(&mut tws, cand.peer_id(), 1).await {
+        RelayEvent::VerificationResult { success, reason, .. } => {
+            assert!(!success, "пир без прав не верифицирует");
+            assert_eq!(reason.as_deref(), Some("недостаточно прав для верификации"));
+        }
+        other => panic!("ожидали VerificationResult, получили {other:?}"),
+    }
+}
+
+/// Уровни верификации переживают перезапуск relay (MC_VERIFICATION_FILE):
+/// после рестарта CheckMyVerification отдаёт сохранённые уровни.
+#[tokio::test]
+async fn verification_levels_persist_across_restart() {
+    let dir = std::env::temp_dir().join(format!("mc-verify-persist-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let file = dir.join("verification.txt");
+
+    // Relay №1: founder auth + verify target → уровень 1 (запись на диск).
+    let target = IdentityKey::generate();
+    {
+        let relay = RelayProc::start_founder_with_verification_file(&file);
+        let founder = IdentityKey::generate();
+        let mut fws = register(&relay.url, &founder).await;
+        send_ctl(
+            &mut fws,
+            RelayCtl::FounderAuth {
+                secret: TEST_FOUNDER_SECRET.into(),
+                name: "тест-основатель".into(),
+            },
+        )
+        .await;
+        next_event(&mut fws, Duration::from_secs(2))
+            .await
+            .expect("FounderResult");
+
+        match verify(&mut fws, target.peer_id(), 1).await {
+            RelayEvent::VerificationResult { success, reason, .. } => {
+                assert!(success, "verify target→1: {reason:?}");
+            }
+            other => panic!("ожидали VerificationResult, получили {other:?}"),
+        }
+        assert!(file.exists(), "файл верификации должен появиться");
+    // drop relay — уровни остаются на диске
+    }
+
+    // Relay №2 (тот же файл): уровень target восстановлен из диска.
+    let relay2 = RelayProc::start_founder_with_verification_file(&file);
+    let mut tws = register(&relay2.url, &target).await;
+    assert_eq!(my_level(&mut tws).await, 1, "уровень должен пережить рестарт");
 }

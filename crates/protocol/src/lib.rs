@@ -67,11 +67,50 @@ impl fmt::Debug for PeerId {
 }
 
 /// Публичный профиль пира (имя/фамилия/телефон) — ходит в Hello.
+/// Email в wire не входит (bincode: добавление поля ломает совместимость
+/// старых клиентов); хранится только локально (email.txt).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
     pub first: String,
     pub last: String,
     pub phone: String,
+}
+
+/// Уровень верификации аккаунта.
+/// 0 — не верифицирован (не может пользоваться приложением).
+/// 1 — пользователь (может писать, звонить).
+/// 2 — модератор (может верифицировать других до уровня 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum VerificationLevel {
+    None = 0,
+    User = 1,
+    Moderator = 2,
+}
+
+impl VerificationLevel {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => VerificationLevel::User,
+            2 => VerificationLevel::Moderator,
+            _ => VerificationLevel::None,
+        }
+    }
+}
+
+impl Default for VerificationLevel {
+    fn default() -> Self {
+        VerificationLevel::None
+    }
+}
+
+impl fmt::Display for VerificationLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            VerificationLevel::None => write!(f, "не верифицирован"),
+            VerificationLevel::User => write!(f, "уровень 1 (пользователь)"),
+            VerificationLevel::Moderator => write!(f, "уровень 2 (модератор)"),
+        }
+    }
 }
 
 /// Сообщения, ходящие по QUIC-соединению.
@@ -141,38 +180,45 @@ const fn hex_nibble(b: u8) -> u8 {
     }
 }
 
-/// Поручительство основателя: root-ключ VPS подписывает target||ts.
+/// Поручительство основателя: root-ключ VPS подписывает target||ts||level.
+/// level — уровень верификации, который присваивается цели (1 или 2).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FounderVouch {
     pub creator_pub: [u8; 32],
     pub target: PeerId,
     pub ts: u64,
+    pub level: u8, // 1 = пользователь, 2 = модератор
     pub sig: Vec<u8>,
 }
 
 impl FounderVouch {
-    pub fn sign(creator: &IdentityKey, target: PeerId) -> Self {
+    pub fn sign(creator: &IdentityKey, target: PeerId, level: u8) -> Self {
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let mut payload = Vec::with_capacity(40);
+        let mut payload = Vec::with_capacity(41);
         payload.extend_from_slice(&target.0);
         payload.extend_from_slice(&ts.to_be_bytes());
+        payload.push(level);
         let sig = creator.sign(&payload);
         FounderVouch {
             creator_pub: creator.public(),
             target,
             ts,
+            level,
             sig: sig.to_bytes().to_vec(),
         }
     }
 
     /// Проверка: vouche валиден ТОЛЬКО если подписан root-ключом VPS.
-    /// payload = target||ts (big-endian). Это единственная точка доверия —
+    /// payload = target||ts||level (big-endian). Это единственная точка доверия —
     /// самоподписанные creator.key-vouche отклоняются на первом условии.
     pub fn verify(&self) -> bool {
         if self.creator_pub != FOUNDER_ROOT_PUB {
+            return false;
+        }
+        if self.level > 2 {
             return false;
         }
         let arr: [u8; 64] = match self.sig.as_slice().try_into() {
@@ -180,9 +226,10 @@ impl FounderVouch {
             Err(_) => return false,
         };
         let sig = ed25519_dalek::Signature::from_bytes(&arr);
-        let mut payload = Vec::with_capacity(40);
+        let mut payload = Vec::with_capacity(41);
         payload.extend_from_slice(&self.target.0);
         payload.extend_from_slice(&self.ts.to_be_bytes());
+        payload.push(self.level);
         IdentityKey::verify(&self.creator_pub, &payload, &sig).is_ok()
     }
 }
@@ -396,7 +443,7 @@ mod tests {
         // Самоподписанный creator-ключ (не root) — отклоняется на первом
         // условии: это и есть нейтрализация старого self-appoint.
         let creator = IdentityKey::generate();
-        let fake = FounderVouch::sign(&creator, target);
+        let fake = FounderVouch::sign(&creator, target, 1);
         assert!(!fake.verify());
         assert_ne!(fake.creator_pub, FOUNDER_ROOT_PUB);
 
@@ -405,6 +452,7 @@ mod tests {
             creator_pub: FOUNDER_ROOT_PUB,
             target,
             ts: 12345,
+            level: 1,
             sig: vec![0xAA; 64],
         };
         assert!(!bad_sig.verify());

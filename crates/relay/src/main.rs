@@ -79,6 +79,12 @@ struct State {
     /// Реестр основателей: peer_id -> ник (в памяти; переживает только пока
     /// жив процесс — vouche персистентны у клиентов, реестр лишь учёт).
     founders: HashMap<PeerId, String>,
+    /// Уровни верификации пиров: peer_id -> уровень (1 = пользователь, 2 = модератор).
+    /// Персистентны в verification_file (MC_VERIFICATION_FILE, строки «hex:level»);
+    /// без env — только в памяти (как раньше).
+    verification_levels: HashMap<PeerId, u8>,
+    /// Файл персистентности verification_levels; None — не сохраняем.
+    verification_file: Option<std::path::PathBuf>,
     /// Root-ключ (seed из MC_FOUNDER_ROOT_KEY): только он подписывает vouche.
     root_key: Option<IdentityKey>,
     /// Сектер регистрации основателя (MC_FOUNDER_SECRET); None — auth выключена.
@@ -200,6 +206,47 @@ fn hex_nib(b: u8) -> Option<u8> {
     }
 }
 
+/// Уровни верификации с диска (строки «peer_id_hex:level»). Fail-open:
+/// нет файла / мусор — пустая карта, только лог.
+fn load_verification_levels(path: &std::path::Path) -> HashMap<PeerId, u8> {
+    let mut map = HashMap::new();
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return map;
+    };
+    for line in text.lines() {
+        let Some((hex, level)) = line.trim().split_once(':') else {
+            continue;
+        };
+        let Some(bytes) = hex_decode32(hex) else {
+            continue;
+        };
+        let Ok(level) = level.trim().parse::<u8>() else {
+            continue;
+        };
+        if level == 0 || level > 2 {
+            continue;
+        }
+        map.insert(PeerId(bytes), level);
+    }
+    map
+}
+
+/// Сохранить уровни на диск (сортировка по hex — стабильный файл).
+fn save_verification_levels(path: &std::path::Path, levels: &HashMap<PeerId, u8>) {
+    let mut entries: Vec<(&PeerId, &u8)> = levels.iter().collect();
+    entries.sort_by_key(|(pid, _)| pid.to_hex());
+    let mut out = String::new();
+    for (pid, level) in entries {
+        out.push_str(&pid.to_hex());
+        out.push(':');
+        out.push_str(&level.to_string());
+        out.push('\n');
+    }
+    if let Err(e) = std::fs::write(path, out) {
+        tracing::warn!("verification: не удалось записать {}: {e}", path.display());
+    }
+}
+
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -222,9 +269,20 @@ fn main() -> Result<()> {
     } else {
         tracing::info!("founder auth включена");
     }
+    // Уровни верификации: MC_VERIFICATION_FILE — файл «hex:level» (строки).
+    // Без env — уровни живут только в памяти (как раньше).
+    let verification_file = std::env::var("MC_VERIFICATION_FILE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
     let mut st = State::default();
     st.root_key = root_key;
     st.founder_secret = founder_secret;
+    if let Some(path) = &verification_file {
+        st.verification_levels = load_verification_levels(path);
+    }
+    st.verification_file = verification_file;
     let state = Arc::new(Mutex::new(st));
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     rt.block_on(async move {
@@ -311,7 +369,14 @@ async fn handle_conn(ws: WebSocketStream<TcpStream>, state: Arc<Mutex<State>>) -
                     // store-and-forward: доставляем накопленные offline-сообщения
                     // (после Registered — получатель уже «онлайн»)
                     state.lock().unwrap().flush_queue(pid, &tx);
-                    tracing::info!("relay: зарегистрирован {} (generation {generation})", pid);
+                    // если у пира уже есть уровень верификации — шлём MyVerification
+                    let my_level = state.lock().unwrap().verification_levels.get(&pid).copied().unwrap_or(0);
+                    if my_level > 0 {
+                        if let Some(b) = encode_event(&RelayEvent::MyVerification { level: my_level }) {
+                            let _ = tx.send(b);
+                        }
+                    }
+                    tracing::info!("relay: зарегистрирован {} (generation {generation}, level {my_level})", pid);
                 }
                 Ok(RelayCtl::Data { to, frame }) if peer_id.is_some() => {
                     route(&state, peer_id.unwrap(), to, frame, &tx);
@@ -325,6 +390,18 @@ async fn handle_conn(ws: WebSocketStream<TcpStream>, state: Arc<Mutex<State>>) -
                     }
                     let ev = handle_founder_auth(&state, peer_id.unwrap(), &secret, &name);
                     if let Some(b) = encode_event(&ev) {
+                        let _ = tx.send(b);
+                    }
+                }
+                Ok(RelayCtl::VerifyUser { target, level }) if peer_id.is_some() => {
+                    let ev = handle_verify_user(&state, peer_id.unwrap(), target, level);
+                    if let Some(b) = encode_event(&ev) {
+                        let _ = tx.send(b);
+                    }
+                }
+                Ok(RelayCtl::CheckMyVerification) if peer_id.is_some() => {
+                    let level = state.lock().unwrap().verification_levels.get(&peer_id.unwrap()).copied().unwrap_or(0);
+                    if let Some(b) = encode_event(&RelayEvent::MyVerification { level }) {
                         let _ = tx.send(b);
                     }
                 }
@@ -383,8 +460,14 @@ fn handle_founder_auth(
     let mut st = state.lock().unwrap();
     match (&st.founder_secret, &st.root_key) {
         (Some(sec), Some(key)) if ct_eq(secret, sec) => {
-            let vouch = FounderVouch::sign(key, pid);
+            let vouch = FounderVouch::sign(key, pid, 2); // основатель = уровень 2
             st.founders.insert(pid, name.trim().to_string());
+            // Уровень 2 в реестр верификации — иначе основатель не сможет
+            // верифицировать других (verifier_level < 2 → отказ).
+            st.verification_levels.insert(pid, 2);
+            if let Some(path) = &st.verification_file {
+                save_verification_levels(path, &st.verification_levels);
+            }
             tracing::info!("relay: {} авторизован как основатель", pid);
             RelayEvent::FounderResult {
                 vouch: Some(vouch),
@@ -402,6 +485,66 @@ fn handle_founder_auth(
                 reason: Some("неверный секрет".into()),
             }
         }
+    }
+}
+
+/// VerifyUser: верифицировать может только пир с уровнем ≥2 (модератор или
+/// основатель); уровень 2 назначает только основатель (в реестре founders);
+/// выше своего уровня назначить нельзя.
+/// Успех: запись в verification_levels (+ файл, если настроен) и
+/// VerificationResult.
+fn handle_verify_user(
+    state: &Arc<Mutex<State>>,
+    verifier: PeerId,
+    target: PeerId,
+    level: u8,
+) -> RelayEvent {
+    if level == 0 || level > 2 {
+        return RelayEvent::VerificationResult {
+            target,
+            level,
+            success: false,
+            reason: Some("уровень должен быть 1 или 2".into()),
+        };
+    }
+    let mut st = state.lock().unwrap();
+    let verifier_level = st.verification_levels.get(&verifier).copied().unwrap_or(0);
+    // Верифицировать может только пир с уровнем ≥2 (модератор или основатель).
+    if verifier_level < 2 {
+        return RelayEvent::VerificationResult {
+            target,
+            level,
+            success: false,
+            reason: Some("недостаточно прав для верификации".into()),
+        };
+    }
+    if level == 2 && !st.founders.contains_key(&verifier) {
+        // Только основатель может выдавать уровень 2
+        return RelayEvent::VerificationResult {
+            target,
+            level,
+            success: false,
+            reason: Some("только основатель может назначить уровень 2".into()),
+        };
+    }
+    if level > verifier_level {
+        return RelayEvent::VerificationResult {
+            target,
+            level,
+            success: false,
+            reason: Some("нельзя назначить уровень выше своего".into()),
+        };
+    }
+    st.verification_levels.insert(target, level);
+    if let Some(path) = &st.verification_file {
+        save_verification_levels(path, &st.verification_levels);
+    }
+    tracing::info!("relay: {} верифицировал {} как уровень {}", verifier, target, level);
+    RelayEvent::VerificationResult {
+        target,
+        level,
+        success: true,
+        reason: None,
     }
 }
 

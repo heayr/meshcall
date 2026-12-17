@@ -37,6 +37,12 @@ pub enum RelayCtl {
     /// с MC_FOUNDER_SECRET (constant-time) и, если совпало, подписывает
     /// vouche root-ключом и шлёт FounderResult.
     FounderAuth { secret: String, name: String },
+    /// Запрос на верификацию пользователя (только модератор/основатель).
+    /// `target` — пир, которому выдаём уровень; `level` — 1 (пользователь)
+    /// или 2 (модератор). Сервер проверяет права отправителя.
+    VerifyUser { target: PeerId, level: u8 },
+    /// Запрос уровня верификации своего аккаунта (сервер отвечает MyVerification).
+    CheckMyVerification,
 }
 
 /// Сервер -> клиент.
@@ -56,6 +62,16 @@ pub enum RelayEvent {
         vouch: Option<mc_protocol::FounderVouch>,
         reason: Option<String>,
     },
+    /// Ответ на VerifyUser: `success = true` если верификация прошла,
+    /// иначе `reason` с описанием ошибки.
+    VerificationResult {
+        target: PeerId,
+        level: u8,
+        success: bool,
+        reason: Option<String>,
+    },
+    /// Уровень верификации своего аккаунта (ответ на CheckMyVerification).
+    MyVerification { level: u8 },
 }
 
 /// Лимит конверта: QUIC-кадр (64 КиБ) + накладные расходы конверта.

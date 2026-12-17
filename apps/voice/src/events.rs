@@ -44,6 +44,15 @@ pub(crate) enum MeshEvent {
     LocalVideo { seq: u32, bytes: Vec<u8> },
     /// Собеседник включил/выключил видео.
     VideoState { from: PeerId, on: bool },
+    /// Результат верификации пользователя (ответ на VerifyUser).
+    VerificationResult {
+        target: PeerId,
+        level: u8,
+        success: bool,
+        reason: Option<String>,
+    },
+    /// Уровень верификации своего аккаунта (ответ на CheckMyVerification или при регистрации).
+    MyVerification { level: u8 },
 }
 
 pub(crate) static EVENTS: OnceLock<broadcast::Sender<MeshEvent>> = OnceLock::new();

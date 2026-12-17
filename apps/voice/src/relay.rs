@@ -102,6 +102,17 @@ async fn session(
                             mark_offline(&mesh, to);
                         }
                     }
+                    Ok(RelayEvent::VerificationResult { target, level, success, reason }) => {
+                        emit(MeshEvent::VerificationResult {
+                            target,
+                            level,
+                            success,
+                            reason,
+                        });
+                    }
+                    Ok(RelayEvent::MyVerification { level }) => {
+                        emit(MeshEvent::MyVerification { level });
+                    }
                     Ok(RelayEvent::FounderResult { vouch, reason }) => {
                         match vouch {
                             Some(v) => {
