@@ -18,6 +18,10 @@ sha2 = { workspace = true }
 rand = { workspace = true }
 ed25519-dalek = "3.0.0"
 
+[dev-dependencies]
+# Для remote-смоука (wss): rustls требует process-level CryptoProvider.
+rustls = { workspace = true }
+
 [[bin]]
 name = "meshcall-relay"
 path = "src/main.rs"

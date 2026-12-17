@@ -2628,6 +2628,7 @@ dependencies = [
  "futures-util",
  "mc_protocol",
  "rand 0.9.5",
+ "rustls",
  "serde",
  "sha2 0.10.9",
  "tokio",

@@ -15,10 +15,10 @@ use anyhow::{Result, bail};
 use ed25519_dalek::Signature;
 use futures_util::{SinkExt, StreamExt};
 use mc_protocol::identity::IdentityKey;
-use mc_protocol::PeerId;
+use mc_protocol::{Message as Wire, PeerId, decode};
 use mc_relay::{RelayCtl, RelayEvent, decode_ctl, encode_event};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::net::{TcpListener, TcpStream};
@@ -33,6 +33,35 @@ struct Conn {
     generation: u64,
 }
 
+// ─────────────── store-and-forward (очередь оффлайн-сообщений) ───────────────
+//
+// Получатель оффлайн -> кадры Chat/Delete копятся на relay и доставляются при
+// его следующем Register. Ring/звонки НЕ копятся (старый ринг через часы лишь
+// раздражает). Очередь в памяти: при рестарте relay теряется (осознанное
+// ограничение — relay только ретранслирует, durable-хранения не делает).
+
+/// Лимит очереди на одного offline-пира: сообщений и суммарных байт.
+const QUEUE_MAX_MSGS: usize = 64;
+const QUEUE_MAX_BYTES: usize = 256 * 1024;
+/// Сколько offline-пиров с очередями держим; сверх — вытесняем самого старого.
+const QUEUE_MAX_PEERS: usize = 1000;
+/// Время жизни сообщения в очереди (7 суток); просроченное дропаем.
+const QUEUE_TTL_SECS: u64 = 7 * 24 * 3600;
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Отложенное сообщение для offline-получателя: исходный кадр + время постановки.
+struct Queued {
+    from: PeerId,
+    frame: Vec<u8>,
+    ts: u64,
+}
+
 #[derive(Default)]
 struct State {
     /// peer -> соединение (переподключение замещает старое).
@@ -41,6 +70,86 @@ struct State {
     watchers: HashMap<PeerId, HashSet<PeerId>>,
     /// peer -> пиров, которым он слал Data (чистим watch-списки при disconnect).
     watching: HashMap<PeerId, HashSet<PeerId>>,
+    /// offline-пир -> отложенные Chat/Delete (store-and-forward).
+    queue: HashMap<PeerId, VecDeque<Queued>>,
+}
+
+impl State {
+    /// Поставить кадр на очередь offline-пиру. В очередь берём только текст и
+    /// удаление (Ring/звонки не храним). Лимиты: per-peer 64 msgs / 256 KiB,
+    /// TTL 7 суток; при переполнении дропаем старые, чтобы влезло новое.
+    fn queue_for_offline(&mut self, target: PeerId, from: PeerId, frame: &[u8]) {
+        let keep = matches!(
+            decode(frame),
+            Ok(Wire::Chat { .. }) | Ok(Wire::Delete { .. })
+        );
+        if !keep {
+            return;
+        }
+        let ts = now_secs();
+        let q = self.queue.entry(target).or_default();
+        // вытесняем просроченное из головы (старое -> новое)
+        while let Some(front) = q.front() {
+            if ts.saturating_sub(front.ts) >= QUEUE_TTL_SECS {
+                q.pop_front();
+            } else {
+                break;
+            }
+        }
+        // лимит по числу и байтам: дропаем старые, пока новое не влезет
+        let mut bytes: usize = q.iter().map(|m| m.frame.len()).sum();
+        while q.len() >= QUEUE_MAX_MSGS || bytes + frame.len() > QUEUE_MAX_BYTES {
+            match q.pop_front() {
+                Some(m) => bytes = bytes.saturating_sub(m.frame.len()),
+                None => break,
+            }
+        }
+        q.push_back(Queued {
+            from,
+            frame: frame.to_vec(),
+            ts,
+        });
+        // общий лимит пиров: вытесняем самого «старого» по первому сообщению
+        if self.queue.len() > QUEUE_MAX_PEERS {
+            self.evict_oldest_queue();
+        }
+    }
+
+    /// Вытеснить пир с самым старым первым сообщением в очереди.
+    fn evict_oldest_queue(&mut self) {
+        let mut oldest: Option<(PeerId, u64)> = None;
+        for (pid, q) in self.queue.iter() {
+            if let Some(front) = q.front() {
+                match oldest {
+                    Some((_, ts)) if ts <= front.ts => {}
+                    _ => oldest = Some((*pid, front.ts)),
+                }
+            }
+        }
+        if let Some((pid, _)) = oldest {
+            self.queue.remove(&pid);
+        }
+    }
+
+    /// Доставить накопленную очередь при регистрации пира (store-and-forward).
+    /// Просроченное дропаем; остальное шлём как обычный Data{from, frame}.
+    fn flush_queue(&mut self, pid: PeerId, tx: &mpsc::UnboundedSender<Vec<u8>>) {
+        let Some(queue) = self.queue.remove(&pid) else {
+            return;
+        };
+        let now = now_secs();
+        for m in queue {
+            if now.saturating_sub(m.ts) >= QUEUE_TTL_SECS {
+                continue;
+            }
+            if let Some(bytes) = encode_event(&RelayEvent::Data {
+                from: m.from,
+                frame: m.frame,
+            }) {
+                let _ = tx.send(bytes);
+            }
+        }
+    }
 }
 
 fn main() -> Result<()> {
@@ -132,6 +241,9 @@ async fn handle_conn(ws: WebSocketStream<TcpStream>, state: Arc<Mutex<State>>) -
                     if let Some(bytes) = encode_event(&RelayEvent::Registered) {
                         let _ = tx.send(bytes);
                     }
+                    // store-and-forward: доставляем накопленные offline-сообщения
+                    // (после Registered — получатель уже «онлайн»)
+                    state.lock().unwrap().flush_queue(pid, &tx);
                     tracing::info!("relay: зарегистрирован {} (generation {generation})", pid);
                 }
                 Ok(RelayCtl::Data { to, frame }) if peer_id.is_some() => {
@@ -245,6 +357,8 @@ fn route(
                     if let Some(bytes) = encode_event(&RelayEvent::Offline { to: target }) {
                         let _ = sender_tx.send(bytes);
                     }
+                    // store-and-forward: Chat/Delete копим, доставим при Register
+                    st.queue_for_offline(target, from, &frame);
                 }
             }
         }
