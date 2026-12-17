@@ -59,19 +59,33 @@ pub(crate) fn push_android_frame(jpeg: Vec<u8>) {
 #[cfg(target_os = "android")]
 mod android {
     pub(super) fn call_video(enabled: bool) {
-        use jni::{JavaVM, jni_str, jni_sig};
+        use jni::{JavaVM, jni_str, jni_sig, objects::JObject};
+        // FindClass с нативного потока не видит классы приложения (у attached
+        // потока TCCL — системный загрузчик): звонок из tokio-цикла иначе молча
+        // терялся. Класс берём напрямую из activity-объекта — без FindClass.
+        let Some(app) = crate::ANDROID_APP.get().cloned() else {
+            return;
+        };
         let Ok(vm) = JavaVM::singleton() else {
             return;
         };
-        let _ = vm.attach_current_thread(|env: &mut jni::Env| -> jni::errors::Result<()> {
-            let class = jni_str!("org/meshcall/MeshActivity");
+        // with_top_local_frame не attach-ит поток — токио-поток отвалится
+        // ThreadDetached. Attach + класс из activity-объекта (без FindClass).
+        let r = vm.attach_current_thread(|env: &mut jni::Env| -> jni::errors::Result<()> {
+            let activity = unsafe {
+                JObject::from_raw(env, app.activity_as_ptr() as jni::sys::jobject)
+            };
+            let class = env.get_object_class(&activity)?;
             if enabled {
-                env.call_static_method(class, jni_str!("startVideo"), jni_sig!("()V"), &[])?;
+                env.call_static_method(&class, jni_str!("startVideo"), jni_sig!("()V"), &[])?;
             } else {
-                env.call_static_method(class, jni_str!("stopVideo"), jni_sig!("()V"), &[])?;
+                env.call_static_method(&class, jni_str!("stopVideo"), jni_sig!("()V"), &[])?;
             }
             Ok(())
         });
+        if let Err(e) = r {
+            tracing::warn!("video: JNI call_video({}) не сработал: {e}", enabled);
+        }
     }
 
     #[unsafe(no_mangle)]

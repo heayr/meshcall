@@ -457,8 +457,9 @@ public class MeshActivity extends NativeActivity {
                 else if (rot == android.view.Surface.ROTATION_270) degrees = 270;
                 int result;
                 if (facingFront) {
+                    // Без зеркальной инверсии: с ней кадр на собеседнике
+                    // перевёрнут вверх головой (проверено на Nothing Phone 2a).
                     result = (info.orientation + degrees) % 360;
-                    result = (360 - result) % 360;
                 } else {
                     result = (info.orientation - degrees + 360) % 360;
                 }

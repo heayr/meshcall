@@ -309,7 +309,7 @@ fn set_android_app(app: winit::platform::android::activity::AndroidApp) {
 }
 
 #[cfg(target_os = "android")]
-static ANDROID_APP: std::sync::OnceLock<winit::platform::android::activity::AndroidApp> =
+pub(crate) static ANDROID_APP: std::sync::OnceLock<winit::platform::android::activity::AndroidApp> =
     std::sync::OnceLock::new();
 
 /// Свернуть приложение (Android back на корневом экране): `moveTaskToBack(true)`.
