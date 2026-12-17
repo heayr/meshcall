@@ -7,7 +7,7 @@ use iced::widget::{
 };
 use iced::widget::image::Handle;
 use iced::{
-    Background, Border, Color, Element, Pixels, Theme,
+    Background, Border, Color, Element, Fill, Pixels, Theme,
 };
 use std::sync::{Mutex, OnceLock};
 
@@ -263,6 +263,78 @@ pub(crate) fn ghost_button(label: &str, msg: Message, s: f32) -> Element<'static
         })
         .on_press(msg)
         .into()
+}
+
+/// Primary-кнопка на всю ширину (мобильные формы и настройки).
+pub(crate) fn primary_button_wide(
+    label: &str,
+    msg: Option<Message>,
+    s: f32,
+) -> Element<'static, Message> {
+    button(
+        text(label.to_string())
+            .size(px(14.0, s))
+            .font(F_MEDIUM)
+            .color(BTN_PRIMARY_TEXT)
+            .width(Fill)
+            .align_x(iced::alignment::Horizontal::Center),
+    )
+    .width(Fill)
+    .padding([11.0 * s, 14.0 * s])
+    .style(move |_theme: &Theme, status: button::Status| {
+        let (background, text_color) = match status {
+            button::Status::Disabled => (
+                Some(Background::Color(BTN_DISABLED_BG)),
+                BTN_DISABLED_TEXT,
+            ),
+            button::Status::Hovered => (
+                Some(Background::Color(BTN_PRIMARY_HOVER)),
+                BTN_PRIMARY_TEXT,
+            ),
+            button::Status::Pressed => (
+                Some(Background::Color(BTN_PRIMARY_PRESSED)),
+                BTN_PRIMARY_TEXT,
+            ),
+            button::Status::Active => (Some(Background::Color(C_PRIMARY)), BTN_PRIMARY_TEXT),
+        };
+        button::Style {
+            background,
+            text_color,
+            border: Border::default().rounded(12.0 * s),
+            ..Default::default()
+        }
+    })
+    .on_press_maybe(msg)
+    .into()
+}
+
+/// Secondary-кнопка на всю ширину (групповые действия в настройках).
+pub(crate) fn secondary_button_wide(
+    label: &str,
+    msg: Message,
+    s: f32,
+) -> Element<'static, Message> {
+    button(
+        text(label.to_string())
+            .size(px(14.0, s))
+            .font(F_MEDIUM)
+            .color(C_TEXT)
+            .width(Fill)
+            .align_x(iced::alignment::Horizontal::Center),
+    )
+    .width(Fill)
+    .padding([11.0 * s, 14.0 * s])
+    .style(move |_theme: &Theme, status: button::Status| button::Style {
+        background: Some(Background::Color(match status {
+            button::Status::Hovered | button::Status::Pressed => BTN_SECONDARY_HOVER,
+            _ => BTN_SECONDARY_BG,
+        })),
+        text_color: C_TEXT,
+        border: Border::default().rounded(12.0 * s),
+        ..Default::default()
+    })
+    .on_press(msg)
+    .into()
 }
 
 /// Круглая кнопка-иконка 44×44: прозрачная, hover-подложка (Telegram-style touch 44+).

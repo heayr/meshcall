@@ -13,7 +13,7 @@ use iced::{
     Alignment, Background, Border, Color, Element, Fill, Padding, Pixels, Theme,
 };
 
-fn truncate_chars(src: &str, max: usize) -> String {
+pub(crate) fn truncate_chars(src: &str, max: usize) -> String {
     let mut out = String::new();
     for (i, ch) in src.chars().enumerate() {
         if i >= max {

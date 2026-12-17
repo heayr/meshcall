@@ -1,21 +1,32 @@
-//! Экран настроек: центрированная колонка карточек — профиль, сеть, аудио,
-//! контент, поручительства, масштаб, восстановление.
+//! Экран настроек: Telegram-стиль — группы-карточки (профиль, сеть, аудио,
+//! контент, поручительства, масштаб, восстановление). На compact (<900)
+//! формы перестраиваются в одну колонку, кнопки — на всю ширину.
 
 use crate::*;
 use super::theme::*;
 use super::widgets::*;
+use super::sidebar::truncate_chars;
+use super::shell::ime_inset;
 use iced::widget::{
-    button, column, container, pick_list, row, scrollable, slider, text, text_input, Column, Row,
+    column, container, pick_list, row, scrollable, slider, space, text, text_input, Column, Row,
 };
-use iced::{Alignment, Background, Border, Element, Fill, Theme};
+use iced::{Alignment, Background, Border, Element, Fill, Padding, Theme};
 
-fn card<'a>(children: Vec<Element<'a, Message>>, s: f32) -> Element<'a, Message> {
+fn card<'a>(
+    children: Vec<Element<'a, Message>>,
+    s: f32,
+    compact: bool,
+) -> Element<'a, Message> {
     container(
         Column::from_vec(children)
-            .spacing(px(12.0, s))
+            .spacing(px(if compact { 10.0 } else { 12.0 }, s))
             .width(Fill),
     )
-    .padding([16.0 * s, 18.0 * s])
+    .padding(if compact {
+        [14.0 * s, 14.0 * s]
+    } else {
+        [16.0 * s, 18.0 * s]
+    })
     .width(Fill)
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(C_CARD)),
@@ -28,29 +39,52 @@ fn card<'a>(children: Vec<Element<'a, Message>>, s: f32) -> Element<'a, Message>
     .into()
 }
 
-fn section_title(title: &str, hint: &str, s: f32) -> Vec<Element<'static, Message>> {
-    let mut out: Vec<Element<'static, Message>> = vec![
-        text(title.to_string())
-            .size(px(15.0, s))
-            .font(F_SEMIBOLD)
-            .color(C_TEXT)
-            .into(),
-    ];
+/// Заголовок группы над карточкой: маленький accent-капс + подсказка.
+fn group<'a>(
+    title: &str,
+    hint: &str,
+    body: Element<'a, Message>,
+    s: f32,
+    compact: bool,
+) -> Element<'a, Message> {
+    let mut head: Vec<Element<'a, Message>> = vec![text(title.to_uppercase())
+        .size(px(12.0, s))
+        .font(F_SEMIBOLD)
+        .color(C_PRIMARY)
+        .into()];
     if !hint.is_empty() {
-        out.push(
+        head.push(
             text(hint.to_string())
                 .size(px(12.0, s))
                 .color(C_MUTED)
                 .into(),
         );
     }
-    out
+    column![
+        container(Column::from_vec(head).spacing(px(2.0, s)).width(Fill)).padding(Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: if compact { 6.0 * s } else { 4.0 * s },
+        }),
+        body,
+    ]
+    .spacing(px(6.0, s))
+    .width(Fill)
+    .into()
 }
 
 fn field_label(label: &str, s: f32) -> Element<'static, Message> {
     text(label.to_string())
-        .size(px(11.0, s))
+        .size(px(11.5, s))
         .font(F_SEMIBOLD)
+        .color(C_MUTED)
+        .into()
+}
+
+fn hint_text(hint: &str, s: f32) -> Element<'static, Message> {
+    text(hint.to_string())
+        .size(px(12.5, s))
         .color(C_MUTED)
         .into()
 }
@@ -59,7 +93,7 @@ fn toggle_row(label: &str, is_on: bool, msg: Message, s: f32) -> Element<'static
     row![
         column![
             text(label.to_string())
-                .size(px(14.0, s))
+                .size(px(14.5, s))
                 .color(C_TEXT),
             text(if is_on { "включено" } else { "выключено" })
                 .size(px(12.0, s))
@@ -76,11 +110,35 @@ fn toggle_row(label: &str, is_on: bool, msg: Message, s: f32) -> Element<'static
 }
 
 pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
+    let compact = matches!(
+        ui::theme::breakpoint_for(app.win_size.width),
+        ui::theme::Breakpoint::Compact | ui::theme::Breakpoint::Medium
+    );
     let peerid = app.my_id.to_hex();
 
-    // ─── Профиль-герой ───
-    let founder_badge: Option<Element<'static, Message>> = if app.my_founder {
-        Some(
+    // ─── Профиль-герой: аватар + имя + ID + бейдж (бейдж отдельной строкой) ───
+    let mut hero_col: Vec<Element<'static, Message>> = vec![
+        text(if app.my_name.trim().is_empty() {
+            "Без имени".to_string()
+        } else {
+            app.my_name.clone()
+        })
+        .size(px(21.0, s))
+        .font(F_SEMIBOLD)
+        .color(C_TEXT)
+        .into(),
+        text(format!(
+            "#{} · {}…{}",
+            short_id(app.my_id),
+            &peerid[..8],
+            &peerid[peerid.len() - 8..]
+        ))
+        .size(px(12.5, s))
+        .color(C_MUTED)
+        .into(),
+    ];
+    if app.my_founder {
+        hero_col.push(
             container(
                 text("ОСНОВАТЕЛЬ")
                     .size(px(10.0, s))
@@ -94,51 +152,24 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
                 ..Default::default()
             })
             .into(),
-        )
-    } else {
-        None
-    };
-
-    let mut hero_row: Vec<Element<'static, Message>> = vec![
-        avatar_auto(&app.my_name, 64.0, s),
-        column![
-            text(if app.my_name.trim().is_empty() {
-                "Без имени".to_string()
-            } else {
-                app.my_name.clone()
-            })
-            .size(px(20.0, s))
-            .font(F_SEMIBOLD)
-            .color(C_TEXT),
-            text(format!(
-                "#{} · {}…{}",
-                short_id(app.my_id),
-                &peerid[..8],
-                &peerid[peerid.len() - 8..]
-            ))
-            .size(px(12.0, s))
-            .color(C_MUTED),
-        ]
-        .spacing(px(3.0, s))
-        .width(Fill)
-        .into(),
-    ];
-    if let Some(b) = founder_badge {
-        hero_row.push(b);
+        );
     }
-    hero_row.push(icon_ghost_button(
-        ICON_PLUS,
-        16.0,
-        Message::CopyPeerId,
-        s,
-    ));
     let hero: Element<'static, Message> = container(
-        Row::from_vec(hero_row)
-            .spacing(px(14.0, s))
-            .align_y(Alignment::Center)
-            .width(Fill),
+        row![
+            avatar_auto(&app.my_name, 64.0, s),
+            Column::from_vec(hero_col)
+                .spacing(px(4.0, s))
+                .width(Fill),
+        ]
+        .spacing(px(14.0, s))
+        .align_y(Alignment::Center)
+        .width(Fill),
     )
-    .padding([18.0 * s, 20.0 * s])
+    .padding(if compact {
+        [16.0 * s, 16.0 * s]
+    } else {
+        [18.0 * s, 20.0 * s]
+    })
     .width(Fill)
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(C_PROFILE)),
@@ -150,8 +181,8 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
     })
     .into();
 
-    // ─── Ник и публичный профиль ───
-    let name_row = row![
+    // ─── Профиль: ник ───
+    let nick_row = row![
         styled_input(text_input("Твой ник…", &app.name_draft))
             .on_input(Message::NameChanged)
             .on_submit(Message::SaveName)
@@ -166,96 +197,141 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
             },
             s,
         ),
-        ghost_button("Копировать ник", Message::CopyName, s),
-    ]
-    .spacing(px(8.0, s))
-    .align_y(Alignment::Center);
-
-    let profile_fields = row![
-        styled_input(text_input("Имя…", &app.first_draft))
-            .on_input(Message::FirstChanged)
-            .size(px(14.0, s))
-            .width(Fill),
-        styled_input(text_input("Фамилия…", &app.last_draft))
-            .on_input(Message::LastChanged)
-            .size(px(14.0, s))
-            .width(Fill),
-        styled_input(text_input("Телефон…", &app.phone_draft))
-            .on_input(Message::PhoneChanged)
-            .size(px(14.0, s))
-            .width(Fill),
-    ]
-    .spacing(px(8.0, s))
-    .align_y(Alignment::Center);
-
-    let profile_save_row = row![
-        text("Эти данные видны тем, с кем ты в сети")
-            .size(px(12.0, s))
-            .color(C_MUTED)
-            .width(Fill),
-        primary_button("Сохранить профиль", Some(Message::SaveProfile), s),
-    ]
-    .spacing(px(8.0, s))
-    .align_y(Alignment::Center);
-
-    let copy_id: Element<'static, Message> = button(
-        text("Копировать мой ID")
-            .size(px(12.5, s))
-            .color(C_TEXT_SECONDARY),
-    )
-    .padding([7.0 * s, 10.0 * s])
-    .style(move |_theme: &Theme, status: button::Status| button::Style {
-        background: match status {
-            button::Status::Hovered | button::Status::Pressed => {
-                Some(Background::Color(C_SURFACE_HOVER))
-            }
-            _ => None,
-        },
-        text_color: C_TEXT_SECONDARY,
-        border: Border::default().rounded(9.0 * s),
-        ..Default::default()
-    })
-    .on_press(Message::CopyPeerId)
-    .into();
-
-    let founder_status: Element<'static, Message> = if app.my_founder {
-        text("Ты основатель — у твоего имени галочка")
-            .size(px(12.0, s))
-            .color(C_SUCCESS)
-            .into()
-    } else {
-        text("Ключ основателя даёт галочку при подключении")
-            .size(px(12.0, s))
-            .color(C_MUTED)
-            .into()
-    };
-    let founder_action: Element<'static, Message> = if app.my_founder {
-        space_h()
-    } else {
-        ghost_button("Создать ключ", Message::CreateFounderKey, s)
-    };
-    let id_row = row![
-        copy_id,
-        container(founder_status).width(Fill),
-        founder_action,
     ]
     .spacing(px(8.0, s))
     .align_y(Alignment::Center)
     .width(Fill);
 
-    let mut profile_children = section_title(
-        "Профиль",
-        "Имя, фамилия и телефон передаются в сети через Hello",
-        s,
-    );
-    profile_children.push(field_label("ТВОЙ НИК", s));
-    profile_children.push(name_row.into());
-    profile_children.push(field_label("ПУБЛИЧНЫЕ ДАННЫЕ", s));
-    profile_children.push(profile_fields.into());
-    profile_children.push(profile_save_row.into());
+    // ─── Профиль: публичные данные (на compact — столбиком) ───
+    let fields_el: Element<'_, Message> = if compact {
+        column![
+            styled_input(text_input("Имя…", &app.first_draft))
+                .on_input(Message::FirstChanged)
+                .size(px(14.0, s))
+                .width(Fill),
+            styled_input(text_input("Фамилия…", &app.last_draft))
+                .on_input(Message::LastChanged)
+                .size(px(14.0, s))
+                .width(Fill),
+            styled_input(text_input("Телефон…", &app.phone_draft))
+                .on_input(Message::PhoneChanged)
+                .size(px(14.0, s))
+                .width(Fill),
+        ]
+        .spacing(px(8.0, s))
+        .width(Fill)
+        .into()
+    } else {
+        row![
+            styled_input(text_input("Имя…", &app.first_draft))
+                .on_input(Message::FirstChanged)
+                .size(px(14.0, s))
+                .width(Fill),
+            styled_input(text_input("Фамилия…", &app.last_draft))
+                .on_input(Message::LastChanged)
+                .size(px(14.0, s))
+                .width(Fill),
+            styled_input(text_input("Телефон…", &app.phone_draft))
+                .on_input(Message::PhoneChanged)
+                .size(px(14.0, s))
+                .width(Fill),
+        ]
+        .spacing(px(8.0, s))
+        .align_y(Alignment::Center)
+        .width(Fill)
+        .into()
+    };
+
+    let profile_save_el: Element<'_, Message> = if compact {
+        column![
+            hint_text("Видны тем, с кем ты в сети", s),
+            primary_button_wide("Сохранить профиль", Some(Message::SaveProfile), s),
+        ]
+        .spacing(px(8.0, s))
+        .width(Fill)
+        .into()
+    } else {
+        row![
+            text("Эти данные видны тем, с кем ты в сети")
+                .size(px(12.0, s))
+                .color(C_MUTED)
+                .width(Fill),
+            primary_button("Сохранить профиль", Some(Message::SaveProfile), s),
+        ]
+        .spacing(px(8.0, s))
+        .align_y(Alignment::Center)
+        .width(Fill)
+        .into()
+    };
+
+    let founder_status_text = if app.my_founder {
+        "Ты основатель — у твоего имени галочка"
+    } else {
+        "Ключ основателя даёт галочку при подключении"
+    };
+    let founder_color = if app.my_founder { C_SUCCESS } else { C_MUTED };
+
+    let id_block: Element<'_, Message> = if compact {
+        let mut col: Vec<Element<'_, Message>> = vec![
+            secondary_button_wide("Копировать мой ID", Message::CopyPeerId, s),
+            text(founder_status_text)
+                .size(px(12.5, s))
+                .color(founder_color)
+                .into(),
+        ];
+        if !app.my_founder {
+            col.push(secondary_button_wide(
+                "Создать ключ основателя",
+                Message::CreateFounderKey,
+                s,
+            ));
+        }
+        Column::from_vec(col)
+            .spacing(px(8.0, s))
+            .width(Fill)
+            .into()
+    } else {
+        let mut cells: Vec<Element<'_, Message>> = vec![
+            ghost_button("Копировать мой ID", Message::CopyPeerId, s),
+            text(founder_status_text)
+                .size(px(12.5, s))
+                .color(founder_color)
+                .width(Fill)
+                .into(),
+        ];
+        if !app.my_founder {
+            cells.push(ghost_button(
+                "Создать ключ",
+                Message::CreateFounderKey,
+                s,
+            ));
+        }
+        Row::from_vec(cells)
+            .spacing(px(8.0, s))
+            .align_y(Alignment::Center)
+            .width(Fill)
+            .into()
+    };
+
+    let mut profile_children: Vec<Element<'_, Message>> = vec![field_label("ТВОЙ НИК", s)];
+    profile_children.push(nick_row.into());
+    if compact {
+        profile_children.push(
+            row![
+                ghost_button("Копировать ник", Message::CopyName, s),
+                space::horizontal(),
+            ]
+            .width(Fill)
+            .into(),
+        );
+    }
     profile_children.push(subtle_rule(s));
-    profile_children.push(id_row.into());
-    let profile_card = card(profile_children, s);
+    profile_children.push(field_label("ПУБЛИЧНЫЕ ДАННЫЕ", s));
+    profile_children.push(fields_el);
+    profile_children.push(profile_save_el);
+    profile_children.push(subtle_rule(s));
+    profile_children.push(id_block);
+    let profile_body = card(profile_children, s, compact);
 
     // ─── Сеть: адрес и DHT ───
     let addr_row = row![
@@ -275,187 +351,154 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
         ),
     ]
     .spacing(px(8.0, s))
-    .align_y(Alignment::Center);
+    .align_y(Alignment::Center)
+    .width(Fill);
 
-    let dht_row = row![
-        styled_input(text_input("Bootstrap-узел (host:port)…", &app.dht_boot_draft))
-            .on_input(Message::DhtBootChanged)
-            .on_submit(Message::ToggleDht)
-            .size(px(14.0, s))
-            .width(Fill),
-        primary_button(
-            if app.dht_on { "DHT включён" } else { "Включить DHT" },
-            if app.dht_on { None } else { Some(Message::ToggleDht) },
-            s,
-        ),
-    ]
-    .spacing(px(8.0, s))
-    .align_y(Alignment::Center);
+    let dht_input = styled_input(text_input("Bootstrap-узел (host:port)…", &app.dht_boot_draft))
+        .on_input(Message::DhtBootChanged)
+        .on_submit(Message::ToggleDht)
+        .size(px(14.0, s))
+        .width(Fill);
+    let dht_btn_label = if app.dht_on { "DHT включён" } else { "Включить DHT" };
+    let dht_btn_msg = if app.dht_on { None } else { Some(Message::ToggleDht) };
+    let dht_row: Element<'_, Message> = if compact {
+        column![
+            dht_input,
+            primary_button_wide(dht_btn_label, dht_btn_msg, s),
+        ]
+        .spacing(px(8.0, s))
+        .width(Fill)
+        .into()
+    } else {
+        row![
+            dht_input,
+            primary_button(dht_btn_label, dht_btn_msg, s),
+        ]
+        .spacing(px(8.0, s))
+        .align_y(Alignment::Center)
+        .width(Fill)
+        .into()
+    };
 
-    let mut network_children = section_title(
-        "Сеть",
-        "Адрес для ссылок-приглашений и глобальный поиск пиров",
+    let network_body = card(
+        vec![
+            field_label("ПУБЛИЧНЫЙ АДРЕС", s),
+            addr_row.into(),
+            hint_text(
+                "IP или домен + порт QUIC (например 1.2.3.4:443) подставляется в QR и ссылки-приглашения. Без адреса работа только в локальной сети.",
+                s,
+            ),
+            subtle_rule(s),
+            field_label("DHT — ПОИСК ПИРОВ В ИНТЕРНЕТЕ", s),
+            dht_row,
+            hint_text(
+                if app.dht_on {
+                    "DHT работает — пиры ищутся в интернете. Выключить обратно можно только перезапуском приложения."
+                } else {
+                    "Укажи адрес bootstrap-узла (host:port, порт DHT — 4434 по умолчанию) и включи. Нужен открытый UDP-порт 4434."
+                },
+                s,
+            ),
+        ],
         s,
+        compact,
     );
-    network_children.push(field_label("ПУБЛИЧНЫЙ АДРЕС", s));
-    network_children.push(addr_row.into());
-    network_children.push(
-        text("IP или домен + порт QUIC (например 1.2.3.4:443) подставляется в QR и ссылки-приглашения. Без адреса работа только в локальной сети.")
-            .size(px(12.0, s))
-            .color(C_MUTED)
-            .into(),
-    );
-    network_children.push(subtle_rule(s));
-    network_children.push(field_label("DHT — ПОИСК ПИРОВ В ИНТЕРНЕТЕ", s));
-    network_children.push(dht_row.into());
-    network_children.push(
-        text(if app.dht_on {
-            "DHT работает — пиры ищутся в интернете. Выключить обратно можно только перезапуском приложения."
-        } else {
-            "Укажи адрес bootstrap-узла (host:port, порт DHT — 4434 по умолчанию) и включи. Нужен открытый UDP-порт 4434."
-        })
-        .size(px(12.0, s))
-        .color(C_MUTED)
-        .into(),
-    );
-    let network_card = card(network_children, s);
 
     // ─── Аудио ───
-    let mic_pick = row![
-        text("Микрофон")
-            .size(px(13.0, s))
-            .color(C_TEXT_SECONDARY)
-            .width(px(90.0, s)),
+    let device_row = |label: &'static str,
+                      left: Element<'static, Message>| -> Element<'static, Message> {
+        row![
+            text(label).size(px(13.5, s)).color(C_TEXT_SECONDARY),
+            left,
+        ]
+        .spacing(px(10.0, s))
+        .align_y(Alignment::Center)
+        .width(Fill)
+        .into()
+    };
+    let mic_pick = device_row(
+        "Микрофон",
         pick_list(
             app.mic_devices.clone(),
             Some(app.mic_selected.clone()),
             Message::MicDevice,
         )
-        .width(Fill),
-    ]
-    .spacing(px(8.0, s))
-    .align_y(Alignment::Center);
-    let spk_pick = row![
-        text("Динамики")
-            .size(px(13.0, s))
-            .color(C_TEXT_SECONDARY)
-            .width(px(90.0, s)),
+        .width(Fill)
+        .into(),
+    );
+    let spk_pick = device_row(
+        "Динамики",
         pick_list(
             app.spk_devices.clone(),
             Some(app.spk_selected.clone()),
             Message::SpkDevice,
         )
-        .width(Fill),
-    ]
-    .spacing(px(8.0, s))
-    .align_y(Alignment::Center);
-    let mut audio_children = section_title("Аудио", "Устройства ввода и вывода", s);
-    audio_children.push(mic_pick.into());
-    audio_children.push(spk_pick.into());
-    audio_children.push(
-        row![
-            text("Микрофон сейчас")
-                .size(px(13.0, s))
-                .color(C_TEXT_SECONDARY)
-                .width(Fill),
-            text(if app.muted { "выключен" } else { "включён" })
-                .size(px(12.0, s))
-                .color(if app.muted { C_DANGER } else { C_SUCCESS }),
-            toggle(!app.muted, Message::ToggleMic, s),
-        ]
-        .spacing(px(10.0, s))
-        .align_y(Alignment::Center)
         .width(Fill)
         .into(),
     );
-    let audio_card = card(audio_children, s);
+    let audio_body = card(
+        vec![
+            mic_pick,
+            spk_pick,
+            subtle_rule(s),
+            row![
+                text("Микрофон сейчас")
+                    .size(px(13.5, s))
+                    .color(C_TEXT_SECONDARY)
+                    .width(Fill),
+                text(if app.muted { "выключен" } else { "включён" })
+                    .size(px(12.5, s))
+                    .color(if app.muted { C_DANGER } else { C_SUCCESS }),
+                toggle(!app.muted, Message::ToggleMic, s),
+            ]
+            .spacing(px(10.0, s))
+            .align_y(Alignment::Center)
+            .width(Fill)
+            .into(),
+        ],
+        s,
+        compact,
+    );
 
     // ─── Контент ───
-    let content_card = card(
-        {
-            let mut c = section_title("Контент", "Фильтры для этого устройства", s);
-            c.push(toggle_row(
+    let content_body = card(
+        vec![
+            toggle_row(
                 "Нецензурная лексика",
                 app.allow_profanity,
                 Message::ToggleProfanity,
                 s,
-            ));
-            c.push(subtle_rule(s));
-            c.push(toggle_row(
+            ),
+            subtle_rule(s),
+            toggle_row(
                 "Ссылки в сообщениях",
                 app.allow_links,
                 Message::ToggleLinks,
                 s,
-            ));
-            c.push(
-                text("Запрещённый контент блокируется всегда.")
-                    .size(px(11.5, s))
-                    .color(C_MUTED)
-                    .into(),
-            );
-            c
-        },
-        s,
-    );
-
-    // ─── Масштаб ───
-    let scale_row = row![
-        icon_ghost_button(ICON_MINUS, 14.0, Message::ScaleDown, s),
-        slider(0.75f32..=2.0, app.ui_scale, Message::ScaleSet)
-            .width(Fill)
-            .step(0.05_f32),
-        icon_ghost_button(ICON_PLUS, 14.0, Message::ScaleUp, s),
-        text(format!("{}%", (app.ui_scale * 100.0).round() as i32))
-            .size(px(13.0, s))
-            .font(F_SEMIBOLD)
-            .color(C_TEXT_SECONDARY)
-            .width(px(44.0, s)),
-        ghost_button("Сброс", Message::ScaleReset, s),
-    ]
-    .spacing(px(8.0, s))
-    .align_y(Alignment::Center);
-    let scale_card = card(
-        vec![
-            section_title(
-                "Масштаб интерфейса",
-                "Горячие клавиши: Ctrl + · Ctrl − · Ctrl 0",
-                s,
-            )
-            .into_iter()
-            .next()
-            .unwrap(),
-            scale_row.into(),
+            ),
+            subtle_rule(s),
+            hint_text("Запрещённый контент блокируется всегда.", s),
         ],
         s,
+        compact,
     );
 
     // ─── Поручительства (только основатель) ───
-    let vouch_card: Option<Element<'_, Message>> = if app.my_founder {
+    let vouch_body: Option<Element<'_, Message>> = if app.my_founder {
         let mut vp: Vec<(&PeerId, &PeerState)> = app.peers.iter().collect();
         vp.sort_by(|a, b| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()));
-        let mut rows: Vec<Element<'static, Message>> = section_title(
-            "Поручительства",
-            "Выдай галочку проверенным собеседникам",
-            s,
-        );
+        let mut rows: Vec<Element<'_, Message>> = Vec::new();
         if vp.is_empty() {
-            rows.push(
-                text("Никого нет — некому выдать галочку")
-                    .size(px(12.0, s))
-                    .color(C_MUTED)
-                    .into(),
-            );
+            rows.push(hint_text("Никого нет — некому выдать галочку", s));
         } else {
-            rows.extend(vp.into_iter().map(|(pid, ps)| {
-                let mut name_cells: Vec<Element<'static, Message>> = vec![
-                    avatar_auto(&ps.name, 34.0, s),
-                    text(ps.name.clone())
-                        .size(px(13.5, s))
-                        .color(C_TEXT)
-                        .into(),
-                ];
+            for (pid, ps) in vp {
+                let mut name_col: Vec<Element<'_, Message>> = vec![text(truncate_chars(&ps.name, 20))
+                    .size(px(14.0, s))
+                    .font(F_MEDIUM)
+                    .color(C_TEXT)
+                    .into()];
                 if ps.is_founder {
-                    name_cells.push(
+                    name_col.push(
                         container(
                             text("основатель")
                                 .size(px(10.0, s))
@@ -471,94 +514,203 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
                         .into(),
                     );
                 }
-                Row::from_vec(name_cells)
-                    .spacing(px(8.0, s))
+                let action: Element<'_, Message> = if ps.is_founder {
+                    space::horizontal().into()
+                } else {
+                    primary_button("Выдать галочку", Some(Message::VouchPeer(*pid)), s)
+                };
+                rows.push(
+                    row![
+                        avatar_auto(&ps.name, 36.0, s),
+                        Column::from_vec(name_col)
+                            .spacing(px(2.0, s))
+                            .width(Fill),
+                        action,
+                    ]
+                    .spacing(px(10.0, s))
                     .align_y(Alignment::Center)
                     .width(Fill)
-                    .push(if ps.is_founder {
-                        space_h()
-                    } else {
-                        primary_button(
-                            "Выдать галочку",
-                            Some(Message::VouchPeer(*pid)),
-                            s,
-                        )
-                    })
-                    .into()
-            }));
+                    .into(),
+                );
+            }
         }
-        Some(card(rows, s))
+        Some(card(rows, s, compact))
     } else {
         None
     };
 
+    // ─── Масштаб ───
+    let scale_row: Element<'_, Message> = if compact {
+        column![
+            row![
+                icon_ghost_button(ICON_MINUS, 14.0, Message::ScaleDown, s),
+                slider(0.75f32..=2.0, app.ui_scale, Message::ScaleSet)
+                    .width(Fill)
+                    .step(0.05_f32),
+                icon_ghost_button(ICON_PLUS, 14.0, Message::ScaleUp, s),
+            ]
+            .spacing(px(6.0, s))
+            .align_y(Alignment::Center)
+            .width(Fill),
+            row![
+                text(format!("{}%", (app.ui_scale * 100.0).round() as i32))
+                    .size(px(13.0, s))
+                    .font(F_SEMIBOLD)
+                    .color(C_TEXT_SECONDARY)
+                    .width(Fill),
+                ghost_button("Сброс", Message::ScaleReset, s),
+            ]
+            .align_y(Alignment::Center)
+            .width(Fill),
+        ]
+        .spacing(px(2.0, s))
+        .width(Fill)
+        .into()
+    } else {
+        row![
+            icon_ghost_button(ICON_MINUS, 14.0, Message::ScaleDown, s),
+            slider(0.75f32..=2.0, app.ui_scale, Message::ScaleSet)
+                .width(Fill)
+                .step(0.05_f32),
+            icon_ghost_button(ICON_PLUS, 14.0, Message::ScaleUp, s),
+            text(format!("{}%", (app.ui_scale * 100.0).round() as i32))
+                .size(px(13.0, s))
+                .font(F_SEMIBOLD)
+                .color(C_TEXT_SECONDARY)
+                .width(px(48.0, s)),
+            ghost_button("Сброс", Message::ScaleReset, s),
+        ]
+        .spacing(px(8.0, s))
+        .align_y(Alignment::Center)
+        .width(Fill)
+        .into()
+    };
+    let scale_body = card(vec![scale_row], s, compact);
+
     // ─── Восстановление ───
-    let rec_row1 = row![
-        styled_input(
-            text_input("Козырёк восстановления…", &app.recover_pass)
-                .on_input(Message::RecoverPassChanged)
-                .secure(true)
-        )
-        .size(px(14.0, s))
-        .width(Fill),
+    let export_ready = !app.recover_pass.trim().is_empty();
+    let import_ready = !app.recover_code.trim().is_empty() && export_ready;
+    let rec_buttons = row![
         primary_button(
             "Экспорт",
-            if app.recover_pass.trim().is_empty() {
-                None
-            } else {
+            if export_ready {
                 Some(Message::ExportRecovery)
+            } else {
+                None
             },
             s,
         ),
         primary_button(
             "Импорт",
-            if app.recover_code.trim().is_empty() || app.recover_pass.trim().is_empty() {
-                None
-            } else {
+            if import_ready {
                 Some(Message::ImportRecovery)
+            } else {
+                None
             },
             s,
         ),
     ]
     .spacing(px(8.0, s))
     .align_y(Alignment::Center);
-    let rec_row2 = row![
-        styled_input(text_input("mc1:… (код восстановления)", &app.recover_code))
-            .on_input(Message::RecoverCodeChanged)
-            .size(px(14.0, s))
-            .width(Fill),
-    ]
-    .spacing(px(8.0, s));
 
-    let mut recovery_children = section_title(
+    let recovery_body = card(
+        vec![
+            field_label("КОЗЫРЁК ВОССТАНОВЛЕНИЯ", s),
+            styled_input(
+                text_input("Пароль для шифрования копии…", &app.recover_pass)
+                    .on_input(Message::RecoverPassChanged)
+                    .secure(true),
+            )
+            .size(px(14.0, s))
+            .width(Fill)
+            .into(),
+            rec_buttons.into(),
+            field_label("КОД ВОССТАНОВЛЕНИЯ", s),
+            styled_input(
+                text_input("mc1:… (вставь код для импорта)", &app.recover_code)
+                    .on_input(Message::RecoverCodeChanged),
+            )
+            .size(px(14.0, s))
+            .width(Fill)
+            .into(),
+            hint_text(
+                "Экспорт шифрует ключ паролем и выдаёт код mc1:…. Импорт заменяет текущую личность — сохрани код в надёжном месте.",
+                s,
+            ),
+        ],
+        s,
+        compact,
+    );
+
+    let mut blocks: Vec<Element<'_, Message>> = Vec::new();
+    blocks.push(hero);
+    blocks.push(group(
+        "Профиль",
+        "Имя, фамилия и телефон передаются в сети через Hello",
+        profile_body,
+        s,
+        compact,
+    ));
+    blocks.push(group(
+        "Сеть",
+        "Адрес для ссылок-приглашений и глобальный поиск пиров",
+        network_body,
+        s,
+        compact,
+    ));
+    blocks.push(group("Аудио", "Устройства ввода и вывода", audio_body, s, compact));
+    blocks.push(group(
+        "Контент",
+        "Фильтры для этого устройства",
+        content_body,
+        s,
+        compact,
+    ));
+    if let Some(v) = vouch_body {
+        blocks.push(group(
+            "Поручительства",
+            "Выдай галочку проверенным собеседникам",
+            v,
+            s,
+            compact,
+        ));
+    }
+    blocks.push(group(
+        "Масштаб интерфейса",
+        "Горячие клавиши: Ctrl + · Ctrl − · Ctrl 0",
+        scale_body,
+        s,
+        compact,
+    ));
+    blocks.push(group(
         "Восстановление",
         "Резервная копия ключа под козырьком",
+        recovery_body,
         s,
-    );
-    recovery_children.push(rec_row1.into());
-    recovery_children.push(rec_row2.into());
-    let recovery_card = card(recovery_children, s);
-
-    let mut cards: Vec<Element<'static, Message>> = vec![
-        hero,
-        profile_card,
-        network_card,
-        audio_card,
-        content_card,
-    ];
-    if let Some(v) = vouch_card {
-        cards.push(v);
-    }
-    cards.push(scale_card);
-    cards.push(recovery_card);
+        compact,
+    ));
 
     let body = container(
-        Column::from_vec(cards)
-            .spacing(px(14.0, s))
+        Column::from_vec(blocks)
+            .spacing(px(if compact { 14.0 } else { 16.0 }, s))
             .width(Fill)
             .max_width(px(ui::theme::SETTINGS_MAX_WIDTH, s)),
     )
-    .padding([24.0 * s, 28.0 * s])
+    .padding(if compact {
+        Padding {
+            top: 12.0 * s,
+            right: 12.0 * s,
+            bottom: 24.0 * s + ime_inset(app),
+            left: 12.0 * s,
+        }
+    } else {
+        Padding {
+            top: 24.0 * s,
+            right: 28.0 * s,
+            bottom: 24.0 * s + ime_inset(app),
+            left: 28.0 * s,
+        }
+    })
     .width(Fill)
     .align_x(iced::alignment::Horizontal::Center);
 
@@ -570,8 +722,4 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
             ..Default::default()
         })
         .into()
-}
-
-fn space_h<'a>() -> Element<'a, Message> {
-    iced::widget::space::horizontal().into()
 }
