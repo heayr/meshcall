@@ -48,6 +48,7 @@ pub(crate) fn now_hhmm() -> String {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Screen {
+    Chats,
     Chat,
     Calls,
     Contacts,
@@ -461,7 +462,7 @@ impl App {
                 .map(|s| s == "1")
                 .unwrap_or(true),
             allow_links: read_saved_device("links.txt").is_some_and(|s| s == "1"),
-            screen: Screen::Chat,
+            screen: Screen::Chats,
             ui_scale: load_ui_scale(),
             // Совпадает с initial size окна в run_gui; дальше — из Resized.
             win_size: Size::new(960.0, 800.0),

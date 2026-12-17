@@ -5,7 +5,7 @@ use super::theme::*;
 use super::widgets::*;
 use super::chat::chat_screen;
 use super::settings::settings_screen;
-use super::sections::{calls_screen, contacts_screen};
+use super::sections::{calls_screen, contacts_screen, chats_screen};
 use super::sidebar::{chat_list_panel, drawer_sidebar, rail};
 use iced::widget::{
     button, column, container, row, space, text, Column, Stack,
@@ -35,7 +35,16 @@ pub(crate) fn ime_inset(app: &App) -> f32 {
 
 pub(crate) fn view(app: &App) -> Element<'_, Message> {
     let s = app.ui_scale;
+
+    let compact = matches!(
+        ui::theme::breakpoint_for(app.win_size.width),
+        ui::theme::Breakpoint::Compact | ui::theme::Breakpoint::Medium
+    );
+
     let main = match app.screen {
+        // compact: «Чаты» — список; десктоп: список и так колонкой слева.
+        Screen::Chats if compact => chats_screen(app, s),
+        Screen::Chats => chat_screen(app, s),
         Screen::Chat => chat_screen(app, s),
         Screen::Settings => settings_screen(app, s),
         Screen::Calls => calls_screen(app, s),
@@ -156,10 +165,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
 
     // Адаптивная оболочка: Compact/Medium (<900) — top-bar + drawer;
     // Expanded/Wide (≥900) — рейка + колонка чатов + контент.
-    if matches!(
-        ui::theme::breakpoint_for(app.win_size.width),
-        ui::theme::Breakpoint::Compact | ui::theme::Breakpoint::Medium
-    ) {
+    if compact {
         compact_shell(app, s, top, main)
     } else {
         let rail_w = ui::theme::RAIL_WIDTH;
@@ -227,9 +233,9 @@ pub(crate) fn compact_shell<'a>(
         }
     };
     let col = match app.screen {
-        // У чата своя шапка в compact (бургер + аватар + название + иконки) —
-        // отдельный top-bar не нужен, экономим ~56 px на телефоне.
-        Screen::Chat => column![main_area].width(Fill).height(Fill),
+        // У чата своя шапка в compact (бургер + аватар + название + иконки),
+        // у списка чатов — собственная шапка. Отдельный top-bar не нужен.
+        Screen::Chats | Screen::Chat => column![main_area].width(Fill).height(Fill),
         _ => column![top_bar(app, s), main_area]
             .spacing(px(4.0, s))
             .width(Fill)
@@ -383,6 +389,7 @@ pub(crate) fn scrim() -> Element<'static, Message> {
 /// Заголовок top-bar Compact: экран или активный чат.
 pub(crate) fn screen_title(app: &App) -> String {
     match app.screen {
+        Screen::Chats => "Чаты".to_string(),
         Screen::Settings => "Настройки".to_string(),
         Screen::Calls => "Звонки".to_string(),
         Screen::Contacts => "Контакты".to_string(),

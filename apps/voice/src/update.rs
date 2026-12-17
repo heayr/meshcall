@@ -33,7 +33,7 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
             app.bottom_tab = tab_index;
             // Смена таба меняет главный экран.
             match tab_index {
-                0 => app.screen = Screen::Chat,
+                0 => app.screen = Screen::Chats,
                 1 => app.screen = Screen::Calls,
                 2 => app.screen = Screen::Contacts,
                 3 => app.screen = Screen::Settings,
