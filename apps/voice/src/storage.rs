@@ -142,28 +142,7 @@ pub(crate) fn load_identity() -> Result<(PeerId, IdentityCerts, IdentityKey)> {
     Ok((id, certs, identity_key))
 }
 
-/// Ключ основателя с диска (если создан) — None, пока «Создать ключ основателя» не нажато.
-pub(crate) fn load_creator_key() -> Option<IdentityKey> {
-    let bytes = std::fs::read(config_dir().ok()?.join("creator.key")).ok()?;
-    if bytes.len() != 32 {
-        return None;
-    }
-    let mut arr = [0u8; 32];
-    arr.copy_from_slice(&bytes);
-    Some(IdentityKey::from_bytes(&arr))
-}
-
-/// Создать и сохранить creator.key — мы становимся основателем.
-pub(crate) fn create_creator_key() -> Result<IdentityKey> {
-    let dir = config_dir()?;
-    let key = IdentityKey::generate();
-    std::fs::create_dir_all(&dir)?;
-    write_private(&dir.join("creator.key"), &key.to_bytes())
-        .with_context(|| "запись creator.key")?;
-    Ok(key)
-}
-
-/// Выданный нам vouche с диска (vouch.key) — если основатель нас пометил.
+/// Выданный нам vouche с диска (vouch.key) — подписан root-ключом VPS.
 pub(crate) fn load_vouch() -> Option<FounderVouch> {
     let bytes = std::fs::read(config_dir().ok()?.join("vouch.key")).ok()?;
     mc_protocol::frame_decode::<FounderVouch>(&bytes).ok()

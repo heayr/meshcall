@@ -179,8 +179,10 @@ pub(crate) struct App {
     pub(crate) my_addr: Option<String>,
     /// черновик «Мой адрес» в настройках
     pub(crate) my_addr_draft: String,
-    /// мы основатель (creator.key есть) — ✅ на своих строках
+    /// мы основатель (валидный vouche от root-ключа VPS) — ✅ на своих строках
     pub(crate) my_founder: bool,
+    /// черновик секрета «входа основателя» (Настройки → Профиль)
+    pub(crate) founder_secret_draft: String,
     pub(crate) input: String,
     pub(crate) muted: bool,
     /// Активный звонок (пир): баннер «Идём звонок» + «Завершить».
@@ -393,8 +395,10 @@ pub(crate) enum Message {
     MyAddrChanged(String),
     /// Сохранить «Мой адрес» — подставляется в ссылки-приглашения.
     MyAddrSave,
-    /// Основатель выдаёт ✅ выбранному пиру.
-    VouchPeer(PeerId),
+    /// Черновик секрета основателя (вход через VPS).
+    FounderSecretChanged(String),
+    /// Вход как основатель: VPS сверяет секрет и подписывает vouche.
+    FounderLogin,
     OpenChat(usize),
     /// Позвонить пиру (личка): Ring + ожидание ответа.
     CallPeer(PeerId),
@@ -416,7 +420,6 @@ pub(crate) enum Message {
     CreateGroup,
     GroupCodeChanged(String),
     JoinGroup,
-    CreateFounderKey,
     SwitchScreen(Screen),
     ScaleUp,
     ScaleDown,
@@ -470,7 +473,7 @@ impl App {
             .clone()
             .unwrap_or_else(|| mc_audio::output_device_name().unwrap_or_default());
         let my_name = mesh.my_name.lock().unwrap().clone();
-        let my_founder = mesh.creator.is_some();
+        let my_founder = mesh.is_me_founder();
         let my_muted = mesh.mute.load(Ordering::Relaxed);
         Self {
             my_id: mesh.my_id,
@@ -491,6 +494,7 @@ impl App {
             my_addr: read_saved_device("myaddr.txt"),
             my_addr_draft: read_saved_device("myaddr.txt").unwrap_or_default(),
             my_founder,
+            founder_secret_draft: String::new(),
             input: String::new(),
             muted: my_muted,
             call: None,

@@ -3,7 +3,6 @@
 use crate::*;
 use iced::widget::qr_code;
 use mc_protocol::{ChatTag, Profile};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 use mc_protocol::{illicit, links, profanity};
@@ -350,39 +349,8 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
             }
             iced::Task::none()
         }
-        Message::VouchPeer(peer_id) => {
-            let name = app
-                .peers
-                .get(&peer_id)
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| short_id(peer_id));
-            if app.mesh.send_vouch(peer_id) {
-                let idx = app.ensure_chat(ChatId::System);
-                app.chats[idx].lines.push(ChatLine {
-                    who: "система".into(),
-                    ts: now_hhmm(),
-                    system: true,
-                    text: format!("{name} — поручительство выдано"),
-                    mine: false,
-                    sent_at: None,
-                    sent_unix: None,
-                    msg_id: None,
-                });
-                trim_chat_at(app, idx);
-            } else {
-                let idx = app.ensure_chat(ChatId::System);
-                app.chats[idx].lines.push(ChatLine {
-                    who: "система".into(),
-                    ts: now_hhmm(),
-                    system: true,
-                    text: format!("пир офлайн — vouche не выдан ({name})"),
-                    mine: false,
-                    sent_at: None,
-                    sent_unix: None,
-                    msg_id: None,
-                });
-                trim_chat_at(app, idx);
-            }
+        Message::FounderSecretChanged(s) => {
+            app.founder_secret_draft = s;
             iced::Task::none()
         }
         Message::OpenChat(idx) => {
@@ -517,37 +485,30 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
             }
             iced::Task::none()
         }
-        Message::CreateFounderKey => {
-            match create_creator_key() {
-                Ok(key) => {
-                    app.mesh.creator = Some(Arc::new(key));
-                    app.my_founder = true;
-                    app.mesh.resend_hellos();
-                    app.chat_mut().push(ChatLine {
-                        who: "система".into(),
-                        ts: now_hhmm(),
-                        system: true,
-                        text: "ключ основателя создан — при подключении вас пометят галочкой".into(),
-                        mine: false,
+        Message::FounderLogin => {
+            let secret = app.founder_secret_draft.trim().to_string();
+            if secret.is_empty() {
+                app.toast("введите секрет основателя");
+            } else if let Some(tx) = &app.mesh.relay_tx {
+                let name = app.mesh.my_name.lock().unwrap().clone();
+                if tx
+                    .try_send(mc_relay::RelayCtl::FounderAuth { secret, name })
+                    .is_err()
+                {
+                    app.toast("ретранслятор перегружен — повторите");
+                }
+            } else {
+                app.chat_mut().push(ChatLine {
+                    who: "система".into(),
+                    ts: now_hhmm(),
+                    system: true,
+                    text: "ретранслятор выключен — вход основателем невозможен".into(),
+                    mine: false,
                     sent_at: None,
                     sent_unix: None,
                     msg_id: None,
-                    });
-                    trim_chat(app);
-                }
-                Err(e) => {
-                    app.chat_mut().push(ChatLine {
-                        who: "система".into(),
-                        ts: now_hhmm(),
-                        system: true,
-                        text: format!("не удалось создать ключ основателя: {e}"),
-                        mine: false,
-                    sent_at: None,
-                    sent_unix: None,
-                    msg_id: None,
-                    });
-                    trim_chat(app);
-                }
+                });
+                trim_chat(app);
             }
             iced::Task::none()
         }
@@ -1187,6 +1148,23 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                     if let Some(ps) = app.peers.get_mut(&peer_id) {
                         ps.is_founder = true;
                     }
+                }
+                MeshEvent::FounderAuthResult { ok, note } => {
+                    app.my_founder = ok || app.mesh.is_me_founder();
+                    if ok {
+                        app.founder_secret_draft.clear();
+                    }
+                    app.chat_mut().push(ChatLine {
+                        who: "система".into(),
+                        ts: now_hhmm(),
+                        system: true,
+                        text: note,
+                        mine: false,
+                        sent_at: None,
+                        sent_unix: None,
+                        msg_id: None,
+                    });
+                    trim_chat(app);
                 }
                 MeshEvent::PeerLeft { peer_id } => {
                     app.peers.remove(&peer_id);

@@ -36,9 +36,9 @@ pub(crate) struct Mesh {
     /// все Hello-сообщения читают актуальное значение.
     pub(crate) my_name: Arc<Mutex<String>>,
     pub(crate) audio: AudioCtl,
-    /// Ключ основателя (creator.key): если есть — мы основатель и выдаём vouche.
-    pub(crate) creator: Option<Arc<IdentityKey>>,
-    /// Выданный нам vouche (если основатель пометил нас) — живёт в vouch.key.
+    /// Выданный нам vouche (root-ключом VPS) — живёт в vouch.key.
+    /// Основатель = наш сохранённый vouche валиден; выдать галочку ourselves
+    /// нельзя: подписывает только VPS (MC_FOUNDER_ROOT_KEY).
     pub(crate) vouch: Arc<Mutex<Option<FounderVouch>>>,
     /// Дедуп чата: peer -> уже виденные id сообщений.
     pub(crate) seen_msgs: Arc<Mutex<HashMap<PeerId, HashSet<u64>>>>,
@@ -296,44 +296,19 @@ impl Mesh {
         true
     }
 
-    /// Выдать vouche конкретному пиру (только если мы основатель).
-    pub(crate) fn send_vouch(&self, target: PeerId) -> bool {
-        let creator = match &self.creator {
-            Some(c) => c.clone(),
-            None => return false,
-        };
-        let msg = encode(&Wire::Vouch {
-            v: FounderVouch::sign(&creator, target),
-        });
-        let conns = self.conns.lock().unwrap();
-        if let Some(list) = conns.get(&target) {
-            for conn in list {
-                let _ = conn.send_datagram(bytes::Bytes::from(msg.clone()));
-            }
-            return true;
-        }
-        drop(conns);
-        // нет прямого соединения — vouche через relay
-        if let Some(tx) = &self.relay_tx {
-            if tx
-                .try_send(RelayCtl::Data {
-                    to: Some(target),
-                    frame: msg,
-                })
-                .is_ok()
-            {
-                return true;
-            }
-        }
-        false
+    /// Мы основатель: наш сохранённый vouche подписан root-ключом VPS.
+    pub(crate) fn is_me_founder(&self) -> bool {
+        self.vouch
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|v| v.verify())
+            .unwrap_or(false)
     }
 
-    /// Hello: свой vouche, если нас пометил основатель; иначе свой creator-подпись.
+    /// Hello: свой vouche (если VPS нас пометил).
     pub(crate) fn hello_bytes(&self) -> Vec<u8> {
-        let founder = match &self.creator {
-            Some(c) => Some(FounderVouch::sign(c, self.my_id)),
-            None => self.vouch.lock().unwrap().clone(),
-        };
+        let founder = self.vouch.lock().unwrap().clone();
         encode(&Wire::Hello {
             peer_id: self.my_id,
             display_name: self.my_name.lock().unwrap().clone(),
@@ -367,7 +342,7 @@ impl Mesh {
         });
     }
 
-    /// Разослать свежий Hello всем текущим соединениям (после создания creator.key).
+    /// Разослать свежий Hello всем текущим соединениям (после получения vouche).
     pub(crate) fn resend_hellos(&self) {
         let hello = self.hello_bytes();
         let bytes = bytes::Bytes::from(hello.clone());
@@ -643,7 +618,6 @@ pub(crate) async fn setup(args: Args) -> Result<Mesh> {
         my_id,
         my_name: Arc::new(Mutex::new(args.name.clone())),
         audio,
-        creator: load_creator_key().map(Arc::new),
         vouch: Arc::new(Mutex::new(load_vouch())),
         seen_msgs: Arc::new(Mutex::new(HashMap::new())),
         relay_tx: None,
@@ -933,9 +907,9 @@ pub(crate) fn spawn_reader(mesh: Mesh, conn: Arc<Connection>) {
                         mesh.addr_peer.lock().unwrap().insert(addr, pid);
                         peer_id = Some(pid);
                         register_conn(&mesh, pid, conn.clone());
-                        // ✅: vouche валиден и привязан именно к этому peer_id.
-                        // Проверяем даже на повторных hello (основатель мог
-                        // создать creator.key после первого соединения).
+                        // ✅: vouche валиден (подписан root-ключом VPS) и
+                        // привязан именно к этому peer_id. Проверяем на каждом
+                        // hello — старый самоподписанный vouche отклоняется.
                         if let Some(v) = founder {
                             if v.target == pid && v.verify() {
                                 emit(MeshEvent::FounderVouch { peer_id: pid });

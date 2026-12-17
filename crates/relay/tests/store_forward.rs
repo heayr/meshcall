@@ -17,6 +17,12 @@ use tokio_tungstenite::{WebSocketStream, connect_async, tungstenite::Message};
 
 type Ws = WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
 
+/// Тестовый секрет основателя и root-ключ (seed, hex) для локального relay.
+/// Seed ≠ боевому FOUNDER_ROOT_PUB — подпись проверяем вручную через dalek.
+const TEST_FOUNDER_SECRET: &str = "test-founder-secret";
+const TEST_ROOT_SEED_HEX: &str =
+    "1111111111111111111111111111111111111111111111111111111111111111";
+
 /// Поднять бинарь relay на свободном localhost-порту; убивается при Drop.
 /// `MC_RELAY_REMOTE=<ws-url>` — работать против внешнего relay (боевой VPS),
 /// без локального спавна.
@@ -33,17 +39,34 @@ impl RelayProc {
                 url,
             };
         }
+        Self::spawn_local(None)
+    }
+
+    /// Локальный relay С включённой founder-auth (тестовый secret + root seed).
+    fn start_founder() -> Self {
+        Self::spawn_local(Some((TEST_FOUNDER_SECRET, TEST_ROOT_SEED_HEX)))
+    }
+
+    /// Локальный relay БЕЗ env: founder-auth fail-closed (отказ всем).
+    fn start_no_founder_env() -> Self {
+        Self::spawn_local(None)
+    }
+
+    fn spawn_local(env: Option<(&str, &str)>) -> Self {
         let port = {
             let l = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
             l.local_addr().expect("local_addr").port()
         };
         let addr: SocketAddr = ([127, 0, 0, 1], port).into();
-        let child = std::process::Command::new(env!("CARGO_BIN_EXE_meshcall-relay"))
-            .arg(addr.to_string())
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_meshcall-relay"));
+        cmd.arg(addr.to_string())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn meshcall-relay");
+            .stderr(Stdio::null());
+        if let Some((secret, seed)) = env {
+            cmd.env("MC_FOUNDER_SECRET", secret)
+                .env("MC_FOUNDER_ROOT_KEY", seed);
+        }
+        let child = cmd.spawn().expect("spawn meshcall-relay");
 
         // Ждём, пока relay забиндит сокет (иначе connect → ConnectionRefused).
         for _ in 0..100 {
@@ -98,6 +121,12 @@ async fn register(url: &str, key: &IdentityKey) -> Ws {
         }
     }
     ws
+}
+
+/// Отправить RelayCtl-конверт (FounderAuth и прочие).
+async fn send_ctl(ws: &mut Ws, ctl: RelayCtl) {
+    let bytes = mc_relay::encode(&ctl).expect("encode ctl");
+    ws.send(Message::Binary(bytes.into())).await.expect("send ctl");
 }
 
 /// Отправить Wire-кадр как Data{to} (None — broadcast).
@@ -323,4 +352,205 @@ async fn remote_smoke_queues_offline_chat() {
         }
     }
     assert!(delivered, "backlog не доставился боевому relay");
+}
+
+// ─────────────── founder auth (VPS = единственная власть) ───────────────
+
+#[tokio::test]
+async fn founder_auth_wrong_secret_rejected() {
+    let relay = RelayProc::start_founder();
+    let k = IdentityKey::generate();
+    let mut ws = register(&relay.url, &k).await;
+
+    send_ctl(
+        &mut ws,
+        RelayCtl::FounderAuth {
+            secret: "неверный-секрет".into(),
+            name: "attacker".into(),
+        },
+    )
+    .await;
+
+    let ev = next_event(&mut ws, Duration::from_secs(2))
+        .await
+        .expect("FounderResult");
+    match ev {
+        RelayEvent::FounderResult { vouch, reason } => {
+            assert!(vouch.is_none(), "секрет не подошёл, но vouche выдан");
+            assert_eq!(reason.as_deref(), Some("неверный секрет"));
+        }
+        other => panic!("ожидали FounderResult, получили {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn founder_auth_unset_env_fail_closed() {
+    // Relay без MC_FOUNDER_SECRET/ROOT_KEY: любой запрос — отказ.
+    let relay = RelayProc::start_no_founder_env();
+    let k = IdentityKey::generate();
+    let mut ws = register(&relay.url, &k).await;
+
+    send_ctl(
+        &mut ws,
+        RelayCtl::FounderAuth {
+            secret: "любой-секрет".into(),
+            name: "anyone".into(),
+        },
+    )
+    .await;
+
+    let ev = next_event(&mut ws, Duration::from_secs(2))
+        .await
+        .expect("FounderResult");
+    match ev {
+        RelayEvent::FounderResult { vouch, reason } => {
+            assert!(vouch.is_none());
+            assert_eq!(
+                reason.as_deref(),
+                Some("авторизация основателя не настроена на сервере")
+            );
+        }
+        other => panic!("ожидали FounderResult, получили {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn founder_auth_correct_secret_signs_vouch() {
+    let relay = RelayProc::start_founder();
+    let k = IdentityKey::generate();
+    let mut ws = register(&relay.url, &k).await;
+
+    send_ctl(
+        &mut ws,
+        RelayCtl::FounderAuth {
+            secret: TEST_FOUNDER_SECRET.into(),
+            name: "тест-основатель".into(),
+        },
+    )
+    .await;
+
+    let ev = next_event(&mut ws, Duration::from_secs(2))
+        .await
+        .expect("FounderResult");
+    let v = match ev {
+        RelayEvent::FounderResult { vouch, reason } => {
+            assert_eq!(reason, None);
+            vouch.expect("vouche должен быть подписан")
+        }
+        other => panic!("ожидали FounderResult, получили {other:?}"),
+    };
+
+    assert_eq!(v.target, k.peer_id());
+    // Подпись вручную: test-root ≠ FOUNDER_ROOT_PUB, поэтому v.verify()
+    // на запечённом публичном ключе обязана быть false (chokepoint работает).
+    let seed: [u8; 32] = {
+        let mut arr = [0u8; 32];
+        let mut i = 0;
+        while i < 32 {
+            let nib = |b: u8| match b {
+                b'0'..=b'9' => b - b'0',
+                b'a'..=b'f' => b - b'a' + 10,
+                _ => 0,
+            };
+            arr[i] = (nib(TEST_ROOT_SEED_HEX.as_bytes()[2 * i]) << 4)
+                | nib(TEST_ROOT_SEED_HEX.as_bytes()[2 * i + 1]);
+            i += 1;
+        }
+        arr
+    };
+    let root = IdentityKey::from_bytes(&seed);
+    assert_eq!(v.creator_pub, root.public(), "подписал не тот ключ");
+    let mut payload = Vec::with_capacity(40);
+    payload.extend_from_slice(&v.target.0);
+    payload.extend_from_slice(&v.ts.to_be_bytes());
+    let arr: [u8; 64] = v.sig.as_slice().try_into().expect("sig 64 байта");
+    let sig = ed25519_dalek::Signature::from_bytes(&arr);
+    assert!(
+        IdentityKey::verify(&v.creator_pub, &payload, &sig).is_ok(),
+        "подпись vouche невалидна"
+    );
+    // Запечённый FOUNDER_ROOT_PUB не совпадает с тестовым root — verify()
+    // на клиенте отклонит такой vouche (самоподписанные ключи мертвы).
+    assert!(!v.verify());
+}
+
+#[tokio::test]
+async fn founder_auth_bruteforce_disconnects() {
+    // FOUNDER_MAX_ATTEMPTS = 5: 5 отказов, на 6-й — разъединение.
+    let relay = RelayProc::start_founder();
+    let k = IdentityKey::generate();
+    let mut ws = register(&relay.url, &k).await;
+
+    for _ in 0..5 {
+        send_ctl(
+            &mut ws,
+            RelayCtl::FounderAuth {
+                secret: "нет".into(),
+                name: "x".into(),
+            },
+        )
+        .await;
+        let ev = next_event(&mut ws, Duration::from_secs(2))
+            .await
+            .expect("отказ на попытку");
+        assert!(matches!(ev, RelayEvent::FounderResult { .. }));
+    }
+
+    // 6-я попытка: сервер рвёт соединение без ответа.
+    send_ctl(
+        &mut ws,
+        RelayCtl::FounderAuth {
+            secret: "нет".into(),
+            name: "x".into(),
+        },
+    )
+    .await;
+    let ev = next_event(&mut ws, Duration::from_secs(2)).await;
+    assert!(ev.is_none(), "после лимита попыток соединение должно закрыться");
+}
+
+/// Смоук против боевого relay (VPS): `MC_RELAY_REMOTE` + `MC_RELAY_FOUNDER_SECRET`.
+/// Позитивный e2e: боевой сервер подписывает vouche корневым ключом, и
+/// запечённый FOUNDER_ROOT_PUB его принимает (verify() == true).
+#[tokio::test]
+async fn remote_founder_auth_verifies_under_baked_root() {
+    let Ok(url) = std::env::var("MC_RELAY_REMOTE") else {
+        eprintln!("MC_RELAY_REMOTE не задан — скип");
+        return;
+    };
+    let Ok(secret) = std::env::var("MC_RELAY_FOUNDER_SECRET") else {
+        eprintln!("MC_RELAY_FOUNDER_SECRET не задан — скип");
+        return;
+    };
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let relay = RelayProc {
+        child: None,
+        url,
+    };
+    let k = IdentityKey::generate();
+    let mut ws = register(&relay.url, &k).await;
+
+    send_ctl(
+        &mut ws,
+        RelayCtl::FounderAuth {
+            secret,
+            name: "smoke".into(),
+        },
+    )
+    .await;
+
+    let ev = next_event(&mut ws, Duration::from_secs(10))
+        .await
+        .expect("FounderResult от боевого relay");
+    let v = match ev {
+        RelayEvent::FounderResult { vouch, reason } => {
+            vouch.unwrap_or_else(|| panic!("боевой relay отказал: {reason:?}"))
+        }
+        other => panic!("ожидали FounderResult, получили {other:?}"),
+    };
+    assert_eq!(v.target, k.peer_id());
+    assert!(
+        v.verify(),
+        "vouche боевого relay не прошёл verify() под FOUNDER_ROOT_PUB"
+    );
 }

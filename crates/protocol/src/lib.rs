@@ -118,7 +118,30 @@ pub enum ChatTag {
     Group(String),
 }
 
-/// Поручительство основателя: creator-ключ подписывает target||ts.
+/// ROOT-публичный ключ основателя (запечён в клиент): только vouche,
+/// подписанный ЭТИМ ключом, считается валидным. Приватный ключ живёт
+/// только на VPS (MC_FOUNDER_ROOT_KEY) и в репозиторий не коммитится.
+/// Self-appoint больше не работает: старый creator.key отклоняется здесь.
+pub const FOUNDER_ROOT_PUB: [u8; 32] = {
+    let hex: &[u8] = b"87bb46cfa1d79605abee9ac32d6dd548294d58a816e73d80ceab23e5f5a76276";
+    let mut out = [0u8; 32];
+    let mut i = 0;
+    while i < 32 {
+        out[i] = (hex_nibble(hex[2 * i]) << 4) | hex_nibble(hex[2 * i + 1]);
+        i += 1;
+    }
+    out
+};
+
+const fn hex_nibble(b: u8) -> u8 {
+    match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        _ => panic!("invalid hex in FOUNDER_ROOT_PUB"),
+    }
+}
+
+/// Поручительство основателя: root-ключ VPS подписывает target||ts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FounderVouch {
     pub creator_pub: [u8; 32],
@@ -145,8 +168,13 @@ impl FounderVouch {
         }
     }
 
-    /// Проверка подписи: payload = target||ts (big-endian).
+    /// Проверка: vouche валиден ТОЛЬКО если подписан root-ключом VPS.
+    /// payload = target||ts (big-endian). Это единственная точка доверия —
+    /// самоподписанные creator.key-vouche отклоняются на первом условии.
     pub fn verify(&self) -> bool {
+        if self.creator_pub != FOUNDER_ROOT_PUB {
+            return false;
+        }
         let arr: [u8; 64] = match self.sig.as_slice().try_into() {
             Ok(a) => a,
             Err(_) => return false,
@@ -364,25 +392,29 @@ mod tests {
 
     #[test]
     fn founder_vouch_sign_verify_tamper() {
-        let creator = IdentityKey::generate();
         let target = PeerId::random();
-        let v = FounderVouch::sign(&creator, target);
-        assert!(v.verify());
-        // подделанный ts — подпись не сходится
-        let mut bad = v.clone();
-        bad.ts += 1;
-        assert!(!bad.verify());
-        // подделанный target — не сходится
-        let mut bad = v.clone();
-        bad.target = PeerId::random();
-        assert!(!bad.verify());
-        // чужой creator-ключ не проверяется
-        let bad = FounderVouch::sign(&IdentityKey::generate(), target);
-        assert!(bad.verify());
-        // roundtrip через кадр
-        let back = frame_decode::<FounderVouch>(&frame_encode(&v)).unwrap();
+        // Самоподписанный creator-ключ (не root) — отклоняется на первом
+        // условии: это и есть нейтрализация старого self-appoint.
+        let creator = IdentityKey::generate();
+        let fake = FounderVouch::sign(&creator, target);
+        assert!(!fake.verify());
+        assert_ne!(fake.creator_pub, FOUNDER_ROOT_PUB);
+
+        // Подделка под root-ключ: правильные поля, но чужая sig — не сходится.
+        let bad_sig = FounderVouch {
+            creator_pub: FOUNDER_ROOT_PUB,
+            target,
+            ts: 12345,
+            sig: vec![0xAA; 64],
+        };
+        assert!(!bad_sig.verify());
+
+        // Roundtrip через кадр сохраняет поля (verify уже проверен выше).
+        let back = frame_decode::<FounderVouch>(&frame_encode(&bad_sig)).unwrap();
+        assert_eq!(back.creator_pub, FOUNDER_ROOT_PUB);
         assert_eq!(back.target, target);
-        assert!(back.verify());
+        assert_eq!(back.ts, 12345);
+        assert_eq!(back.sig, bad_sig.sig);
     }
 
     #[test]

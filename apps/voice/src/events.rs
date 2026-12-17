@@ -14,6 +14,8 @@ pub(crate) enum MeshEvent {
     Deleted { from: PeerId, chat: ChatTag, id: u64 },
     /// Пир — основатель: валидный vouche пришёл в Hello.
     FounderVouch { peer_id: PeerId },
+    /// Ответ VPS на вход как основатель (FounderAuth): ok + текст для UI.
+    FounderAuthResult { ok: bool, note: String },
     PeerJoined {
         peer_id: PeerId,
         name: String,

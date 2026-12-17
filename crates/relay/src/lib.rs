@@ -33,6 +33,10 @@ pub enum RelayCtl {
     /// Кадр (bincode Wire::Message). `to = None` — broadcast всем, кроме
     /// отправителя (hello, групповые сообщения, resend_hellos).
     Data { to: Option<PeerId>, frame: Vec<u8> },
+    /// Авторизация основателя (после Register): сервер сверяет `secret`
+    /// с MC_FOUNDER_SECRET (constant-time) и, если совпало, подписывает
+    /// vouche root-ключом и шлёт FounderResult.
+    FounderAuth { secret: String, name: String },
 }
 
 /// Сервер -> клиент.
@@ -47,6 +51,11 @@ pub enum RelayEvent {
     /// Получатель был оффлайн на момент отправки (не зарегистрирован).
     /// Клиент игнорирует, если QUIC-соединение с ним живо (устаревшее событие).
     Offline { to: PeerId },
+    /// Ответ на FounderAuth: `vouch = Some` при успехе, иначе `reason`.
+    FounderResult {
+        vouch: Option<mc_protocol::FounderVouch>,
+        reason: Option<String>,
+    },
 }
 
 /// Лимит конверта: QUIC-кадр (64 КиБ) + накладные расходы конверта.

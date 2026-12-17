@@ -102,6 +102,32 @@ async fn session(
                             mark_offline(&mesh, to);
                         }
                     }
+                    Ok(RelayEvent::FounderResult { vouch, reason }) => {
+                        match vouch {
+                            Some(v) => {
+                                // сервер уже подписал root-ключом — но verify
+                                // (root-константа) всё равно проходим: доверяем
+                                // только запечённому pub-ключу, а не слову сервера.
+                                if v.verify() && v.target == mesh.my_id {
+                                    handle_vouch(&mesh, v);
+                                    emit(MeshEvent::FounderAuthResult {
+                                        ok: true,
+                                        note: "вы вошли как основатель — галочка получена".into(),
+                                    });
+                                } else {
+                                    tracing::warn!("relay: vouche не прошёл verify — дроп");
+                                    emit(MeshEvent::FounderAuthResult {
+                                        ok: false,
+                                        note: "сервер выдал невалидный vouche".into(),
+                                    });
+                                }
+                            }
+                            None => emit(MeshEvent::FounderAuthResult {
+                                ok: false,
+                                note: reason.unwrap_or_else(|| "отказ сервера".into()),
+                            }),
+                        }
+                    }
                     Err(e) => return Err(anyhow::anyhow!("relay: decode event: {e}")),
                 },
                 Some(Ok(Message::Close(_))) | None => {

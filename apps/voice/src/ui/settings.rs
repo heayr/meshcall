@@ -1,11 +1,10 @@
 //! Экран настроек: Telegram-стиль — группы-карточки (профиль, сеть, аудио,
-//! контент, поручительства, масштаб, восстановление). На compact (<900)
-//! формы перестраиваются в одну колонку, кнопки — на всю ширину.
+//! контент, масштаб, восстановление). На compact (<900) формы перестраиваются
+//! в одну колонку, кнопки — на всю ширину.
 
 use crate::*;
 use super::theme::*;
 use super::widgets::*;
-use super::sidebar::truncate_chars;
 use super::shell::ime_inset;
 use iced::widget::{
     column, container, pick_list, row, scrollable, slider, space, text, text_input, Column, Row,
@@ -267,9 +266,19 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
     let founder_status_text = if app.my_founder {
         "Ты основатель — у твоего имени галочка"
     } else {
-        "Ключ основателя даёт галочку при подключении"
+        "Галочку выдаёт VPS: войди по секрету основателя"
     };
     let founder_color = if app.my_founder { C_SUCCESS } else { C_MUTED };
+
+    let founder_login: Element<'_, Message> = styled_input(
+        text_input("Секрет основателя…", &app.founder_secret_draft)
+            .on_input(Message::FounderSecretChanged)
+            .on_submit(Message::FounderLogin)
+            .secure(true),
+    )
+    .size(px(14.0, s))
+    .width(Fill)
+    .into();
 
     let id_block: Element<'_, Message> = if compact {
         let mut col: Vec<Element<'_, Message>> = vec![
@@ -280,11 +289,8 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
                 .into(),
         ];
         if !app.my_founder {
-            col.push(secondary_button_wide(
-                "Создать ключ основателя",
-                Message::CreateFounderKey,
-                s,
-            ));
+            col.push(founder_login);
+            col.push(secondary_button_wide("Стать основателем", Message::FounderLogin, s));
         }
         Column::from_vec(col)
             .spacing(px(8.0, s))
@@ -300,11 +306,8 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
                 .into(),
         ];
         if !app.my_founder {
-            cells.push(ghost_button(
-                "Создать ключ",
-                Message::CreateFounderKey,
-                s,
-            ));
+            cells.push(founder_login);
+            cells.push(ghost_button("Стать основателем", Message::FounderLogin, s));
         }
         Row::from_vec(cells)
             .spacing(px(8.0, s))
@@ -483,62 +486,6 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
         compact,
     );
 
-    // ─── Поручительства (только основатель) ───
-    let vouch_body: Option<Element<'_, Message>> = if app.my_founder {
-        let mut vp: Vec<(&PeerId, &PeerState)> = app.peers.iter().collect();
-        vp.sort_by(|a, b| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()));
-        let mut rows: Vec<Element<'_, Message>> = Vec::new();
-        if vp.is_empty() {
-            rows.push(hint_text("Никого нет — некому выдать галочку", s));
-        } else {
-            for (pid, ps) in vp {
-                let mut name_col: Vec<Element<'_, Message>> = vec![text(truncate_chars(&ps.name, 20))
-                    .size(px(14.0, s))
-                    .font(F_MEDIUM)
-                    .color(C_TEXT)
-                    .into()];
-                if ps.is_founder {
-                    name_col.push(
-                        container(
-                            text("основатель")
-                                .size(px(10.0, s))
-                                .font(F_SEMIBOLD)
-                                .color(C_SUCCESS),
-                        )
-                        .padding([2.0 * s, 7.0 * s])
-                        .style(move |_theme: &Theme| container::Style {
-                            background: Some(Background::Color(C_SUCCESS_SOFT)),
-                            border: Border::default().rounded(RADIUS_PILL),
-                            ..Default::default()
-                        })
-                        .into(),
-                    );
-                }
-                let action: Element<'_, Message> = if ps.is_founder {
-                    space::horizontal().into()
-                } else {
-                    primary_button("Выдать галочку", Some(Message::VouchPeer(*pid)), s)
-                };
-                rows.push(
-                    row![
-                        avatar_auto(&ps.name, 36.0, s),
-                        Column::from_vec(name_col)
-                            .spacing(px(2.0, s))
-                            .width(Fill),
-                        action,
-                    ]
-                    .spacing(px(10.0, s))
-                    .align_y(Alignment::Center)
-                    .width(Fill)
-                    .into(),
-                );
-            }
-        }
-        Some(card(rows, s, compact))
-    } else {
-        None
-    };
-
     // ─── Масштаб ───
     let scale_row: Element<'_, Message> = if compact {
         column![
@@ -666,15 +613,6 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
         s,
         compact,
     ));
-    if let Some(v) = vouch_body {
-        blocks.push(group(
-            "Поручительства",
-            "Выдай галочку проверенным собеседникам",
-            v,
-            s,
-            compact,
-        ));
-    }
     blocks.push(group(
         "Масштаб интерфейса",
         "Горячие клавиши: Ctrl + · Ctrl − · Ctrl 0",
