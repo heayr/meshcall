@@ -58,6 +58,7 @@ docs/design/          GPT_DESIGN_SPEC.md (источник истины), DECISI
 - Окно 960×800, min 680×480, `.centered()`. `Handle` бренда закэширован (`OnceLock`) — без пере-декада/мерцания.
 - Аватары центрируются виджетом `iced::widget::center(text(...))` внутри контейнера.
 - iced-фичи: `tokio`, `qr_code`, `svg`. Ассеты вшиты `include_bytes!` из `assets/`.
+- **TouchScroll** (`ui/widgets.rs`, коммит `0192d90`): свой touch-скролл вместо `scrollable` в чате и Настройках. Арбитраж тап/скролл: порог 8 px (ниже — событие идёт ребёнку целиком; при превышении — синтетический `FingerLost` детям + кастур жеста), fling-инерция (окно сэмплов 120 мс, экспоненциальное трение, тики по `RedrawRequested` + `request_redraw_at(+16ms)`), sticky-bottom для чата, IME-фикс (press на инпут при старте drag закрывает клавиатуру обратно), wheel для десктопа, второй палец игнорируется. **Известный баг: скролл лагает** — suspects: `with_layer`/`with_translation` на каждый кадр, пересчёт layout при infinite height; нужно профилирование.
 
 ## Персистентность (config dir, MESHCALL_CONFIG_DIR)
 Голые текстовые файлы: `ui_scale.txt` (0.75..2.0), `chatnames.txt` («ключ имя»), `first/last/phone.txt` (профиль), `email.txt` (email — **только локально**, из wire-`Profile` убран: сетью не передаётся, поле Настроек пишет/читает этот файл), `myaddr.txt`, `dht_on.txt`, `mic_mute.txt`, `links.txt`, `profanity.txt` («1» = лексика разрешена; **дефолт** (нет файла) = разрешена, фильтр нецензуры выключен — ложные срабатывания; «0» = фильтр включён), `relay.txt` (URL ретранслятора, пусто = выключен).
