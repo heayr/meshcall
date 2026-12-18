@@ -7,7 +7,7 @@ use super::widgets::*;
 use super::shell::{bottom_inset, top_inset};
 
 use iced::widget::{
-    button, center, column, container, image::Image, row, scrollable, space, text, text_input,
+    button, center, column, container, image::Image, row, space, text, text_input,
     Column, Stack,
 };
 
@@ -435,9 +435,7 @@ pub(crate) fn calls_screen(app: &App, s: f32) -> Element<'_, Message> {
         .collect();
 
     let list = Column::from_vec(items).spacing(px(0.0, s)).width(Fill);
-    scrollable(container(list).width(Fill).padding([4.0 * s, 0.0]))
-        .width(Fill)
-        .height(Fill)
+    TouchScroll::new(container(list).width(Fill).padding([4.0 * s, 0.0]))
         .into()
 }
 
@@ -469,9 +467,7 @@ pub(crate) fn contacts_screen(app: &App, s: f32) -> Element<'_, Message> {
         })
         .width(Fill)
         .into();
-        return scrollable(container(body).width(Fill).height(Fill))
-            .width(Fill)
-            .height(Fill)
+        return TouchScroll::new(container(body).width(Fill).height(Fill))
             .into();
     }
 
@@ -550,9 +546,7 @@ pub(crate) fn contacts_screen(app: &App, s: f32) -> Element<'_, Message> {
         .collect();
 
     let list = Column::from_vec(items).spacing(0.0).width(Fill);
-    scrollable(container(list).width(Fill))
-        .width(Fill)
-        .height(Fill)
+    TouchScroll::new(container(list).width(Fill))
         .into()
 }
 /// Ограничение длины текста без разрыва UTF-8.
@@ -761,15 +755,13 @@ pub(crate) fn chats_screen(app: &App, s: f32) -> Element<'_, Message> {
         items.push(chat_button.into());
     }
 
-    let list = scrollable(
+    let list = TouchScroll::new(
         container(
             Column::from_vec(items).spacing(px(2.0, s)).width(Fill),
         )
         .width(Fill)
         .padding([0.0, 8.0 * s]),
-    )
-    .width(Fill)
-    .height(Fill);
+    );
 
     let base: Element<'_, Message> = container(
         column![

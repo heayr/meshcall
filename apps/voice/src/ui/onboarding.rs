@@ -12,7 +12,7 @@ use super::theme::*;
 use super::widgets::*;
 use super::shell::top_inset;
 use iced::widget::{
-    column, container, qr_code, row, scrollable, text, text_input, Column, Row,
+    column, container, qr_code, row, text, text_input, Column, Row,
 };
 use iced::{Alignment, Background, Border, Color, Element, Fill, Padding, Theme};
 
@@ -77,7 +77,7 @@ pub(crate) fn onboarding_screen(app: &App, s: f32) -> Element<'_, Message> {
         )
     };
     container(
-        scrollable(
+        TouchScroll::new(
             container(
                 column![
                     text("Meshcall").size(px(24.0, s)).font(F_SEMIBOLD).color(C_PRIMARY),
@@ -99,10 +99,8 @@ pub(crate) fn onboarding_screen(app: &App, s: f32) -> Element<'_, Message> {
                 left: 16.0 * s,
             })
             .width(Fill)
-            .align_x(Alignment::Center),
-        )
-        .width(Fill)
-        .height(Fill),
+            .align_x(Alignment::Center)
+        ),
     )
     .width(Fill)
     .height(Fill)
