@@ -99,10 +99,15 @@ async fn session(
                         dispatch(&mesh, from, &frame, &mut decoder, &mut buf).await;
                     }
                     Ok(RelayEvent::Offline { to }) => {
-                        // Устаревшее событие: QUIC-соединение живо — игнорируем.
+                        // Relay говорит: у пира нет сессии. QUIC-коннект к нему
+                        // может быть «мёртвым» (Doze/NAT) — тогда ничего не рвём,
+                        // но сообщаем «оффлайн» (UI: тост при исходящем звонке
+                        // вместо 30с ожидания). Нет коннекта — полный оффлайн.
                         let quic_alive = mesh.conns.lock().unwrap().contains_key(&to);
                         if !quic_alive {
                             mark_offline(&mesh, to);
+                        } else {
+                            emit(MeshEvent::PeerOffline { peer_id: to });
                         }
                     }
                     Ok(RelayEvent::VerificationResult { target, level, success, reason }) => {
@@ -256,7 +261,7 @@ async fn dispatch(
         }
         Ok(Wire::RingAck { from: f }) => {
             if f == from {
-                handle_ring_ack(mesh, from);
+                handle_ring_ack(mesh, from, true);
             }
         }
         Ok(Wire::RingEnd { from: f }) => {
@@ -279,9 +284,9 @@ async fn dispatch(
                 handle_video_frame(mesh, from, seq, idx, total, payload);
             }
         }
-        Ok(Wire::VoiceFrame { from: f, payload, .. }) => {
+        Ok(Wire::VoiceFrame { from: f, seq, payload }) => {
             if f == from {
-                handle_voice(mesh, from, &payload, decoder, buf).await;
+                handle_voice(mesh, from, seq, &payload, decoder, buf).await;
             }
         }
         Ok(Wire::Hello {

@@ -205,6 +205,9 @@ pub(crate) struct App {
     pub(crate) incoming: Option<PeerId>,
     /// Когда зазвонил входящий — авто-отмена через 30с (Tick).
     pub(crate) ring_since: Option<Instant>,
+    /// Ring дёрнут через relay повторно (при «мёртвых» QUIC-коннектах):
+    /// момент последней ретранслированной попытки (Tick, ~6с шаг).
+    pub(crate) ring_retried: Option<Instant>,
     /// Тосты на экране: (текст, момент создания) — тухнут через 5с.
     pub(crate) toasts: Vec<(String, Instant)>,
     /// Чаты изменены, chats.json не записан — Tick пишет в фоне (не UI-поток).
@@ -695,6 +698,7 @@ impl App {
             calling: None,
             incoming: None,
             ring_since: None,
+            ring_retried: None,
             toasts: Vec::new(),
             persist_dirty: false,
             persist_running: false,
@@ -900,6 +904,7 @@ impl App {
         self.calling = None;
         self.incoming = None;
         self.ring_since = None;
+        self.ring_retried = None;
         self.call_started = None;
         self.call_ring_unix = 0;
         self.call_outgoing = false;

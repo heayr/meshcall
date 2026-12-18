@@ -190,6 +190,11 @@ fn start_outgoing_call(app: &mut App, peer: PeerId, video: bool) {
 
 /// Входящий звонок/видеозвонок: занято — RingEnd, иначе ринг + экран звонка.
 fn handle_incoming_ring(app: &mut App, from: PeerId, video: bool) {
+    // Дубликат Ring (двойная доставка QUIC+relay): уже звоним этому пиру или
+    // в звонке с ним — игнор (иначе повторный тост и второй рингтон).
+    if app.incoming == Some(from) || app.call == Some(from) {
+        return;
+    }
     if app.in_call() {
         let mut inc = app.mesh.incoming.lock().unwrap();
         if *inc == Some(from) {
@@ -1386,7 +1391,24 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
             }
             // Тосты тухнут через 5с.
             app.toasts.retain(|(_, t)| now.duration_since(*t) < Duration::from_secs(5));
-            // Входящий звонок авто-отменяется через 30с.
+            // Исходящий звонок без ответа — 30с. Но сначала ~6с ждём, затем
+            // ретранслируем Ring через relay (QUIC-коннект может быть «мёртвым»:
+            // пиру froze/Doze, NAT выжег — датagrams исчезают молча).
+            if let Some(peer) = app.calling {
+                if app.ring_since.is_some_and(|t| now.duration_since(t) > Duration::from_secs(6)) {
+                    let retried = app
+                        .ring_retried
+                        .is_none_or(|t| now.duration_since(t) > Duration::from_secs(6));
+                    if retried {
+                        app.ring_retried = Some(now);
+                        if app.call_video_request {
+                            app.mesh.send_video_ring(peer);
+                        } else {
+                            app.mesh.send_ring(peer);
+                        }
+                    }
+                }
+            }
             let ring_expired = app
                 .ring_since
                 .is_some_and(|t| now.duration_since(t) > Duration::from_secs(30));
@@ -1735,6 +1757,15 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                 MeshEvent::PeerLeft { peer_id } => {
                     app.peers.remove(&peer_id);
                 }
+                MeshEvent::PeerOffline { peer_id } => {
+                    // Relay: пира нет. Если прямо сейчас звоним/он звонит нам —
+                    // быстрый фидбек вместо 30с ожидания (QUIC-коннект мёртв).
+                    if (app.calling == Some(peer_id) || app.incoming == Some(peer_id))
+                        && app.ring_since.is_some()
+                    {
+                        app.toast("пир оффлайн");
+                    }
+                }
                 MeshEvent::Voice { from } => {
                     if let Some(ps) = app.peers.get_mut(&from) {
                         ps.last_spoke = Some(Instant::now());
@@ -1746,11 +1777,22 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                 MeshEvent::RingVideo { from } => {
                     handle_incoming_ring(app, from, true);
                 }
-                MeshEvent::RingAck { from } => {
-                    // Ответ на наш звонок — соединяемся.
-                    if app.calling == Some(from) {
+                MeshEvent::RingAck { from, via_relay } => {
+                    // Дубликат ack (двойная доставка QUIC+relay): уже в звонке
+                    // с этим пиром — игнор, состояние не трогаем.
+                    if app.call == Some(from) {
+                        // уже соединены
+                    } else if app.calling == Some(from) {
                         app.calling = None;
                         app.ring_since = None;
+                        app.ring_retried = None;
+                        // Ack через relay-ветку при «мёртвых» QUIC-коннектах
+                        // (пиру froze/Doze, NAT выжег): чистим их, чтобы медиа
+                        // (голос/видео) шли через relay, а не в пустоту. Ack
+                        // через живой QUIC — коннекты оставляем, медиа по QUIC.
+                        if via_relay {
+                            app.mesh.drop_all_conns(from);
+                        }
                         *app.mesh.call.lock().unwrap() = Some(from);
                         app.call = Some(from);
                         app.call_started = Some(Instant::now());
@@ -1783,8 +1825,11 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                         let name = app.peer_name(from);
                         app.toast(format!("пропущенный звонок от {}", name));
                     } else if app.calling == Some(from) {
-                        // Пир отклонил/сбросил до ответа.
+                        // Пир отклонил/сбросил до ответа (или ушёл оффлайн —
+                        // mark_offline тоже шлёт RingEnd). Фидбек нужен.
+                        let name = app.peer_name(from);
                         app.finish_call("declined");
+                        app.toast(format!("{} отклонил звонок", name));
                     } else if app.call == Some(from) {
                         app.finish_call("answered");
                         let name = app.peer_name(from);

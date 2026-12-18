@@ -32,12 +32,17 @@ pub(crate) enum MeshEvent {
         profile: Option<Profile>,
     },
     PeerLeft { peer_id: PeerId },
+    /// Relay сказал «пир оффлайн», но QUIC-коннект к нему есть (возможно,
+    /// мёртвый). Тост при исходящем звонке — быстрый фидбек вместо 30с.
+    PeerOffline { peer_id: PeerId },
     Voice { from: PeerId },
     MicLevel(f32),
     /// Входящий звонок (Ring): рингтон + UI «Ответить/Отклонить».
     Ring { from: PeerId },
     /// Звонок принят (RingAck): обе стороны в режиме звонка.
-    RingAck { from: PeerId },
+    /// via_relay — ack пришёл через relay-ветку: QUIC-коннекты могли
+    /// «умереть» (Doze/NAT), медиа нужно вести через relay.
+    RingAck { from: PeerId, via_relay: bool },
     /// Звонок закончен/отклонён (RingEnd или пир отключился).
     RingEnd { from: PeerId },
     /// Входящий видеозвонок (VideoRing).
