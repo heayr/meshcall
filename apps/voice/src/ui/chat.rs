@@ -444,7 +444,18 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
     let mut feed_items: Vec<Element<'static, Message>> = Vec::new();
     let mut previous_date: Option<Date> = None;
 
-    for (idx, line) in chat_meta.lines.iter().enumerate() {
+    // Окно ленты: рендерим только хвост (до CHAT_HISTORY_MAX=300 строк вся
+    // колонка тяжела на слабом GPU — фриз скролла). «Загрузить ещё» сверху
+    // расширяет окно на 80; idx остаётся абсолютным (SelectLine/DeleteLine цела).
+    let total = chat_meta.lines.len();
+    let start = total.saturating_sub(app.chat_window);
+    if start > 0 {
+        feed_items.push(
+            center(text_button("Загрузить ещё", C_TEXT_SECONDARY, Message::MoreHistory, s)).into(),
+        );
+    }
+
+    for (idx, line) in chat_meta.lines.iter().enumerate().skip(start) {
         let (date, label) = message_date(line, now);
 
         if previous_date != Some(date) {

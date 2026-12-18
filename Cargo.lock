@@ -2727,6 +2727,7 @@ dependencies = [
  "cpal",
  "futures-util",
  "iced",
+ "iced_runtime",
  "iced_winit",
  "image",
  "jni",

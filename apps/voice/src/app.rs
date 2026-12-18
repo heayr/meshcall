@@ -207,6 +207,14 @@ pub(crate) struct App {
     pub(crate) ring_since: Option<Instant>,
     /// Тосты на экране: (текст, момент создания) — тухнут через 5с.
     pub(crate) toasts: Vec<(String, Instant)>,
+    /// Чаты изменены, chats.json не записан — Tick пишет в фоне (не UI-поток).
+    pub(crate) persist_dirty: bool,
+    /// Задача записи chats.json выполняется — вторую не запускаем.
+    pub(crate) persist_running: bool,
+    /// Момент последней записи chats.json — дебаунс 1с.
+    pub(crate) last_persist: Instant,
+    /// Сколько последних сообщений рендерить в ленте; «Загрузить ещё» +80.
+    pub(crate) chat_window: usize,
     /// Мьют микрофона до звонка — вернуть после завершения (без персиста).
     pub(crate) muted_before_call: Option<bool>,
     /// История звонков (calls.json), новые — первыми.
@@ -386,10 +394,9 @@ pub(crate) fn load_chats() -> (Vec<ChatMeta>, HashMap<u64, (bool, bool)>) {
     (chats, receipts)
 }
 
-/// Сохранить чаты на диск (chats.json): все, кроме System.
-pub(crate) fn persist_chats(app: &App) {
-    let saved: Vec<SavedChat> = app
-        .chats
+/// Снапшот чатов для записи (chats.json): все, кроме System.
+pub(crate) fn build_saved_chats(app: &App) -> Vec<SavedChat> {
+    app.chats
         .iter()
         .filter(|c| !matches!(c.id, ChatId::System))
         .filter_map(|c| {
@@ -422,7 +429,12 @@ pub(crate) fn persist_chats(app: &App) {
                 lines,
             })
         })
-        .collect();
+        .collect()
+}
+
+/// Сохранить чаты на диск (chats.json): все, кроме System.
+pub(crate) fn persist_chats(app: &App) {
+    let saved = build_saved_chats(app);
     if let Err(e) = save_chats_file(&saved) {
         tracing::warn!("chats.json: {e}");
     }
@@ -434,6 +446,10 @@ pub(crate) enum Message {
     Send,
     ToggleMic,
     Tick,
+    /// Фоновая запись chats.json завершена.
+    Persisted,
+    /// Показать ещё 80 исторических сообщений в ленте (окно).
+    MoreHistory,
     MeshEvent(MeshEvent),
     MicDevice(String),
     SpkDevice(String),
@@ -680,6 +696,10 @@ impl App {
             incoming: None,
             ring_since: None,
             toasts: Vec::new(),
+            persist_dirty: false,
+            persist_running: false,
+            last_persist: Instant::now(),
+            chat_window: 80,
             muted_before_call: None,
             call_log: load_calls_file(),
             call_outgoing: false,

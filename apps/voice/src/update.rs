@@ -32,7 +32,9 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
         app.focused_field = FocusedFieldKind::None;
     }
     if dirty {
-        persist_chats(app);
+        // Не пишем диск в UI-потоке (фриз скролла на SyncHistory/Ack):
+        // помечаем, Tick сбрасывает chats.json в фоне (Task).
+        app.persist_dirty = true;
     }
     task
 }
@@ -1346,6 +1348,14 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
         Message::CopyPeerId => {
             iced::clipboard::write(app.my_id.to_hex())
         }
+        Message::Persisted => {
+            app.persist_running = false;
+            iced::Task::none()
+        }
+        Message::MoreHistory => {
+            app.chat_window = app.chat_window.saturating_add(80);
+            iced::Task::none()
+        }
         Message::Tick => {
             let now = Instant::now();
             for ps in app.peers.values_mut() {
@@ -1357,7 +1367,10 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                     ps.last_spoke = None;
                 }
             }
-            app.mic_level *= 0.6;
+            // Не мутируем, когда уровень уже около нуля — безболтанный state.
+            if app.mic_level > 0.001 {
+                app.mic_level *= 0.6;
+            }
             // Тосты тухнут через 5с.
             app.toasts.retain(|(_, t)| now.duration_since(*t) < Duration::from_secs(5));
             // Входящий звонок авто-отменяется через 30с.
@@ -1376,6 +1389,31 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                     app.finish_call("no_answer");
                     app.toast("нет ответа — звонок отменён");
                 }
+            }
+            // Дебаунс-персист: chats.json пишем В ФОНЕ (Task), UI-поток не
+            // блокируем — иначе SyncHistory-страницы и каждый Ack фризят скролл.
+            if app.persist_dirty
+                && !app.persist_running
+                && now.duration_since(app.last_persist) >= Duration::from_secs(1)
+            {
+                app.persist_dirty = false;
+                app.persist_running = true;
+                app.last_persist = now;
+                let saved = build_saved_chats(app);
+                // blocking = thread::spawn: fs::write исполняется В ПОТОКЕ.
+                // Task::perform(async …) с sync-телом поллится синхронно на
+                // UI-потоке (iced_winit) → фриз при каждой грязной переписке.
+                return iced_runtime::task::blocking(move |mut sender| {
+                    // try_send: канал cap=1, единственный отправитель — без
+                    // SinkExt/await (send() вернёт необязатый future).
+                    let _ = sender.try_send(save_chats_file(&saved));
+                })
+                .map(|res| {
+                    if let Err(e) = res {
+                        tracing::warn!("chats.json: {e}");
+                    }
+                    Message::Persisted
+                });
             }
             iced::Task::none()
         }

@@ -37,7 +37,9 @@ pub(crate) fn subscription(_app: &App) -> iced::Subscription<Message> {
                 .chain(tokio_stream::iter(vec![insets_current()]))
                 .map(Message::InsetsChanged)
         }),
-        iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick),
+        // Тик раз в 500мс: чаще — полное view() (дорого на ленте),
+        // тосты/ринг-таймауты 500мс granularity — достаточно.
+        iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick),
         iced::event::listen_with(window_events),
         {
             use iced::keyboard::{Event as KeyboardEvent, Key, Modifiers, key::Named};

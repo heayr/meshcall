@@ -1121,6 +1121,7 @@ impl Widget<Message, Theme, Renderer> for TouchScroll<'_> {
                 state.offset = (state.offset + movement.y).clamp(0.0, max_offset);
                 state.fling = 0.0;
                 shell.capture_event();
+                shell.request_redraw();
             }
             Event::Window(window::Event::RedrawRequested(now)) => {
                 self.forward(
@@ -1338,7 +1339,11 @@ impl<'a> TouchScroll<'a> {
                 while state.samples.len() > 1 && state.samples[0].1 < cutoff {
                     state.samples.remove(0);
                 }
+                // Без request_redraw экран при drag не обновляется (offset
+                // меняется, но redraw ждёт чужого события → тик 500мс →
+                // скролл кустиками). Паттерн vendored scrollable.rs:780-782.
                 shell.capture_event();
+                shell.request_redraw();
             }
             touch::Event::FingerLifted { id, position } => {
                 if state.finger != Some(*id) {
