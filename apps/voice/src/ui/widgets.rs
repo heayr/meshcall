@@ -74,6 +74,12 @@ pub(crate) const ICON_VIDEO_OFF_WHITE: &[u8] = include_bytes!("../../../../asset
 pub(crate) const ICON_CALL_OUT: &[u8] = include_bytes!("../../../../assets/icons/call_out.svg");
 pub(crate) const ICON_CALL_IN: &[u8] = include_bytes!("../../../../assets/icons/call_in.svg");
 pub(crate) const ICON_CALL_MISSED: &[u8] = include_bytes!("../../../../assets/icons/call_missed.svg");
+// Галочки статуса своих сообщений: ✓ доставлено, ✓✓ прочитано.
+// Рендерятся как SVG (цвет вшит), а не текстовым глифом U+2713 — во вшитом
+// Fira Sans нет этого глифа, на ПК галочки не рисовались (Android рисует
+// системным шрифтом). SVG одинаков на десктопе и телефоне.
+pub(crate) const ICON_CHECK: &[u8] = include_bytes!("../../../../assets/icons/check.svg");
+pub(crate) const ICON_CHECK_READ: &[u8] = include_bytes!("../../../../assets/icons/check_read.svg");
 
 /// Кэш svg::Handle по указателю статического массива байтов.
 /// Свежий handle каждый кадр = новый id → рендерер ре-растеризует SVG → мерцание.

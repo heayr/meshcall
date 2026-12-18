@@ -141,20 +141,12 @@ pub(crate) fn chat_line(
     ];
     if mine {
         if let Some((delivered, read)) = receipt {
+            // Галочки — SVG (цвет вшит), а не глиф U+2713: во вшитом Fira Sans
+            // его нет, на ПК не рисовались. SVG одинаков на desктопе и телефоне.
             if read {
-                meta.push(
-                    text("✓✓")
-                        .size(px(10.5, s))
-                        .color(C_PRIMARY)
-                        .into(),
-                );
+                meta.push(icon(ICON_CHECK_READ, 12.0, s).into());
             } else if delivered {
-                meta.push(
-                    text("✓")
-                        .size(px(10.5, s))
-                        .color(Color::from_rgba(0.82, 0.91, 0.98, 0.80))
-                        .into(),
-                );
+                meta.push(icon(ICON_CHECK, 12.0, s).into());
             }
         }
     }
