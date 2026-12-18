@@ -111,20 +111,21 @@ fn merge_sync_entry(app: &mut App, entry: &SyncEntry) {
     // Ключ чата device-local: другое устройство аккаунта ключит личку с собой.
     // Если ключ указывает на наш собственный peer — переназначаем в чат с
     // отправителем (иначе born self-чат); отправитель не известен (старый
-    // блоб без `from`) — дропаем запись. Запись с другого устройства =
-    // входящая: отрисовка как у живого Chat (не «своё»).
-    let mut mine = entry.mine;
+    // блоб без `from`) — дропаем запись.
     if let ChatId::Dm(peer) = chat_id {
         if peer == app.my_id {
             match PeerId::from_hex(&entry.from) {
                 Some(from) if from != app.my_id => {
                     chat_id = ChatId::Dm(from);
-                    mine = false;
                 }
                 _ => return,
             }
         }
     }
+    // Своё vs чужое: entry.mine — флаг отправителя (он пушит true для своих).
+    // На получателях это входящее (false), но если from == наш peer — наше.
+    let from_self = PeerId::from_hex(&entry.from).map(|p| p == app.my_id).unwrap_or(false);
+    let mine = from_self;
     let idx = app.ensure_chat(chat_id);
     if let Some(id) = entry.msg_id {
         if app.chats[idx].lines.iter().any(|l| l.msg_id == Some(id)) {
@@ -1405,9 +1406,7 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                     // (тот же msg_id) — вторую строку не пушим. Ack всё равно
                     // шлём, иначе отправитель не увидит галочку доставки.
                     if app.chats[chat_idx].lines.iter().any(|l| l.msg_id == Some(id)) {
-                        if matches!(chat, ChatTag::Personal(_)) {
-                            app.mesh.send_ack(from, id);
-                        }
+                        app.mesh.send_ack(from, id);
                         return iced::Task::none();
                     }
                     // Входящие сообщения — через тот же контент-фильтр.
@@ -1502,12 +1501,18 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                         sent_unix: None,
                         msg_id: Some(id),
                     });
-                    // Личка: подтверждение доставки (одна галочка у отправителя);
+                    // Подтверждение доставки (одна галочка у отправителя);
                     // если чат открыт перед глазами — сразу и watermark прочтения.
-                    if matches!(chat, ChatTag::Personal(_)) {
-                        app.mesh.send_ack(from, id);
-                        if app.active_chat == chat_idx && app.screen == Screen::Chat {
-                            app.mesh.send_read(from, &ChatTag::Personal(from), id);
+                    // Для групп: ack шлём from (отправитель получит, если он онлайн).
+                    app.mesh.send_ack(from, id);
+                    if app.active_chat == chat_idx && app.screen == Screen::Chat {
+                        match &chat {
+                            ChatTag::Personal(p) => {
+                                app.mesh.send_read(from, &ChatTag::Personal(*p), id);
+                            }
+                            ChatTag::Group(g) => {
+                                app.mesh.send_read(from, &ChatTag::Group(g.clone()), id);
+                            }
                         }
                     }
                     trim_chat_at(app, chat_idx);
@@ -1522,20 +1527,27 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                 MeshEvent::ReadReceipt { from, chat, id } => {
                     // Watermark прочтения: всё наше в этом чате с msg_id <= id
                     // — доставлено и прочитано (две галочки).
-                    if let ChatTag::Personal(p) = &chat {
-                        if *p == app.my_id {
-                            let chat_idx = app.ensure_chat(ChatId::Dm(from));
-                            if let Some(c) = app.chats.get(chat_idx) {
-                                for line in &c.lines {
-                                    if let Some(mid) = line.msg_id.filter(|_| line.mine) {
-                                        if mid <= id {
-                                            let e = app
-                                                .receipts
-                                                .entry(mid)
-                                                .or_insert((false, false));
-                                            e.0 = true;
-                                            e.1 = true;
-                                        }
+                    let chat_idx = match &chat {
+                        ChatTag::Personal(p) if *p == app.my_id => {
+                            Some(app.ensure_chat(ChatId::Dm(from)))
+                        }
+                        ChatTag::Group(g) => app
+                            .chats
+                            .iter()
+                            .position(|c| c.id == ChatId::Group(g.clone())),
+                        _ => None,
+                    };
+                    if let Some(idx) = chat_idx {
+                        if let Some(c) = app.chats.get(idx) {
+                            for line in &c.lines {
+                                if let Some(mid) = line.msg_id.filter(|_| line.mine) {
+                                    if mid <= id {
+                                        let e = app
+                                            .receipts
+                                            .entry(mid)
+                                            .or_insert((false, false));
+                                        e.0 = true;
+                                        e.1 = true;
                                     }
                                 }
                             }
