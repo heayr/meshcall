@@ -21,6 +21,8 @@ PLATFORM="${PLATFORM:-26}"
 MIN_SDK="${MIN_SDK:-26}"
 TARGET_SDK="${TARGET_SDK:-35}"
 BUILD_TOOLS="${BUILD_TOOLS:-35.0.0}"
+VERSION="${VERSION:-0.1.0-alpha.2}"
+VERSION_CODE="${VERSION_CODE:-2}"
 CARGO_PROFILE="${CARGO_PROFILE:-release}"
 [ "${DEBUG:-0}" = "1" ] && CARGO_PROFILE=debug
 export ANDROID_HOME ANDROID_NDK_HOME JAVA_HOME
@@ -48,7 +50,7 @@ echo "== 2/5: aapt2 link (манифест + ресурсы: drawable/ic_launche
 "$AAPT2" link -I "$ANDROID_JAR" \
     --manifest android/AndroidManifest.xml \
     --min-sdk-version "$MIN_SDK" --target-sdk-version "$TARGET_SDK" \
-    --version-code 1 --version-name "0.1.0-alpha.1" \
+    --version-code "$VERSION_CODE" --version-name "$VERSION" \
     -o "$OUT/base.apk" "$OUT/res.zip"
 
 echo "== 3/6: classes.dex (MeshActivity.java — Java JNI-мост IME)"
@@ -83,7 +85,7 @@ if [ ! -f "$KS" ]; then
         -alias androiddebugkey -dname "CN=Android Debug,O=Android,C=US" \
         -keyalg RSA -keysize 2048 -validity 10000 >/dev/null
 fi
-APK="$OUT/meshcall-0.1.0-alpha.1-$ABI.apk"
+APK="$OUT/meshcall-$VERSION-$ABI.apk"
 "$APKSIGNER" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
     --ks-key-alias androiddebugkey --out "$APK" "$OUT/aligned.apk"
 
