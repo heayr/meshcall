@@ -27,10 +27,10 @@ fn frame_slot() -> &'static Mutex<Option<(u32, Vec<u8>)>> {
 }
 
 fn store_frame(jpeg: Vec<u8>) {
-    // Защита от мусора: валидный JPEG-кадр 640x480 весит десятки-сотни КБ.
-    // Верхняя граница согласована с VideoRx (network.rs) и sync-upload iced
-    // (RGBA < 2 МБ при 640x480 ≈ 1.23 МБ — остаётся запас).
-    if jpeg.len() < 4 || jpeg.len() > 800_000 || jpeg[0] != 0xFF || jpeg[1] != 0xD8 {
+    // Защита от мусора: валидный JPEG-кадр. Верхняя граница поднята под
+    // 1280x720 (q:v 4): типичный кадр 300–700 КБ, пик при движении — до ~1 МБ.
+    // Согласовано с VideoRx (network.rs) и resync-порогом read_mjpeg (1.5 МБ).
+    if jpeg.len() < 4 || jpeg.len() > 1_500_000 || jpeg[0] != 0xFF || jpeg[1] != 0xD8 {
         return;
     }
     CAMERA_FRAMES.fetch_add(1, Ordering::Relaxed);
@@ -318,13 +318,16 @@ mod desktop {
             dev.into(),
             "-an".into(),
             "-vf".into(),
-            "scale=640:480".into(),
+            // 720p с сохранением пропорций (без растяжения 4:3-камер): fit в
+            // 1280x720 +(letterbox). Чётные размеры обязательны для YUV/MJPEG.
+            "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,scale=trunc(iw/2)*2:trunc(ih/2)*2".into(),
             "-r".into(),
             fps.clone(),
             "-f".into(),
             "mjpeg".into(),
+            // q:v 1..31, меньше — лучше качество (было 6).
             "-q:v".into(),
-            "6".into(),
+            "4".into(),
             "pipe:1".into(),
         ]);
         let mut child = match Command::new("ffmpeg")
@@ -356,7 +359,7 @@ mod desktop {
         if let Some(stdout) = child.stdout.take() {
             tokio::spawn(read_mjpeg(stdout));
         }
-        tracing::info!("video: захват {dev} (mjpeg={mjpeg}, 640x480@{VIDEO_FPS})");
+        tracing::info!("video: захват {dev} (mjpeg={mjpeg}, 1280x720@{VIDEO_FPS})");
         Some(DesktopCam {
             child,
             dev: dev.to_string(),

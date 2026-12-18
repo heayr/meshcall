@@ -769,7 +769,9 @@ public class MeshActivity extends NativeActivity {
                 a.requestPermissions(new String[] { Manifest.permission.CAMERA }, 2);
                 return;
             }
-            startCameraOnUi(a, true, 640);
+            // Превью до 1280 по большей стороне — больше детализации до
+            // даунскейла в encodeVideoFrame (было 640).
+            startCameraOnUi(a, true, 1280);
         }
     }
 
@@ -1010,7 +1012,9 @@ public class MeshActivity extends NativeActivity {
         try {
             YuvImage yuv = new YuvImage(data, ImageFormat.NV21, w, h, null);
             ByteArrayOutputStream tmp = new ByteArrayOutputStream();
-            if (!yuv.compressToJpeg(new Rect(0, 0, w, h), 55, tmp)) {
+            // Промежуточное качество повышено (55→75): лучший источник для
+            // даунскейла, меньше артефактов после пережатия.
+            if (!yuv.compressToJpeg(new Rect(0, 0, w, h), 75, tmp)) {
                 return;
             }
             byte[] jpg = tmp.toByteArray();
@@ -1021,14 +1025,17 @@ public class MeshActivity extends NativeActivity {
             boolean swap = (rotation % 180) != 0;
             float srcW = swap ? src.getHeight() : src.getWidth();
             float srcH = swap ? src.getWidth() : src.getHeight();
-            float sx = 240f / srcW;
-            float sy = 320f / srcH;
+            // Целевое разрешение поднято 240x320 → 480x640 (то же 3:4, но
+            // 2x линейно / 4x пикселей) — заметно чётче картинка.
+            float sx = 480f / srcW;
+            float sy = 640f / srcH;
             Matrix m = new Matrix();
             m.postRotate(rotation);
             m.postScale(sx, sy);
             Bitmap out = Bitmap.createBitmap(src, 0, 0, src.getWidth(), src.getHeight(), m, true);
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            out.compress(Bitmap.CompressFormat.JPEG, 45, baos);
+            // Финальное качество 45 → 70 (было слишком «мыльным»).
+            out.compress(Bitmap.CompressFormat.JPEG, 70, baos);
             if (out != src) {
                 out.recycle();
             }
