@@ -155,6 +155,9 @@ pub enum RelayEvent {
     Denied { reason: String },
     /// Ответ на SyncFetch: записи истории после курсора (возможно пустой).
     SyncHistory { items: Vec<SyncItem> },
+    /// Fan-out истории: новое запись, запушенную одним устройством аккаунта —
+    /// сразу другим онлайн-устройствам (реалтайм-синхронизация чатов).
+    SyncPushed { items: Vec<SyncItem> },
     /// Код-приглашения сгенерирован (ответ на IssueInvite): `code` пуст при
     /// отказе, `reason` — текст отказа.
     InviteIssued { code: String, reason: Option<String> },

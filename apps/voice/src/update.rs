@@ -17,7 +17,10 @@ pub(crate) fn update(app: &mut App, msg: Message) -> iced::Task<Message> {
             | Message::DeleteChat
             | Message::MeshEvent(MeshEvent::Chat { .. })
             | Message::MeshEvent(MeshEvent::Deleted { .. })
+            | Message::MeshEvent(MeshEvent::Acked { .. })
+            | Message::MeshEvent(MeshEvent::ReadReceipt { .. })
             | Message::MeshEvent(MeshEvent::SyncHistory { .. })
+            | Message::MeshEvent(MeshEvent::SyncPushed { .. })
             // Отправка по кнопке «готово» на Android-клавиатуре.
             | Message::ImeEvent(crate::ime_bridge::ImeEvent::EditorAction(2 | 6 | 7))
     );
@@ -102,9 +105,26 @@ fn push_sync_ct(app: &App, entry: &SyncEntry) {
 /// Слить одну запись истории в чат (дедуп по msg_id внутри чата).
 /// Системный чат не сливается (у него нет ключа — в историю не пушится).
 fn merge_sync_entry(app: &mut App, entry: &SyncEntry) {
-    let Some(chat_id) = ChatId::from_key(&entry.chat_key) else {
+    let Some(mut chat_id) = ChatId::from_key(&entry.chat_key) else {
         return;
     };
+    // Ключ чата device-local: другое устройство аккаунта ключит личку с собой.
+    // Если ключ указывает на наш собственный peer — переназначаем в чат с
+    // отправителем (иначе born self-чат); отправитель не известен (старый
+    // блоб без `from`) — дропаем запись. Запись с другого устройства =
+    // входящая: отрисовка как у живого Chat (не «своё»).
+    let mut mine = entry.mine;
+    if let ChatId::Dm(peer) = chat_id {
+        if peer == app.my_id {
+            match PeerId::from_hex(&entry.from) {
+                Some(from) if from != app.my_id => {
+                    chat_id = ChatId::Dm(from);
+                    mine = false;
+                }
+                _ => return,
+            }
+        }
+    }
     let idx = app.ensure_chat(chat_id);
     if let Some(id) = entry.msg_id {
         if app.chats[idx].lines.iter().any(|l| l.msg_id == Some(id)) {
@@ -116,9 +136,9 @@ fn merge_sync_entry(app: &mut App, entry: &SyncEntry) {
         ts: unix_hhmm(entry.ts),
         system: false,
         text: entry.text.clone(),
-        mine: entry.mine,
+        mine,
         sent_at: None,
-        sent_unix: if entry.mine { Some(entry.ts) } else { None },
+        sent_unix: if mine { Some(entry.ts) } else { None },
         msg_id: entry.msg_id,
     });
     trim_chat_at(app, idx);
@@ -553,6 +573,7 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                                 msg_id: Some(msg_id),
                                 ts,
                                 mine: true,
+                                from: app.my_id.to_hex(),
                             },
                         );
                     }
@@ -703,8 +724,36 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
             save_device("myaddr.txt", Some(&a));
             iced::Task::none()
         }
+        Message::SelectLine(idx) => {
+            // Тап по пузырю — выделение сообщения (toggle). Верхние слои
+            // (меню ⋮, переименование) при выделении закрываются.
+            app.menu_open = false;
+            app.rename_open = false;
+            app.selected_line = if app.selected_line == Some(idx) {
+                None
+            } else if idx < app.chats[app.active_chat].lines.len() {
+                Some(idx)
+            } else {
+                None
+            };
+            iced::Task::none()
+        }
+        Message::CopySelected => match app
+            .selected_line
+            .and_then(|idx| app.chats[app.active_chat].lines.get(idx))
+            .map(|l| l.text.clone())
+        {
+            Some(t) => {
+                app.selected_line = None;
+                iced::clipboard::write(t)
+            }
+            None => iced::Task::none(),
+        },
         Message::DeleteLine(idx) => {
             // Своё сообщение молча удаляем у себя и шлём Delete всем пирам.
+            if app.selected_line == Some(idx) {
+                app.selected_line = None;
+            }
             if let Some(line) = app.chats[app.active_chat].lines.get(idx) {
                 if line.mine {
                     if let Some(id) = line.msg_id {
@@ -727,9 +776,11 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                 app.chats[idx].unread = 0;
                 app.screen = Screen::Chat;
                 app.menu_open = false;
+                app.selected_line = None;
                 app.qr_open = false;
                 app.qr_data = None;
                 app.invite = None;
+                app.mark_chat_read(idx);
             }
             iced::Task::none()
         }
@@ -817,6 +868,7 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                 app.chat_names.remove(&key);
                 save_chat_names(&app.chat_names);
                 app.menu_open = false;
+                app.selected_line = None;
             }
             iced::Task::none()
         }
@@ -912,7 +964,9 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
             // настройки → экран до их открытия). В корне (Чаты/Звонки/
             // Контакты) возвращаться некуда — сворачиваем приложение
             // (moveTaskToBack на Android). Drawer исключён из навигации.
-            if app.qr_open {
+            if app.selected_line.is_some() {
+                app.selected_line = None;
+            } else if app.qr_open {
                 app.qr_open = false;
             } else if app.menu_open {
                 app.menu_open = false;
@@ -1347,6 +1401,15 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                         // Личка кому-то третьему — не наше дело.
                         ChatTag::Personal(_) => return iced::Task::none(),
                     };
+                    // Дедуп: то же сообщение могло уже прийти sync-фан-аутом
+                    // (тот же msg_id) — вторую строку не пушим. Ack всё равно
+                    // шлём, иначе отправитель не увидит галочку доставки.
+                    if app.chats[chat_idx].lines.iter().any(|l| l.msg_id == Some(id)) {
+                        if matches!(chat, ChatTag::Personal(_)) {
+                            app.mesh.send_ack(from, id);
+                        }
+                        return iced::Task::none();
+                    }
                     // Входящие сообщения — через тот же контент-фильтр.
                     if let Some(hit) = illicit::check(&text) {
                         match hit.category {
@@ -1425,6 +1488,7 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                                 msg_id: Some(id),
                                 ts: now_unix(),
                                 mine: false,
+                                from: app.my_id.to_hex(),
                             },
                         );
                     }
@@ -1438,7 +1502,45 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                         sent_unix: None,
                         msg_id: Some(id),
                     });
+                    // Личка: подтверждение доставки (одна галочка у отправителя);
+                    // если чат открыт перед глазами — сразу и watermark прочтения.
+                    if matches!(chat, ChatTag::Personal(_)) {
+                        app.mesh.send_ack(from, id);
+                        if app.active_chat == chat_idx && app.screen == Screen::Chat {
+                            app.mesh.send_read(from, &ChatTag::Personal(from), id);
+                        }
+                    }
                     trim_chat_at(app, chat_idx);
+                }
+                MeshEvent::Acked { id } => {
+                    // Наше сообщение доставлено получателем — одна галочка.
+                    if app.receipts.len() > 8192 {
+                        app.receipts.clear();
+                    }
+                    app.receipts.entry(id).or_insert((false, false)).0 = true;
+                }
+                MeshEvent::ReadReceipt { from, chat, id } => {
+                    // Watermark прочтения: всё наше в этом чате с msg_id <= id
+                    // — доставлено и прочитано (две галочки).
+                    if let ChatTag::Personal(p) = &chat {
+                        if *p == app.my_id {
+                            let chat_idx = app.ensure_chat(ChatId::Dm(from));
+                            if let Some(c) = app.chats.get(chat_idx) {
+                                for line in &c.lines {
+                                    if let Some(mid) = line.msg_id.filter(|_| line.mine) {
+                                        if mid <= id {
+                                            let e = app
+                                                .receipts
+                                                .entry(mid)
+                                                .or_insert((false, false));
+                                            e.0 = true;
+                                            e.1 = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 MeshEvent::Deleted { from, chat, id } => {
                     // Пир удалил своё сообщение — выкинуть нашу копию по id.
@@ -1459,6 +1561,10 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                         app.chats[idx]
                             .lines
                             .retain(|l| l.msg_id != Some(id));
+                        // Индексы могли сдвинуться — выделение сбрасываем.
+                        if idx == app.active_chat {
+                            app.selected_line = None;
+                        }
                     }
                 }
                 MeshEvent::PeerJoined {
@@ -1742,6 +1848,18 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                 }
                 MeshEvent::Denied { reason } => {
                     app.toast(reason);
+                }
+                MeshEvent::SyncPushed { items } => {
+                    // Fan-out с другого устройства аккаунта: мержим (дедуп по
+                    // msg_id), курсор пагинации и SyncFetch не трогаем — иначе
+                    // прыжок seq пропустит ещё не выкачанные страницы.
+                    if let Some(key) = app.account_key {
+                        for item in &items {
+                            if let Some(entry) = decrypt_entry(&key, &item.ct) {
+                                merge_sync_entry(app, &entry);
+                            }
+                        }
+                    }
                 }
                 MeshEvent::SyncHistory { items } => {
                     if items.is_empty() {

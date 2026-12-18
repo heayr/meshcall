@@ -247,6 +247,11 @@ pub(crate) struct SavedLine {
     pub(crate) sent_unix: Option<u64>,
     /// Wire-id — для удаления и удалённого removal.
     pub(crate) msg_id: Option<u64>,
+    /// Квитанции своих сообщений: доставлено (Ack) / прочитано (Read).
+    #[serde(default)]
+    pub(crate) delivered: bool,
+    #[serde(default)]
+    pub(crate) read: bool,
 }
 
 /// Сохранённый чат: ключ (ChatId::key) -> unread + строки.

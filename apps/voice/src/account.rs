@@ -107,6 +107,9 @@ pub(crate) struct SyncEntry {
     pub(crate) ts: u64,
     /// Своё сообщение (для отрисовки справа).
     pub(crate) mine: bool,
+    /// Peer-id отправителя (hex): ключ чата device-local — на другом устройстве
+    /// аккаунта он может указывать на него самого; по `from` DM переназначается.
+    pub(crate) from: String,
 }
 
 fn put_str(out: &mut Vec<u8>, s: &str) {
@@ -143,6 +146,7 @@ pub(crate) fn encrypt_entry(key: &[u8; KEY_LEN], entry: &SyncEntry) -> Vec<u8> {
     }
     plain.extend_from_slice(&entry.ts.to_le_bytes());
     plain.push(if entry.mine { 1 } else { 0 });
+    put_str(&mut plain, &entry.from);
 
     let mut nonce = [0u8; NONCE_LEN];
     rand::rng().fill_bytes(&mut nonce);
@@ -175,16 +179,18 @@ pub(crate) fn decrypt_entry(key: &[u8; KEY_LEN], ct: &[u8]) -> Option<SyncEntry>
     let msg_id = match plain[pos] {
         0 => None,
         1 => {
-            if pos + 1 + 8 > plain.len() {
+            if pos + 9 > plain.len() {
                 return None;
             }
             Some(u64::from_le_bytes(
-                plain[pos + 1..pos + 1 + 8].try_into().ok()?,
+                plain[pos + 1..pos + 9].try_into().ok()?,
             ))
         }
         _ => return None,
     };
-    pos += 1;
+    // flag(1) + wire-id(8) — сдвиг на все 9 байт (было +1: ts/mine читались
+    // из байтов wire-id → мусорный ts и false у mine).
+    pos += 9;
     if pos + 8 > plain.len() {
         return None;
     }
@@ -194,7 +200,9 @@ pub(crate) fn decrypt_entry(key: &[u8; KEY_LEN], ct: &[u8]) -> Option<SyncEntry>
         return None;
     }
     let mine = plain[pos] == 1;
-    Some(SyncEntry { chat_key, who, text, msg_id, ts, mine })
+    // Старые блобы (без `from`) — поле пустое.
+    let from = take_str(&plain, &mut pos).unwrap_or_default();
+    Some(SyncEntry { chat_key, who, text, msg_id, ts, mine, from })
 }
 
 /// Unix-время как "HH:MM" (локально) — для слитой истории.

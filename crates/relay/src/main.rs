@@ -189,13 +189,17 @@ struct State {
 }
 
 impl State {
-    /// Поставить кадр на очередь offline-пиру. В очередь берём только текст и
-    /// удаление (Ring/звонки не храним). Лимиты: per-peer 64 msgs / 256 KiB,
-    /// TTL 7 суток; при переполнении дропаем старые, чтобы влезло новое.
+    /// Поставить кадр на очередь offline-пиру. В очередь берём текст, удаление
+    /// и квитанции доставки/прочтения (Ring/звонки не храним). Лимиты: per-peer
+    /// 64 msgs / 256 KiB, TTL 7 суток; при переполнении дропаем старые, чтобы
+    /// влезло новое.
     fn queue_for_offline(&mut self, target: PeerId, from: PeerId, frame: &[u8]) {
         let keep = matches!(
             decode(frame),
-            Ok(Wire::Chat { .. }) | Ok(Wire::Delete { .. })
+            Ok(Wire::Chat { .. })
+                | Ok(Wire::Delete { .. })
+                | Ok(Wire::Ack { .. })
+                | Ok(Wire::Read { .. })
         );
         if !keep {
             return;
@@ -1338,6 +1342,9 @@ fn handle_list_verify_requests(state: &Arc<Mutex<State>>, pid: PeerId) -> RelayE
 /// Пуш E2EE-истории: seq/ts назначает сервер; пустые и oversized ct скипаются;
 /// вытеснение старых при SYNC_MAX_ITEMS/SYNC_MAX_BYTES; только флаг dirty
 /// (периодический сейвер). Не привязанный пир — молчаливый дроп, без ответа.
+/// Новые записи сразу фан-аутятся другим онлайн-устройствам аккаунта
+/// (SyncPushed) — иначе устройство, онлайн в момент отправки, не увидит
+/// сообщение до следующего логина (SyncFetch).
 fn handle_sync_push(state: &Arc<Mutex<State>>, pid: PeerId, items: Vec<Vec<u8>>) {
     if items.is_empty() {
         return;
@@ -1351,13 +1358,16 @@ fn handle_sync_push(state: &Arc<Mutex<State>>, pid: PeerId, items: Vec<Vec<u8>>)
         return;
     };
     let now = now_secs();
+    let mut fresh: Vec<SyncItem> = Vec::new();
     for ct in items {
         if ct.is_empty() || ct.len() > mc_protocol::MAX_FRAME_LEN {
             continue;
         }
         let seq = account.seq;
         account.seq = seq.saturating_add(1);
-        account.items.push(SyncItem { seq, ts: now, ct });
+        let item = SyncItem { seq, ts: now, ct };
+        account.items.push(item.clone());
+        fresh.push(item);
     }
     let mut bytes: usize = account.items.iter().map(|i| i.ct.len()).sum();
     while account.items.len() > SYNC_MAX_ITEMS || bytes > SYNC_MAX_BYTES {
@@ -1368,6 +1378,25 @@ fn handle_sync_push(state: &Arc<Mutex<State>>, pid: PeerId, items: Vec<Vec<u8>>)
         account.items.remove(0);
     }
     st.accounts_dirty = true;
+    // Фан-аут другим онлайн-устройствам аккаунта (паттерн handle_set_nickname).
+    if !fresh.is_empty() {
+        let others: Vec<PeerId> = st
+            .online
+            .iter()
+            .filter(|(p, _)| **p != pid)
+            .filter(|(p, _)| st.peer_account.get(*p) == Some(&name))
+            .map(|(p, _)| *p)
+            .collect();
+        for p in others {
+            if let Some(c) = st.online.get(&p) {
+                if let Some(b) = encode_event(&RelayEvent::SyncPushed {
+                    items: fresh.clone(),
+                }) {
+                    let _ = c.tx.send(b);
+                }
+            }
+        }
+    }
 }
 
 /// Выбрать историю после курсора (страница: SYNC_PAGE_ITEMS записей /

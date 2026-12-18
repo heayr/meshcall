@@ -64,12 +64,16 @@ fn date_divider(label: String, s: f32) -> Element<'static, Message> {
     .into()
 }
 
-/// Строка сообщения. max_w — максимальная ширина пузыря в spec-px.
+/// Строка сообщения. max_w — максимальная ширина пузыря в spec-px;
+/// selected — сообщение выделено (тап по пузырю → панель действий);
+/// receipt — квитанции своих сообщений: (доставлено, прочитано) → ✓/✓✓.
 pub(crate) fn chat_line(
     line: &ChatLine,
     idx: usize,
     s: f32,
     max_w: f32,
+    selected: bool,
+    receipt: Option<(bool, bool)>,
 ) -> Element<'static, Message> {
     if line.system {
         let chip: Element<'static, Message> = container(
@@ -123,20 +127,42 @@ pub(crate) fn chat_line(
     );
 
     // Мета-время находится внутри пузыря, в нижней правой части.
+    // У своих — галочки статуса: ✓ доставлено, ✓✓ прочитано (акцентом).
+    let mut meta: Vec<Element<'static, Message>> = vec![
+        space::horizontal().into(),
+        text(ts)
+            .size(px(10.5, s))
+            .color(if mine {
+                Color::from_rgba(0.82, 0.91, 0.98, 0.80)
+            } else {
+                C_MUTED
+            })
+            .into(),
+    ];
+    if mine {
+        if let Some((delivered, read)) = receipt {
+            if read {
+                meta.push(
+                    text("✓✓")
+                        .size(px(10.5, s))
+                        .color(C_PRIMARY)
+                        .into(),
+                );
+            } else if delivered {
+                meta.push(
+                    text("✓")
+                        .size(px(10.5, s))
+                        .color(Color::from_rgba(0.82, 0.91, 0.98, 0.80))
+                        .into(),
+                );
+            }
+        }
+    }
     inner.push(
-        row![
-            space::horizontal(),
-            text(ts)
-                .size(px(10.5, s))
-                .color(if mine {
-                    Color::from_rgba(0.82, 0.91, 0.98, 0.80)
-                } else {
-                    C_MUTED
-                }),
-        ]
-        .width(Fill)
-        .align_y(Alignment::Center)
-        .into(),
+        Row::from_vec(meta)
+            .width(Fill)
+            .align_y(Alignment::Center)
+            .into(),
     );
 
     let radius = if mine {
@@ -149,44 +175,48 @@ pub(crate) fn chat_line(
     // раньше тут был C_MINE_TEXT (#081118) на тёмном фоне — текст не читался.
     let bubble_color = if mine { C_ACCENT_SOFT } else { C_SURFACE };
 
+    // Выделенное сообщение: подсветка фона + акцентная рамка.
     let bubble: Element<'static, Message> =
         container(Column::from_vec(inner).spacing(px(3.0, s)))
             .padding([8.0 * s, 13.0 * s])
             .max_width(px(max_w, s))
             .style(move |_theme: &Theme| container::Style {
-                background: Some(Background::Color(bubble_color)),
-                border: Border::default().rounded(radius),
+                background: Some(Background::Color(if selected {
+                    if mine {
+                        C_SURFACE_PRESSED
+                    } else {
+                        C_SURFACE_HOVER
+                    }
+                } else {
+                    bubble_color
+                })),
+                border: if selected {
+                    Border::default()
+                        .rounded(radius)
+                        .color(C_PRIMARY)
+                        .width(px(1.5, s))
+                } else {
+                    Border::default().rounded(radius)
+                },
                 ..Default::default()
             })
             .into();
 
-    let age_is_valid = line
-        .sent_at
-        .map(|sent| sent.elapsed() < Duration::from_secs(60))
-        .or_else(|| {
-            line.sent_unix
-                .map(|sent| now_unix().saturating_sub(sent) < 60)
+    // Тап по пузырю — выделить сообщение (панель «Копировать»/«Удалить»).
+    // Крестик удаления убран: удаление живёт в панели выделения (только свои,
+    // окно 60 секунд — то же правило, что было у крестика).
+    let bubble: Element<'static, Message> = button(bubble)
+        .style(move |_theme: &Theme, _status: button::Status| button::Style {
+            background: None,
+            text_color: C_TEXT,
+            border: Border::default(),
+            ..Default::default()
         })
-        .unwrap_or(false);
-
-    let can_delete = mine && line.msg_id.is_some() && age_is_valid;
+        .on_press(Message::SelectLine(idx))
+        .into();
 
     if mine {
-        let mut cells: Vec<Element<'static, Message>> = vec![
-            space::horizontal().into(),
-            bubble,
-        ];
-
-        if can_delete {
-            cells.push(icon_ghost_button(
-                ICON_CLOSE,
-                14.0,
-                Message::DeleteLine(idx),
-                s,
-            ));
-        }
-
-        Row::from_vec(cells)
+        row![space::horizontal(), bubble]
             .spacing(px(4.0, s))
             .align_y(Alignment::End)
             .width(Fill)
@@ -422,7 +452,14 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
             previous_date = Some(date);
         }
 
-        feed_items.push(chat_line(line, idx, s, max_w));
+        feed_items.push(chat_line(
+            line,
+            idx,
+            s,
+            max_w,
+            app.selected_line == Some(idx),
+            line.msg_id.and_then(|id| app.receipts.get(&id).copied()),
+        ));
     }
 
     let feed: Element<'_, Message> =
@@ -491,6 +528,11 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
     }
 
     body = body.push(feed);
+
+    // Панель действий выделенного сообщения — над композером.
+    if let Some(panel) = selection_panel(app, compact, s) {
+        body = body.push(panel);
+    }
 
     // Системный чат доступен только для чтения.
     if chat_id.has_qr() {
@@ -670,6 +712,74 @@ fn menu_overlay(s: f32) -> Element<'static, Message> {
     .align_x(iced::alignment::Horizontal::Right)
     .padding([8.0 * s, 16.0 * s])
     .into()
+}
+
+/// Плоская текстовая кнопка (панель выделения, меню).
+fn text_button(label: &str, color: Color, msg: Message, s: f32) -> Element<'static, Message> {
+    button(
+        text(label.to_string())
+            .size(px(13.0, s))
+            .color(color),
+    )
+    .padding([8.0 * s, 12.0 * s])
+    .style(move |_theme: &Theme, status: button::Status| button::Style {
+        background: match status {
+            button::Status::Hovered | button::Status::Pressed => {
+                Some(Background::Color(C_SURFACE_HOVER))
+            }
+            _ => None,
+        },
+        text_color: color,
+        border: Border::default().rounded(8.0 * s),
+        ..Default::default()
+    })
+    .on_press(msg)
+    .into()
+}
+
+/// Панель действий выделенного сообщения: «Копировать» — всегда,
+/// «Удалить» — только своё сообщение в окне 60 секунд (правило крестика),
+/// «Отмена» — снять выделение. None — ничего не выделено.
+fn selection_panel(app: &App, compact: bool, s: f32) -> Option<Element<'static, Message>> {
+    let idx = app.selected_line?;
+    let line = app.chats[app.active_chat].lines.get(idx)?;
+
+    let age_is_valid = line
+        .sent_at
+        .map(|sent| sent.elapsed() < Duration::from_secs(60))
+        .or_else(|| {
+            line.sent_unix
+                .map(|sent| now_unix().saturating_sub(sent) < 60)
+        })
+        .unwrap_or(false);
+
+    let mut cells: Vec<Element<'static, Message>> = vec![
+        space::horizontal().into(),
+        text_button("Копировать", C_TEXT_SECONDARY, Message::CopySelected, s),
+    ];
+    if line.mine && line.msg_id.is_some() && age_is_valid {
+        cells.push(text_button("Удалить", C_DANGER, Message::DeleteLine(idx), s));
+    }
+    cells.push(text_button("Отмена", C_MUTED, Message::SelectLine(idx), s));
+
+    Some(
+        container(
+            Row::from_vec(cells)
+                .spacing(px(8.0, s))
+                .align_y(Alignment::Center)
+                .width(Fill),
+        )
+        .padding([6.0 * s, if compact { 10.0 * s } else { 20.0 * s }])
+        .width(Fill)
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(C_CARD)),
+            border: Border::default()
+                .width(px(1.0, s))
+                .color(C_BORDER_SUBTLE),
+            ..Default::default()
+        })
+        .into(),
+    )
 }
 
 /// QR-панель приглашения.

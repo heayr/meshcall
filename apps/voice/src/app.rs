@@ -151,6 +151,12 @@ pub(crate) struct App {
     pub(crate) bottom_tab: usize,
     /// раскрыто подменю «⋯» в шапке чата
     pub(crate) menu_open: bool,
+    /// Выделенное сообщение в активном чате (тап по пузырю): панель
+    /// действий «Копировать»/«Удалить». None — ничего не выделено.
+    pub(crate) selected_line: Option<usize>,
+    /// Квитанции доставки своих личных сообщений: msg_id -> (доставлено,
+    /// прочитано). Рендер ✓/✓✓ в пузыре; персист в chats.json.
+    pub(crate) receipts: HashMap<u64, (bool, bool)>,
     /// QR-панель в текущем чате открыта
     pub(crate) qr_open: bool,
     /// Данные QR текущего чата (живут тут — widget borrows them)
@@ -331,23 +337,32 @@ pub(crate) fn save_chat_names(names: &HashMap<String, String>) {
     save_device("chatnames.txt", Some(&lines.join("\n")));
 }
 
-/// Загрузить чаты с диска (chats.json). System-чат всегда на индексе 0.
+/// Загрузить чаты с диска (chats.json) + квитанции своих сообщений
+/// (msg_id -> delivered/read). System-чат всегда на индексе 0.
 /// Битый/отсутствующий файл — просто пустой список (кроме System).
-pub(crate) fn load_chats() -> Vec<ChatMeta> {
+pub(crate) fn load_chats() -> (Vec<ChatMeta>, HashMap<u64, (bool, bool)>) {
     let mut chats = vec![ChatMeta {
         id: ChatId::System,
         lines: Vec::new(),
         unread: 0,
     }];
+    let mut receipts = HashMap::new();
     let saved = match load_chats_file() {
         Some(s) => s,
-        None => return chats,
+        None => return (chats, receipts),
     };
     for c in saved {
         let id = match ChatId::from_key(&c.key) {
             Some(id) => id,
             None => continue, // неизвестный ключ — пропускаем
         };
+        for l in &c.lines {
+            if l.mine && (l.delivered || l.read) {
+                if let Some(mid) = l.msg_id {
+                    receipts.insert(mid, (l.delivered, l.read));
+                }
+            }
+        }
         let lines = c
             .lines
             .iter()
@@ -368,7 +383,7 @@ pub(crate) fn load_chats() -> Vec<ChatMeta> {
             unread: c.unread,
         });
     }
-    chats
+    (chats, receipts)
 }
 
 /// Сохранить чаты на диск (chats.json): все, кроме System.
@@ -382,14 +397,23 @@ pub(crate) fn persist_chats(app: &App) {
             let lines = c
                 .lines
                 .iter()
-                .map(|l| SavedLine {
-                    who: l.who.clone(),
-                    ts: l.ts.clone(),
-                    system: l.system,
-                    text: l.text.clone(),
-                    mine: l.mine,
-                    sent_unix: l.sent_unix,
-                    msg_id: l.msg_id,
+                .map(|l| {
+                    let (delivered, read) = l
+                        .msg_id
+                        .and_then(|id| app.receipts.get(&id))
+                        .copied()
+                        .unwrap_or((false, false));
+                    SavedLine {
+                        who: l.who.clone(),
+                        ts: l.ts.clone(),
+                        system: l.system,
+                        text: l.text.clone(),
+                        mine: l.mine,
+                        sent_unix: l.sent_unix,
+                        msg_id: l.msg_id,
+                        delivered,
+                        read,
+                    }
                 })
                 .collect();
             Some(SavedChat {
@@ -435,6 +459,11 @@ pub(crate) enum Message {
     Back,
     /// Удалить своё сообщение (<60с): индекс строки в текущем чате.
     DeleteLine(usize),
+    /// Выделить сообщение (тап по пузырю): панель «Копировать»/«Удалить».
+    /// Повторный тап по тому же индексу — снять выделение.
+    SelectLine(usize),
+    /// Скопировать текст выделенного сообщения в буфер обмена.
+    CopySelected,
     /// Показ/скрытие QR-панели (QR + ссылка-приглашение) в текущем чате.
     ToggleQr,
     /// Скопировать ссылку-приглашение текущего чата.
@@ -619,6 +648,7 @@ impl App {
         let my_name = mesh.my_name.lock().unwrap().clone();
         let my_founder = mesh.is_me_founder();
         let my_muted = mesh.mute.load(Ordering::Relaxed);
+        let (chats, receipts) = load_chats();
         Self {
             my_id: mesh.my_id,
             my_name: my_name.clone(),
@@ -626,10 +656,12 @@ impl App {
             mesh,
             insets: insets_current(),
             peers: HashMap::new(),
-            chats: load_chats(),
+            chats,
+            receipts,
             active_chat: 0,
             bottom_tab: 0,
             menu_open: false,
+            selected_line: None,
             qr_open: false,
             qr_data: None,
             invite: None,
@@ -743,6 +775,26 @@ impl App {
         self.active_chat = i;
         self.chats[i].unread = 0;
         self.menu_open = false;
+        self.selected_line = None;
+        self.mark_chat_read(i);
+    }
+
+    /// Личка: отправить watermark прочтения (max msg_id входящих) — у
+    /// собеседника загорается вторая галочка. Группы/система — пропускаем.
+    pub(crate) fn mark_chat_read(&mut self, idx: usize) {
+        let peer = match self.chats.get(idx).map(|c| c.id.clone()) {
+            Some(ChatId::Dm(p)) => p,
+            _ => return,
+        };
+        let last = self.chats[idx]
+            .lines
+            .iter()
+            .filter(|l| !l.mine && !l.system)
+            .filter_map(|l| l.msg_id)
+            .max();
+        if let Some(id) = last {
+            self.mesh.send_read(peer, &ChatTag::Personal(peer), id);
+        }
     }
 
     /// Тост на экране (тухнет через 5с — чистит Tick).

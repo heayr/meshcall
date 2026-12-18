@@ -12,6 +12,10 @@ pub(crate) enum MeshEvent {
     Chat { from: PeerId, chat: ChatTag, text: String, id: u64 },
     /// Пир удалил своё сообщение (первая минута) — выкинуть копию.
     Deleted { from: PeerId, chat: ChatTag, id: u64 },
+    /// Наше личное сообщение дошло до получателя (Ack) — одна галочка.
+    Acked { id: u64 },
+    /// Пир прочитал до <id> в <chat> (watermark Read) — вторая галочка.
+    ReadReceipt { from: PeerId, chat: ChatTag, id: u64 },
     /// Пир — основатель: валидный vouche пришёл в Hello.
     FounderVouch { peer_id: PeerId },
     /// Ответ VPS на вход как основатель (FounderAuth): ok + текст для UI.
@@ -72,6 +76,10 @@ pub(crate) enum MeshEvent {
     Denied { reason: String },
     /// Страница E2EE-истории (шифртекст блобы; расшифровка на сайте UI).
     SyncHistory { items: Vec<mc_relay::SyncItem> },
+    /// Fan-out истории: запись, запушенную другим устройством аккаунта —
+    /// мержим, но курсор пагинации не трогаем (иначе прыжок seq пропустит
+    /// страницы, ещё не выкачанные этим устройством).
+    SyncPushed { items: Vec<mc_relay::SyncItem> },
     /// Код-приглашение сгенерирован (ответ на IssueInvite): пустой код —
     /// отказ, reason — текст отказа.
     InviteIssued { code: String, reason: Option<String> },

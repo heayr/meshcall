@@ -152,6 +152,51 @@ impl Mesh {
         }
     }
 
+    /// Ack личного сообщения: «твой Chat <id> дошёл до меня» — у отправителя
+    /// загорается одна галочка. Ветка: QUIC-соединение с пиром, иначе relay.
+    pub(crate) fn send_ack(&self, peer: PeerId, id: u64) {
+        let msg = encode(&Wire::Ack {
+            from: self.my_id,
+            id,
+        });
+        if let Some(list) = self.conns.lock().unwrap().get(&peer) {
+            let bytes = bytes::Bytes::from(msg.clone());
+            for conn in list {
+                let _ = conn.send_datagram(bytes.clone());
+            }
+            return;
+        }
+        if let Some(tx) = &self.relay_tx {
+            let _ = tx.try_send(RelayCtl::Data {
+                to: Some(peer),
+                frame: msg,
+            });
+        }
+    }
+
+    /// Watermark прочтения: «всё до <id> в чате <chat> просмотрено» — у
+    /// отправителя загорается вторая галочка. Ветка та же, что у ack.
+    pub(crate) fn send_read(&self, peer: PeerId, chat: &ChatTag, id: u64) {
+        let msg = encode(&Wire::Read {
+            from: self.my_id,
+            chat: chat.clone(),
+            id,
+        });
+        if let Some(list) = self.conns.lock().unwrap().get(&peer) {
+            let bytes = bytes::Bytes::from(msg.clone());
+            for conn in list {
+                let _ = conn.send_datagram(bytes.clone());
+            }
+            return;
+        }
+        if let Some(tx) = &self.relay_tx {
+            let _ = tx.try_send(RelayCtl::Data {
+                to: Some(peer),
+                frame: msg,
+            });
+        }
+    }
+
     /// Отправить сообщение одному пиру (звонок: Ring/RingAck/RingEnd).
     /// false — пир оффлайн (соединений нет и relay выключен).
     pub(crate) fn send_call_msg(&self, peer: PeerId, msg: &Wire) -> bool {
@@ -426,6 +471,18 @@ pub(crate) fn handle_delete(mesh: &Mesh, from: PeerId, chat: ChatTag, id: u64) {
     emit(MeshEvent::Deleted { from, chat, id });
 }
 
+/// Ack:our сообщение доставлено получателем (галочка у отправителя).
+pub(crate) fn handle_ack(mesh: &Mesh, _from: PeerId, id: u64) {
+    let _ = mesh;
+    emit(MeshEvent::Acked { id });
+}
+
+/// Read-watermark: пир прочитал до id в чате (вторая галочка у отправителя).
+pub(crate) fn handle_read(mesh: &Mesh, from: PeerId, chat: ChatTag, id: u64) {
+    let _ = mesh;
+    emit(MeshEvent::ReadReceipt { from, chat, id });
+}
+
 /// Vouch от основателя: проверяем подпись, сохраняем, рассылаем свежие hello.
 pub(crate) fn handle_vouch(mesh: &Mesh, v: FounderVouch) {
     if v.target == mesh.my_id && v.verify() {
@@ -620,6 +677,17 @@ pub(crate) async fn setup(args: Args) -> Result<Mesh> {
     // Канал найденных пиров: LAN-discovery и DHT пишут сюда, диалер читает.
     // Создаём ДО Mesh — mesh держит клин (dht_found_tx), чтобы канал жил вечно.
     let (found_tx, mut found_rx) = mpsc::channel::<DiscoveredPeer>(32);
+
+    // Seed MSG_ID от текущего времени (мс): два устройства и рестарт процесса
+    // не должны генерить одинаковые id — иначе дедуп handle_chat молча
+    // отбрасывает живые сообщения как «дубликаты» (баг синхронизации).
+    MSG_ID.store(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(1),
+        Ordering::Relaxed,
+    );
 
     let mut mesh = Mesh {
         conns: Arc::new(Mutex::new(HashMap::new())),
@@ -957,6 +1025,18 @@ pub(crate) fn spawn_reader(mesh: Mesh, conn: Arc<Connection>) {
                             continue; // чужой from — дроп
                         }
                         handle_delete(&mesh, from, chat, id);
+                    }
+                    Ok(Wire::Ack { from, id }) => {
+                        if Some(from) != peer_id {
+                            continue; // чужой from — дроп
+                        }
+                        handle_ack(&mesh, from, id);
+                    }
+                    Ok(Wire::Read { from, chat, id }) => {
+                        if Some(from) != peer_id {
+                            continue; // чужой from — дроп
+                        }
+                        handle_read(&mesh, from, chat, id);
                     }
                     Ok(Wire::Vouch { v }) => handle_vouch(&mesh, v),
                     Ok(Wire::Ring { from }) => {

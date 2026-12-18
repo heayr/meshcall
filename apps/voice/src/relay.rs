@@ -142,6 +142,9 @@ async fn session(
                     Ok(RelayEvent::SyncHistory { items }) => {
                         emit(MeshEvent::SyncHistory { items });
                     }
+                    Ok(RelayEvent::SyncPushed { items }) => {
+                        emit(MeshEvent::SyncPushed { items });
+                    }
                     Ok(RelayEvent::InviteIssued { code, reason }) => {
                         emit(MeshEvent::InviteIssued { code, reason });
                     }
@@ -233,6 +236,16 @@ async fn dispatch(
         Ok(Wire::Delete { from: f, chat, id }) => {
             if f == from {
                 handle_delete(mesh, from, chat, id);
+            }
+        }
+        Ok(Wire::Ack { from: f, id }) => {
+            if f == from {
+                handle_ack(mesh, from, id);
+            }
+        }
+        Ok(Wire::Read { from: f, chat, id }) => {
+            if f == from {
+                handle_read(mesh, from, chat, id);
             }
         }
         Ok(Wire::Vouch { v }) => handle_vouch(mesh, v),

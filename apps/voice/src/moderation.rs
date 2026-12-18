@@ -13,6 +13,10 @@ pub(crate) fn trim_chat_at(app: &mut App, idx: usize) {
     if let Some(c) = app.chats.get_mut(idx) {
         if c.lines.len() > CHAT_HISTORY_MAX {
             c.lines.drain(..c.lines.len() - CHAT_HISTORY_MAX);
+            // Индексы сдвинулись — выделение сбрасываем.
+            if idx == app.active_chat {
+                app.selected_line = None;
+            }
         }
     }
 }
