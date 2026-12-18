@@ -21,8 +21,8 @@ PLATFORM="${PLATFORM:-26}"
 MIN_SDK="${MIN_SDK:-26}"
 TARGET_SDK="${TARGET_SDK:-35}"
 BUILD_TOOLS="${BUILD_TOOLS:-35.0.0}"
-VERSION="${VERSION:-0.1.0-alpha.3}"
-VERSION_CODE="${VERSION_CODE:-3}"
+VERSION="${VERSION:-0.1.0-alpha.4}"
+VERSION_CODE="${VERSION_CODE:-4}"
 CARGO_PROFILE="${CARGO_PROFILE:-release}"
 [ "${DEBUG:-0}" = "1" ] && CARGO_PROFILE=debug
 export ANDROID_HOME ANDROID_NDK_HOME JAVA_HOME
@@ -89,4 +89,10 @@ APK="$OUT/meshcall-$VERSION-$ABI.apk"
 "$APKSIGNER" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
     --ks-key-alias androiddebugkey --out "$APK" "$OUT/aligned.apk"
 
+# Итоговый APK — в installers/ (корень репо, в .gitignore): единое место установщиков.
+# (cwd скрипта = корень репо, строка cd выше)
+mkdir -p installers
+cp -f "$APK" "installers/meshcall-$VERSION-$ABI.apk"
+
 "$APKSIGNER" verify "$APK" >/dev/null && echo "OK: $APK ($(du -h "$APK" | cut -f1))"
+echo "Установщик: installers/meshcall-$VERSION-$ABI.apk"

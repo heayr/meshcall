@@ -834,6 +834,14 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                 *app.mesh.incoming.lock().unwrap() = None; // рингтон утихнет
                 *app.mesh.call.lock().unwrap() = Some(peer);
                 if app.mesh.send_ring_ack(peer) {
+                    // Звонки строго через relay: рвём LAN QUIC-коннект к
+                    // звонящему, чтобы медиа шли relay-веткой — симметрично
+                    // стороне звонящего (RingAck через relay дропает коннекты).
+                    // При --no-relay (relay_tx = None) коннект единственный —
+                    // не трогаем, звонок идёт по QUIC.
+                    if app.mesh.relay_tx.is_some() {
+                        app.mesh.drop_all_conns(peer);
+                    }
                     app.incoming = None;
                     app.call = Some(peer);
                     app.call_started = Some(Instant::now());
@@ -1786,11 +1794,12 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                         app.calling = None;
                         app.ring_since = None;
                         app.ring_retried = None;
-                        // Ack через relay-ветку при «мёртвых» QUIC-коннектах
-                        // (пиру froze/Doze, NAT выжег): чистим их, чтобы медиа
-                        // (голос/видео) шли через relay, а не в пустоту. Ack
-                        // через живой QUIC — коннекты оставляем, медиа по QUIC.
-                        if via_relay {
+                        // Звонки строго через relay: при включённом relay
+                        // коннект дропается НЕЗАВИСИМО от пути ack. Иначе старый
+                        // пир (alpha.3) шлёт ack и по QUIC, и по relay — QUIC-ветка
+                        // приходит первой, дедуп гасит relay-ветку, и звонок
+                        // уползает обратно на LAN QUIC.
+                        if via_relay || app.mesh.relay_tx.is_some() {
                             app.mesh.drop_all_conns(from);
                         }
                         *app.mesh.call.lock().unwrap() = Some(from);

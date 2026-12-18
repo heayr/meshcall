@@ -201,12 +201,17 @@ impl Mesh {
     }
 
     /// Отправить сообщение одному пиру (звонок: Ring/RingAck/RingEnd).
-    /// Двойная доставка: QUIC (best-effort) + relay. QUIC-коннект может быть
-    /// «мёртвым» (пиру froze/Doze, NAT выжег) — датagrams туда исчезают
-    /// молча, без ошибки; relay-ветка надёжный фолбэк. Дубликаты на приёме
-    /// гасят хендлеры звонка (dedup по состоянию).
-    /// false — пир оффлайн (QUIC мёртв/нет и relay выключен).
+    /// Звонки строго через relay (решение 18.12): LAN-прямой путь выключен —
+    /// QUIC-датagram на «мёртвой» сессии (Doze/NAT) исчезает молча, а LAN-звонок
+    /// прячет интернет-путь. QUIC — только фолбэк, когда relay выключен
+    /// (--no-relay). Дедуп на приёме сохранён (на случай stray-дублей).
+    /// false — пир оффлайн (нет relay и нет живого QUIC-коннекта).
     pub(crate) fn send_call_msg(&self, peer: PeerId, msg: &Wire) -> bool {
+        // Relay включён — звонок строго через relay, без QUIC-ветки.
+        if self.relay_tx.is_some() {
+            return self.relay_call_msg(peer, msg);
+        }
+        // Relay выключен (--no-relay) — единственный путь QUIC (best-effort).
         let mut quic_ok = false;
         {
             let conns = self.conns.lock().unwrap();
@@ -220,9 +225,7 @@ impl Mesh {
                 }
             }
         }
-        // Дубль через relay: живёт даже при мёртвых QUIC-коннектах.
-        let relay_queued = self.relay_call_msg(peer, msg);
-        quic_ok || relay_queued
+        quic_ok
     }
 
     /// Звонковый Wire через relay; false если relay выключен.
