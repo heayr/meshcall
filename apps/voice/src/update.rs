@@ -110,6 +110,11 @@ fn merge_sync_entry(app: &mut App, entry: &SyncEntry) {
     let Some(mut chat_id) = ChatId::from_key(&entry.chat_key) else {
         return;
     };
+    // Адресована ли запись мне: исходный ключ лички указывает на мой peer —
+    // отправитель ключил личку «со мной», значит я получатель (store-and-
+    // forward / fan-out входящего). Ловим ДО переназначения: после него
+    // chat_id — уже чат с отправителем. Нужно для ack-подтверждения доставки.
+    let addressed_to_me = matches!(chat_id, ChatId::Dm(p) if p == app.my_id);
     // Ключ чата device-local: другое устройство аккаунта ключит личку с собой.
     // Если ключ указывает на наш собственный peer — переназначаем в чат с
     // отправителем (иначе born self-чат); отправитель не известен (старый
@@ -145,6 +150,14 @@ fn merge_sync_entry(app: &mut App, entry: &SyncEntry) {
         msg_id: entry.msg_id,
     });
     trim_chat_at(app, idx);
+    // Входящее адресованное мне — подтверждаем доставку отправителю (одна
+    // галочка у него). После переназначения chat_id — чат с отправителем,
+    // entry.from — его peer-id. Свои (mine) и чужие не-мне не ack-аем.
+    if !mine && addressed_to_me {
+        if let (Some(from), Some(id)) = (PeerId::from_hex(&entry.from), entry.msg_id) {
+            app.mesh.send_ack(from, id);
+        }
+    }
 }
 
 /// Начать исходящий звонок (голос или видео): Ring/VideoRing + ожидание ответа.
@@ -1545,8 +1558,13 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                     app.mesh.send_ack(from, id);
                     if app.active_chat == chat_idx && app.screen == Screen::Chat {
                         match &chat {
-                            ChatTag::Personal(p) => {
-                                app.mesh.send_read(from, &ChatTag::Personal(*p), id);
+                            ChatTag::Personal(_) => {
+                                // Тег прочтения — id отправителя: отправитель
+                                // матчит Personal(my_id) (как mark_chat_read).
+                                // Здесь `*p` был бы наш собственный peer-id —
+                                // отправитель его не сматчил бы, и ✓✓ не
+                                // загорелась бы никогда.
+                                app.mesh.send_read(from, &ChatTag::Personal(from), id);
                             }
                             ChatTag::Group(g) => {
                                 app.mesh.send_read(from, &ChatTag::Group(g.clone()), id);
