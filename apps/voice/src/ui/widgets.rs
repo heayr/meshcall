@@ -1431,9 +1431,10 @@ impl<'a> TouchScroll<'a> {
             state.fling = 0.0;
             state.last_tick = None;
         } else {
-            shell.request_redraw_at(window::RedrawRequest::At(
-                now + std::time::Duration::from_millis(16),
-            ));
+            // Следующий кадр (vsync-синхронно), как vendored scrollable.rs:
+            // At(now+16ms) жёстко резал fling до ~60fps на 120Гц экране и
+            // просыпался не по границе кадра → дёрганье.
+            shell.request_redraw();
         }
     }
 }
