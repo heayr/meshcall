@@ -7,7 +7,7 @@ use super::widgets::*;
 use super::shell::{ime_inset, top_inset};
 
 use iced::widget::{
-    button, center, column, container, qr_code, row, scrollable, space, text,
+    button, center, column, container, qr_code, row, space, text,
     text_input, Column, Row,
 };
 use iced::{
@@ -494,13 +494,11 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
             .height(Fill)
             .into()
         } else {
-            let chat = scrollable(
+            let chat = TouchScroll::new(
                 Column::from_vec(feed_items)
                     .spacing(px(10.0, s))
                     .width(Fill),
             )
-            .width(Fill)
-            .height(Fill)
             .anchor_bottom();
 
             container(chat)

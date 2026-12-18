@@ -6,13 +6,18 @@ use iced::widget::{
     button, center, container, rule, space, svg, text, toggler, Svg,
 };
 use iced::widget::image::Handle;
-use iced::advanced::widget::{Operation, Tree};
-use iced::advanced::{layout, mouse, overlay, renderer, Clipboard, Layout, Shell, Widget};
+use iced::advanced::widget::{tree, Operation, Tree};
+use iced::advanced::{
+    layout, mouse, overlay, renderer, Clipboard, InputMethod, Layout, Shell, Widget,
+};
+use iced::advanced::Renderer as _; // trait-методы with_layer/with_translation
 use iced::event::Event;
 use iced::touch;
+use iced::window;
+use iced::time::Instant;
 use iced::{
-    Background, Border, Color, Element, Fill, Length, Pixels, Rectangle, Renderer, Size, Theme,
-    Vector,
+    Background, Border, Color, Element, Fill, Length, Pixels, Point, Rectangle, Renderer, Size,
+    Theme, Vector,
 };
 use std::sync::{Mutex, OnceLock};
 
@@ -952,4 +957,478 @@ pub(crate) fn solid_round_button(
         })
         .on_press(msg)
         .into()
+}
+
+// ---------------------------------------------------------------------------
+// TouchScroll: вертикальный скролл с арбитражем тап/скролл, инерцией (fling)
+// и опциональным sticky-bottom для чата. Заменяет iced `scrollable` на
+// touch-путях: vendored scrollable не гасит Press кнопки после скролла и
+// не имеет инерции.
+// ---------------------------------------------------------------------------
+
+const DRAG_THRESHOLD: f32 = 8.0;
+const MIN_FLING: f32 = 35.0;
+const MAX_FLING: f32 = 6000.0;
+const VELOCITY_WINDOW_MS: u128 = 120;
+const FRICTION: f32 = 4.0;
+const FLING_STOP: f32 = 20.0;
+
+/// Gesture-состояние в Tree (tag/state переопределены).
+#[derive(Default)]
+pub(crate) struct TouchScrollState {
+    offset: f32,
+    finger: Option<touch::Finger>,
+    press_at: Option<Point>,
+    last_pos: Option<Point>,
+    samples: Vec<(Point, Instant)>,
+    scrolling: bool,
+    fling: f32,
+    last_tick: Option<Instant>,
+    anchored: bool,
+    prev_content_h: f32,
+    was_at_bottom: bool,
+    ime_before_press: bool,
+}
+
+pub(crate) struct TouchScroll<'a> {
+    content: Element<'a, Message>,
+    sticky_bottom: bool,
+}
+
+impl<'a> TouchScroll<'a> {
+    pub(crate) fn new(content: impl Into<Element<'a, Message>>) -> Self {
+        Self { content: content.into(), sticky_bottom: false }
+    }
+
+    /// Семантика чата: старт с низа и следование за новым контентом.
+    pub(crate) fn anchor_bottom(mut self) -> Self {
+        self.sticky_bottom = true;
+        self
+    }
+}
+
+impl<'a> From<TouchScroll<'a>> for Element<'a, Message> {
+    fn from(w: TouchScroll<'a>) -> Self {
+        Element::new(w)
+    }
+}
+
+impl Widget<Message, Theme, Renderer> for TouchScroll<'_> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<TouchScrollState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(TouchScrollState::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Fill, Fill)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let child_limits = layout::Limits::with_compression(
+            limits.min(),
+            Size::new(limits.max().width, f32::INFINITY),
+            Size::new(false, true),
+        );
+        let child = self.content.as_widget_mut().layout(
+            &mut tree.children[0],
+            renderer,
+            &child_limits,
+        );
+        layout::Node::with_children(limits.max(), vec![child])
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content.as_widget_mut().operate(
+            &mut tree.children[0],
+            layout.children().next().unwrap(),
+            renderer,
+            operation,
+        );
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let content_layout = layout.children().next().unwrap();
+        let content_h = content_layout.bounds().height;
+        let max_offset = (content_h - bounds.height).max(0.0);
+        let state = tree.state.downcast_mut::<TouchScrollState>();
+
+        // Sticky-bottom (чат): первичный якорь + следование за ростом контента.
+        if self.sticky_bottom {
+            if !state.anchored && content_h > 0.0 {
+                state.offset = max_offset;
+                state.anchored = true;
+                state.was_at_bottom = true;
+            } else if state.was_at_bottom && content_h > state.prev_content_h {
+                state.offset = max_offset;
+                state.fling = 0.0;
+            }
+            state.prev_content_h = content_h;
+            if state.offset >= max_offset - 1.0 {
+                state.was_at_bottom = true;
+            } else if state.offset <= max_offset - 24.0 {
+                state.was_at_bottom = false;
+            }
+        }
+
+        match event {
+            Event::Touch(t) => {
+                self.touch(
+                    t, state, &mut tree.children[0], content_layout, bounds,
+                    max_offset, cursor, renderer, clipboard, shell,
+                );
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                if !cursor.is_over(bounds) {
+                    return;
+                }
+                let movement = match *delta {
+                    mouse::ScrollDelta::Lines { x, y } => -Vector::new(x, y) * 60.0,
+                    mouse::ScrollDelta::Pixels { x, y } => -Vector::new(x, y),
+                };
+                state.offset = (state.offset + movement.y).clamp(0.0, max_offset);
+                state.fling = 0.0;
+                shell.capture_event();
+            }
+            Event::Window(window::Event::RedrawRequested(now)) => {
+                self.forward(
+                    state.offset, &mut tree.children[0], event, content_layout,
+                    bounds, cursor, renderer, clipboard, shell,
+                );
+                self.fling_tick(state, *now, shell, max_offset);
+            }
+            _ => {
+                self.forward(
+                    state.offset, &mut tree.children[0], event, content_layout,
+                    bounds, cursor, renderer, clipboard, shell,
+                );
+            }
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout.children().next().unwrap(),
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let content_layout = layout.children().next().unwrap();
+        let content_h = content_layout.bounds().height;
+        let max_offset = (content_h - bounds.height).max(0.0);
+        let state = tree.state.downcast_ref::<TouchScrollState>();
+        let offset = state.offset.clamp(0.0, max_offset);
+
+        // Контент через layer+translation (паттерн vendored scrollable).
+        renderer.with_layer(bounds, |renderer| {
+            renderer.with_translation(Vector::new(0.0, -offset), |renderer| {
+                self.content.as_widget().draw(
+                    &tree.children[0],
+                    renderer,
+                    theme,
+                    style,
+                    content_layout,
+                    cursor,
+                    &Rectangle {
+                        x: bounds.x,
+                        y: bounds.y + offset,
+                        width: bounds.width,
+                        height: bounds.height,
+                    },
+                );
+            });
+        });
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout.children().next().unwrap(),
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+impl<'a> TouchScroll<'a> {
+    /// Forward событиё ребёнку с translated-курсором/viewport + IME-фикс
+    /// (паттерн scrollable.rs:786-824: ребёнку идёт child-layout, viewport —
+    /// parent-bounds со смещением).
+    fn forward(
+        &mut self,
+        offset: f32,
+        child: &mut Tree,
+        event: &Event,
+        content_layout: Layout<'_>,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let translation = Vector::new(0.0, offset);
+        let translated_cursor = match cursor {
+            mouse::Cursor::Available(pos) => mouse::Cursor::Available(pos + translation),
+            mouse::Cursor::Levitating(pos) => mouse::Cursor::Levitating(pos + translation),
+            mouse::Cursor::Unavailable => mouse::Cursor::Unavailable,
+        };
+        let had_input_method = shell.input_method().is_enabled();
+        self.content.as_widget_mut().update(
+            child,
+            event,
+            content_layout,
+            translated_cursor,
+            renderer,
+            clipboard,
+            shell,
+            &Rectangle {
+                x: bounds.x,
+                y: bounds.y + offset,
+                width: bounds.width,
+                height: bounds.height,
+            },
+        );
+        if !had_input_method
+            && let InputMethod::Enabled { cursor, .. } = shell.input_method_mut()
+        {
+            *cursor = *cursor - translation;
+        }
+    }
+
+    fn touch(
+        &mut self,
+        t: &touch::Event,
+        state: &mut TouchScrollState,
+        child: &mut Tree,
+        content_layout: Layout<'_>,
+        bounds: Rectangle,
+        max_offset: f32,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let now = Instant::now();
+        match t {
+            touch::Event::FingerPressed { id, position } => {
+                if state.finger.is_some() {
+                    // Второй палец при активном жесте — игнорировать (баг №3).
+                    shell.capture_event();
+                    return;
+                }
+                state.finger = Some(*id);
+                state.press_at = Some(*position);
+                state.last_pos = Some(*position);
+                state.samples.clear();
+                state.samples.push((*position, now));
+                state.scrolling = false;
+                state.fling = 0.0;
+                state.ime_before_press = shell.input_method().is_enabled();
+                self.forward(
+                    state.offset, child,
+                    &Event::Touch(touch::Event::FingerPressed { id: *id, position: *position }),
+                    content_layout, bounds, cursor, renderer, clipboard, shell,
+                );
+            }
+            touch::Event::FingerMoved { id, position } => {
+                if state.finger != Some(*id) {
+                    return;
+                }
+                if !state.scrolling {
+                    if let Some(p) = state.press_at
+                        && p.distance(*position) > DRAG_THRESHOLD
+                    {
+                        // Порог превышён: старт скролла. Синтетический Lost
+                        // детям — сбрасывает button::is_pressed и
+                        // text_input::is_dragging; жест кастурим дальше.
+                        state.scrolling = true;
+                        self.forward(
+                            state.offset, child,
+                            &Event::Touch(touch::Event::FingerLost { id: *id, position: *position }),
+                            content_layout, bounds, cursor, renderer, clipboard, shell,
+                        );
+                        // Press мог сфокусировать поле и открыть клавиатуру —
+                        // если до press'а IME был выключен, закрываем его обратно.
+                        if !state.ime_before_press
+                            && matches!(shell.input_method(), InputMethod::Enabled { .. })
+                        {
+                            *shell.input_method_mut() = InputMethod::Disabled;
+                            shell.request_redraw();
+                        }
+                        shell.capture_event();
+                        return;
+                    }
+                    // Ниже порога — форвардим движение ребёнку (тап-путь).
+                    self.forward(
+                        state.offset, child,
+                        &Event::Touch(touch::Event::FingerMoved { id: *id, position: *position }),
+                        content_layout, bounds, cursor, renderer, clipboard, shell,
+                    );
+                    return;
+                }
+                // Скроллим: прямое применение delta + трек samples для fling.
+                if let Some(prev) = state.last_pos {
+                    let delta = prev - *position; // Vector; палец вверх → offset↑
+                    state.offset = (state.offset + delta.y).clamp(0.0, max_offset);
+                }
+                state.last_pos = Some(*position);
+                state.samples.push((*position, now));
+                let cutoff = now - std::time::Duration::from_millis(VELOCITY_WINDOW_MS as u64);
+                while state.samples.len() > 1 && state.samples[0].1 < cutoff {
+                    state.samples.remove(0);
+                }
+                shell.capture_event();
+            }
+            touch::Event::FingerLifted { id, position } => {
+                if state.finger != Some(*id) {
+                    return;
+                }
+                state.finger = None;
+                state.press_at = None;
+                state.last_pos = None;
+                if state.scrolling {
+                    state.fling = self.lift_velocity(state, *position, now);
+                    state.scrolling = false;
+                    shell.capture_event();
+                } else {
+                    // Тап: ребёнок сам обработал Press/Moved/Lifted.
+                    self.forward(
+                        state.offset, child,
+                        &Event::Touch(touch::Event::FingerLifted { id: *id, position: *position }),
+                        content_layout, bounds, cursor, renderer, clipboard, shell,
+                    );
+                }
+            }
+            touch::Event::FingerLost { id, .. } => {
+                if state.finger != Some(*id) {
+                    return;
+                }
+                state.finger = None;
+                state.press_at = None;
+                state.last_pos = None;
+                state.scrolling = false;
+                state.fling = 0.0;
+                shell.capture_event();
+            }
+        }
+    }
+
+    /// Скорость на lift из свежих сэмплов (баг №1: протухший сэмпл →
+    /// приложить текущую позицию).
+    fn lift_velocity(&self, state: &TouchScrollState, pos: Point, now: Instant) -> f32 {
+        let mut samples = state.samples.clone();
+        if samples.is_empty()
+            || (now - samples.last().unwrap().1).as_millis() > VELOCITY_WINDOW_MS
+        {
+            samples.push((pos, now));
+        }
+        if samples.len() < 2 {
+            return 0.0;
+        }
+        let first = samples.first().unwrap();
+        let last = samples.last().unwrap();
+        let dt = (last.1 - first.1).as_secs_f32();
+        if dt <= 0.0 {
+            return 0.0;
+        }
+        let screen_v = (last.0 - first.0) / dt;
+        let v = -screen_v.y; // offset-скорость: палец вверх → offset↑
+        if v.abs() < MIN_FLING {
+            return 0.0;
+        }
+        v.clamp(-MAX_FLING, MAX_FLING)
+    }
+
+    /// Тик инерции на RedrawRequested: интеграция + экспоненциальное трение.
+    fn fling_tick(
+        &self,
+        state: &mut TouchScrollState,
+        now: Instant,
+        shell: &mut Shell<'_, Message>,
+        max_offset: f32,
+    ) {
+        if state.fling == 0.0 {
+            state.last_tick = None;
+            return;
+        }
+        let dt = state
+            .last_tick
+            .map(|t| (now - t).as_secs_f32())
+            .unwrap_or(0.016);
+        state.last_tick = Some(now);
+        state.offset = (state.offset + state.fling * dt).clamp(0.0, max_offset);
+        state.fling *= (-FRICTION * dt).exp();
+        if state.fling.abs() < FLING_STOP
+            || state.offset >= max_offset
+            || state.offset <= 0.0
+        {
+            state.fling = 0.0;
+            state.last_tick = None;
+        } else {
+            shell.request_redraw_at(window::RedrawRequest::At(
+                now + std::time::Duration::from_millis(16),
+            ));
+        }
+    }
 }

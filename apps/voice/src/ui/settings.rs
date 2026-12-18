@@ -8,7 +8,7 @@ use super::theme::*;
 use super::widgets::*;
 use super::shell::ime_inset;
 use iced::widget::{
-    column, container, pick_list, qr_code, row, scrollable, slider, space, text, text_input, Column, Row,
+    column, container, pick_list, qr_code, row, slider, space, text, text_input, Column, Row,
 };
 use iced::{Alignment, Background, Border, Color, Element, Fill, Padding, Theme};
 
@@ -984,7 +984,7 @@ pub(crate) fn settings_screen(app: &App, s: f32) -> Element<'_, Message> {
     .width(Fill)
     .align_x(iced::alignment::Horizontal::Center);
 
-    container(scrollable(body).width(Fill).height(Fill))
+    container(TouchScroll::new(body))
         .width(Fill)
         .height(Fill)
         .style(move |_theme| container::Style {
