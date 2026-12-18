@@ -615,6 +615,7 @@ impl App {
             .unwrap()
             .clone()
             .unwrap_or_else(|| mc_audio::output_device_name().unwrap_or_default());
+        let saved_account = load_account();
         let my_name = mesh.my_name.lock().unwrap().clone();
         let my_founder = mesh.is_me_founder();
         let my_muted = mesh.mute.load(Ordering::Relaxed);
@@ -680,7 +681,7 @@ impl App {
             prev_screen: Screen::Chats,
             new_chat_open: false,
             verification_status: None,
-            account_name: None,
+            account_name: saved_account.as_ref().map(|c| c.name.clone()),
             account_nickname: None,
             account_level: 0,
             account_salt: [0u8; 16],

@@ -1,15 +1,19 @@
 package org.meshcall;
 
 import android.Manifest;
+import android.app.Dialog;
 import android.app.NativeActivity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.ImageFormat;
 import android.graphics.Insets;
 import android.graphics.Matrix;
+import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
 import android.graphics.YuvImage;
@@ -17,18 +21,27 @@ import android.hardware.Camera;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.SystemClock;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.Selection;
+import android.text.SpannableStringBuilder;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
+import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.TextView;
 import java.io.ByteArrayOutputStream;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -66,6 +79,40 @@ public class MeshActivity extends NativeActivity {
     private static volatile MeshActivity sActivity;
     /** Статическая ссылка на редактор: из него создаётся InputConnection. */
     private static volatile MeshEdit sEditor;
+
+    /** Зеркало редактируемого буфера активного поля (только main thread). */
+    private static final SpannableStringBuilder sImeEditable = new SpannableStringBuilder();
+
+    /** Синхронизация значения/выделения из Rust (вызывается по JNI). */
+    @SuppressWarnings("unused")
+    public static void syncImeState(final String text, final int selStart, final int selEnd) {
+        final MeshActivity a = sActivity;
+        Runnable r = new Runnable() {
+            @Override
+            public void run() {
+                String val = text != null ? text : "";
+                sImeEditable.clear();
+                sImeEditable.append(val);
+                int len = sImeEditable.length();
+                int s = Math.max(0, Math.min(selStart, len));
+                int e = Math.max(0, Math.min(selEnd, len));
+                Selection.setSelection(sImeEditable, s, e);
+                MeshEdit edit = sEditor;
+                if (edit != null) {
+                    InputMethodManager imm = (InputMethodManager)
+                        a.getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) {
+                        imm.updateSelection(edit, s, e, -1, -1);
+                    }
+                }
+            }
+        };
+        if (a != null) {
+            a.runOnUiThread(r);
+        } else {
+            r.run();
+        }
+    }
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -296,8 +343,10 @@ public class MeshActivity extends NativeActivity {
     }
 
     /**
-     * InputConnection, форвардящий ввод в Rust (экспорты apps/voice/src/ime_bridge.rs).
-     * setComposingText НЕ переопределён — BaseInputConnection сам ведёт preedit.
+     * InputConnection поверх зеркала `sImeEditable`: BaseInputConnection сам
+     * ведёт текст, composing-спаны, selection и запросы getTextBefore/After/
+     * Selected/SurroundingText, а мы после каждой мутации отдаём полное
+     * состояние в Rust (nativeImeState) и обрабатываем аппаратные клавиши.
      */
     static class MeshInputConnection extends BaseInputConnection {
         MeshInputConnection(View targetView) {
@@ -305,56 +354,152 @@ public class MeshActivity extends NativeActivity {
         }
 
         @Override
+        public Editable getEditable() {
+            return sImeEditable;
+        }
+
+        private static void sendState() {
+            String text = sImeEditable.toString();
+            int a = Selection.getSelectionStart(sImeEditable);
+            int b = Selection.getSelectionEnd(sImeEditable);
+            if (a < 0) a = 0;
+            if (b < 0) b = 0;
+            nativeImeState(text, a, b);
+        }
+
+        @Override
         public boolean commitText(CharSequence text, int newCursorPos) {
-            if (text != null && text.length() > 0) {
-                nativeCommitText(text.toString());
-            }
-            return true;
+            boolean r = super.commitText(text != null ? text : "", newCursorPos);
+            sendState();
+            return r;
+        }
+
+        @Override
+        public boolean setComposingText(CharSequence text, int newCursorPos) {
+            boolean r = super.setComposingText(text != null ? text : "", newCursorPos);
+            sendState();
+            return r;
+        }
+
+        @Override
+        public boolean setComposingRegion(int start, int end) {
+            boolean r = super.setComposingRegion(start, end);
+            sendState();
+            return r;
+        }
+
+        @Override
+        public boolean finishComposingText() {
+            boolean r = super.finishComposingText();
+            sendState();
+            return r;
         }
 
         @Override
         public boolean deleteSurroundingText(int beforeLength, int afterLength) {
-            nativeDeleteSurrounding(beforeLength, afterLength);
-            return true;
+            boolean r = super.deleteSurroundingText(beforeLength, afterLength);
+            sendState();
+            return r;
         }
 
         @Override
         public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
-            // Приближение: трактуем как UTF-16 единицы (Gboard редко зовёт этот метод).
-            return deleteSurroundingText(beforeLength, afterLength);
+            boolean r = super.deleteSurroundingTextInCodePoints(beforeLength, afterLength);
+            sendState();
+            return r;
+        }
+
+        @Override
+        public boolean setSelection(int start, int end) {
+            boolean r = super.setSelection(start, end);
+            sendState();
+            return r;
+        }
+
+        private static void deleteBackward() {
+            Editable ed = sImeEditable;
+            int a = Math.min(Selection.getSelectionStart(ed), Selection.getSelectionEnd(ed));
+            int b = Math.max(Selection.getSelectionStart(ed), Selection.getSelectionEnd(ed));
+            if (a < 0 || b < 0) {
+                return;
+            }
+            if (a != b) {
+                ed.delete(a, b);
+                Selection.setSelection(ed, a);
+            } else if (a > 0) {
+                int start = a - 1;
+                if (start > 0
+                        && Character.isLowSurrogate(ed.charAt(start))
+                        && Character.isHighSurrogate(ed.charAt(start - 1))) {
+                    start -= 1;
+                }
+                ed.delete(start, a);
+                Selection.setSelection(ed, start);
+            }
+            sendState();
+        }
+
+        private static void deleteForward() {
+            Editable ed = sImeEditable;
+            int a = Math.min(Selection.getSelectionStart(ed), Selection.getSelectionEnd(ed));
+            int b = Math.max(Selection.getSelectionStart(ed), Selection.getSelectionEnd(ed));
+            if (a < 0 || b < 0) {
+                return;
+            }
+            if (a != b) {
+                ed.delete(a, b);
+                Selection.setSelection(ed, a);
+            } else if (a < ed.length()) {
+                int end = a + 1;
+                if (end < ed.length()
+                        && Character.isHighSurrogate(ed.charAt(a))
+                        && Character.isLowSurrogate(ed.charAt(end))) {
+                    end += 1;
+                }
+                ed.delete(a, end);
+                Selection.setSelection(ed, a);
+            }
+            sendState();
         }
 
         @Override
         public boolean sendKeyEvent(KeyEvent event) {
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                if (event.getKeyCode() == KeyEvent.KEYCODE_DEL) {
-                    nativeDeleteSurrounding(1, 0);
+                int key = event.getKeyCode();
+                if (key == KeyEvent.KEYCODE_DEL) {
+                    deleteBackward();
                     return true;
                 }
-                if (event.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
+                if (key == KeyEvent.KEYCODE_FORWARD_DEL) {
+                    deleteForward();
+                    return true;
+                }
+                if (key == KeyEvent.KEYCODE_ENTER
+                        || key == KeyEvent.KEYCODE_NUMPAD_ENTER) {
                     nativeEditorAction(EditorInfo.IME_ACTION_DONE);
                     return true;
                 }
+                int c = event.getUnicodeChar();
+                if (c != 0 && !Character.isISOControl(c)) {
+                    commitText(new String(Character.toChars(c)), 1);
+                    return true;
+                }
+            } else if (event.getAction() == KeyEvent.ACTION_UP) {
+                int key = event.getKeyCode();
+                if (key == KeyEvent.KEYCODE_DEL
+                        || key == KeyEvent.KEYCODE_FORWARD_DEL
+                        || key == KeyEvent.KEYCODE_ENTER
+                        || key == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+                    return true;
+                }
             }
-            return super.sendKeyEvent(event);
+            return false;
         }
 
         @Override
         public boolean performEditorAction(int editorAction) {
             nativeEditorAction(editorAction);
             return true;
-        }
-
-        @Override
-        public CharSequence getTextBeforeCursor(int n, int flags) {
-            // Внутренний буфер BaseInputConnection разошёлся с app.input —
-            // пустая строка, чтобы IME не показывал подсказки из устаревшего текста.
-            return "";
-        }
-
-        @Override
-        public CharSequence getTextAfterCursor(int n, int flags) {
-            return "";
         }
     }
 
@@ -375,6 +520,228 @@ public class MeshActivity extends NativeActivity {
     private static volatile long sLastFrameMs = 0;
     private static SurfaceTexture sCamDummyTexture = null;
     private static final ExecutorService sVideoExec = Executors.newSingleThreadExecutor();
+
+    // ─── Оверлей QR-скана: живое превью + рамка + «Отмена» ───
+    // Отдельное окно Dialog поверх NativeActivity: iced рисует в ANativeWindow
+    // активности, поэтому View в decor под ним не видно. SurfaceView — превью
+    // камеры напрямую в свою поверхность (без требования HW-ускорения).
+    private static volatile Dialog sQrDialog = null;
+    private static volatile SurfaceView sQrPreview = null;
+    private static volatile SurfaceHolder sQrHolder = null;
+    private static volatile TextView sQrHint = null;
+
+    private static int dp(Context c, float v) {
+        return Math.round(v * c.getResources().getDisplayMetrics().density);
+    }
+
+    /** Затемнение вокруг квадрата сканирования + белая рамка (без PorterDuff). */
+    static class QrOverlayView extends View {
+        private final Paint dim = new Paint();
+        private final Paint frame = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        QrOverlayView(Context c) {
+            super(c);
+            dim.setColor(0x99000000);
+            frame.setColor(Color.WHITE);
+            frame.setStyle(Paint.Style.STROKE);
+            frame.setStrokeWidth(dp(c, 3));
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int w = getWidth();
+            int h = getHeight();
+            int side = (int) (Math.min(w, h) * 0.62f);
+            float left = (w - side) / 2f;
+            float top = (h - side) / 2f;
+            canvas.drawRect(0, 0, w, top, dim);
+            canvas.drawRect(0, top + side, w, h, dim);
+            canvas.drawRect(0, top, left, top + side, dim);
+            canvas.drawRect(left + side, top, w, top + side, dim);
+            float r = dp(getContext(), 6);
+            canvas.drawRoundRect(left, top, left + side, top + side, r, r, frame);
+        }
+    }
+
+    private static void reportQrStatus(final String msg) {
+        final MeshActivity a = sActivity;
+        Runnable r = new Runnable() {
+            @Override
+            public void run() {
+                nativeQrStatus(msg);
+                TextView hint = sQrHint;
+                if (hint != null) {
+                    hint.setText(msg);
+                }
+            }
+        };
+        if (a != null) {
+            a.runOnUiThread(r);
+        } else {
+            r.run();
+        }
+    }
+
+    /** Показать полноэкранное превью сканера (Dialog поверх NativeActivity). */
+    private static void showQrOverlay(final MeshActivity a) {
+        if (sQrDialog != null) {
+            return;
+        }
+        final FrameLayout root = new FrameLayout(a);
+        root.setBackgroundColor(Color.BLACK);
+
+        final SurfaceView sv = new SurfaceView(a);
+        sv.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override
+            public void surfaceCreated(SurfaceHolder holder) {
+                sQrHolder = holder;
+                if (sQrPreview != null) {
+                    layoutQrPreview(a, sCamRotation);
+                }
+                if (!sQrScan || sActivity == null) {
+                    return;
+                }
+                synchronized (sCamLock) {
+                    if (!sQrScan || sActivity == null) {
+                        return;
+                    }
+                    if (a.checkSelfPermission(Manifest.permission.CAMERA)
+                            != PackageManager.PERMISSION_GRANTED) {
+                        reportQrStatus("нет разрешения на камеру");
+                        return;
+                    }
+                    if (sCamera != null) {
+                        if (sVideoWanted) {
+                            reportQrStatus("камера занята видеозвонком");
+                            return;
+                        }
+                        stopVideoInternal();
+                    }
+                    startCameraOnUi(a, false, 1280);
+                }
+            }
+
+            @Override
+            public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {}
+
+            @Override
+            public void surfaceDestroyed(SurfaceHolder holder) {
+                if (sQrHolder == holder) {
+                    sQrHolder = null;
+                }
+            }
+        });
+        root.addView(sv, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            Gravity.CENTER));
+
+        root.addView(new QrOverlayView(a), new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT));
+
+        TextView hint = new TextView(a);
+        hint.setText("Наведите камеру на QR-код");
+        hint.setTextColor(Color.WHITE);
+        hint.setTextSize(16f);
+        hint.setGravity(Gravity.CENTER);
+        FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        hlp.topMargin = dp(a, 72);
+        hlp.leftMargin = dp(a, 24);
+        hlp.rightMargin = dp(a, 24);
+        root.addView(hint, hlp);
+
+        Button cancel = new Button(a);
+        cancel.setText("Отмена");
+        cancel.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                nativeQrCancel();
+            }
+        });
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+            dp(a, 180), FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        blp.bottomMargin = dp(a, 72);
+        root.addView(cancel, blp);
+
+        sQrPreview = sv;
+        sQrHint = hint;
+        try {
+            Dialog dlg = new Dialog(a, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+            dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+            dlg.setCancelable(true);
+            dlg.setOnCancelListener(new android.content.DialogInterface.OnCancelListener() {
+                @Override
+                public void onCancel(android.content.DialogInterface dialog) {
+                    nativeQrCancel();
+                }
+            });
+            dlg.setContentView(root);
+            Window w = dlg.getWindow();
+            if (w != null) {
+                w.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.MATCH_PARENT);
+            }
+            sQrDialog = dlg;
+            dlg.show();
+        } catch (Throwable t) {
+            Log.w(TAG, "qr: оверлей не показан", t);
+            sQrDialog = null;
+            sQrPreview = null;
+            sQrHint = null;
+        }
+    }
+
+    /** Размер SurfaceView под экран с учётом ориентации превью (портрет 3:4). */
+    private static void layoutQrPreview(MeshActivity a, int rotation) {
+        SurfaceView sv = sQrPreview;
+        if (sv == null) {
+            return;
+        }
+        int sw = a.getResources().getDisplayMetrics().widthPixels;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) sv.getLayoutParams();
+        if (Math.abs(rotation % 180) == 90) {
+            lp.width = sw;
+            lp.height = sw * 4 / 3;
+        } else {
+            lp.width = sw;
+            lp.height = sw * 3 / 4;
+        }
+        lp.gravity = Gravity.CENTER;
+        sv.setLayoutParams(lp);
+    }
+
+    private static void hideQrOverlay() {
+        final Dialog dlg = sQrDialog;
+        sQrDialog = null;
+        sQrPreview = null;
+        sQrHint = null;
+        sQrHolder = null;
+        if (dlg == null) {
+            return;
+        }
+        Runnable r = new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (dlg.isShowing()) {
+                        dlg.dismiss();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        };
+        final MeshActivity a = sActivity;
+        if (a != null) {
+            a.runOnUiThread(r);
+        } else {
+            r.run();
+        }
+    }
 
     /** Включить камеру (видеозвонок): вызывается из Rust по JNI. */
     @SuppressWarnings("unused")
@@ -424,12 +791,28 @@ public class MeshActivity extends NativeActivity {
     private static void startQrScanOnUi(MeshActivity a) {
         synchronized (sCamLock) {
             sQrScan = true;
-            if (sCamera != null) {
-                return;
-            }
             if (a.checkSelfPermission(Manifest.permission.CAMERA)
                     != PackageManager.PERMISSION_GRANTED) {
+                reportQrStatus("нет разрешения на камеру");
                 a.requestPermissions(new String[] { Manifest.permission.CAMERA }, 3);
+                return;
+            }
+            showQrOverlay(a);
+            if (sVideoWanted) {
+                reportQrStatus("камера занята видеозвонком");
+                return;
+            }
+            if (sCamera != null) {
+                // Уже сканируем с превью — не переоткрываем.
+                if (sQrHolder != null) {
+                    return;
+                }
+                // Камера открыта без превью-поверхности — переоткрываем под QR.
+                stopVideoInternal();
+            }
+            if (sQrHolder == null) {
+                // Ждём surfaceCreated от SurfaceView.
+                reportQrStatus("запуск камеры…");
                 return;
             }
             // Задняя камера + превью покрупнее (до 1280): код читается с расстояния.
@@ -437,7 +820,7 @@ public class MeshActivity extends NativeActivity {
         }
     }
 
-    /** Выключить QR-скан (код отсканирован): Rust → JNI. */
+    /** Выключить QR-скан (код отсканирован / отмена): Rust → JNI. */
     @SuppressWarnings("unused")
     public static void stopQrScan() {
         sQrScan = false;
@@ -449,6 +832,7 @@ public class MeshActivity extends NativeActivity {
                 if (!sVideoWanted) {
                     stopVideoInternal();
                 }
+                hideQrOverlay();
             }
         };
         if (a == null) {
@@ -464,6 +848,9 @@ public class MeshActivity extends NativeActivity {
      */
     private static void startCameraOnUi(MeshActivity a, boolean preferFront, int maxDim) {
         synchronized (sCamLock) {
+            if (sCamera != null) {
+                return;
+            }
             try {
                 int camId = 0;
                 boolean facingFront = false;
@@ -487,6 +874,18 @@ public class MeshActivity extends NativeActivity {
                     return;
                 }
                 Camera.Parameters p = cam.getParameters();
+                // Автофокус: continuous picture → continuous video → auto.
+                // Без него превью мылит и QR не ловится с первого раза.
+                List<String> focusModes = p.getSupportedFocusModes();
+                if (focusModes != null) {
+                    if (focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE)) {
+                        p.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
+                    } else if (focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO)) {
+                        p.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO);
+                    } else if (focusModes.contains(Camera.Parameters.FOCUS_MODE_AUTO)) {
+                        p.setFocusMode(Camera.Parameters.FOCUS_MODE_AUTO);
+                    }
+                }
                 List<Camera.Size> sizes = p.getSupportedPreviewSizes();
                 Camera.Size best = null;
                 if (sizes != null && !sizes.isEmpty()) {
@@ -531,9 +930,16 @@ public class MeshActivity extends NativeActivity {
                     result = (info.orientation - degrees + 360) % 360;
                 }
                 sCamRotation = result;
-                SurfaceTexture dummy = new SurfaceTexture(0);
-                sCamDummyTexture = dummy;
-                cam.setPreviewTexture(dummy);
+                if (!preferFront && sQrScan && sQrHolder != null) {
+                    // QR-скан: живое превью в SurfaceView (поворот камерой) + размер.
+                    cam.setDisplayOrientation(result);
+                    cam.setPreviewDisplay(sQrHolder);
+                    layoutQrPreview(a, result);
+                } else {
+                    SurfaceTexture dummy = new SurfaceTexture(0);
+                    sCamDummyTexture = dummy;
+                    cam.setPreviewTexture(dummy);
+                }
                 int bufSize = pw * ph * ImageFormat.getBitsPerPixel(ImageFormat.NV21) / 8;
                 cam.addCallbackBuffer(new byte[bufSize]);
                 cam.setPreviewCallbackWithBuffer(new Camera.PreviewCallback() {
@@ -574,9 +980,24 @@ public class MeshActivity extends NativeActivity {
                 });
                 sCamera = cam;
                 cam.startPreview();
+                // Первичный захват фокуса (для AUTO-режима; continuous и так
+                // наводится, но вызов не вреден и ускоряет первый кадр).
+                try {
+                    cam.autoFocus(null);
+                } catch (Throwable ignored) {
+                }
+                if (sQrScan && !sVideoWanted) {
+                    TextView hint = sQrHint;
+                    if (hint != null) {
+                        hint.setText("Наведите камеру на QR-код");
+                    }
+                }
                 Log.i(TAG, "video: камера " + camId + " " + pw + "x" + ph + " rot=" + result);
             } catch (Throwable t) {
                 Log.w(TAG, "video: камера не запустилась", t);
+                if (sQrScan) {
+                    reportQrStatus("камера недоступна");
+                }
                 stopVideoInternal();
             }
         }
@@ -680,11 +1101,15 @@ public class MeshActivity extends NativeActivity {
                     }
                 });
             }
-        } else if (requestCode == 3 && grantResults.length > 0
-                && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+        } else if (requestCode == 3) {
             // Разрешение на камеру для QR-скана онбординга.
+            boolean granted = grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
             final MeshActivity a = sActivity;
-            if (a != null && sQrScan) {
+            if (!granted) {
+                stopQrScan();
+                reportQrStatus("нет разрешения на камеру");
+            } else if (a != null && sQrScan) {
                 a.runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
@@ -705,6 +1130,7 @@ public class MeshActivity extends NativeActivity {
     @Override
     protected void onDestroy() {
         stopVideoInternal();
+        hideQrOverlay();
         super.onDestroy();
     }
 
@@ -721,6 +1147,9 @@ public class MeshActivity extends NativeActivity {
     private static native void nativeInit();
 
     private static native void nativeCommitText(String text);
+
+    /** Полное состояние буфера IME из Java-зеркала (текст + выделение UTF-16). */
+    private static native void nativeImeState(String text, int selStart, int selEnd);
 
     private static native void nativeDeleteSurrounding(int before, int after);
 
@@ -740,4 +1169,10 @@ public class MeshActivity extends NativeActivity {
 
     /** Итог диалога RECORD_AUDIO (requestCode 1) — экспорт perm_bridge.rs. */
     private static native void nativePermissionResult(int requestCode, boolean granted);
+
+    /** Статус/ошибка QR-скана — экспорт video.rs. */
+    private static native void nativeQrStatus(String text);
+
+    /** Кнопка «Отмена» в оверлее QR-скана — экспорт video.rs. */
+    private static native void nativeQrCancel();
 }

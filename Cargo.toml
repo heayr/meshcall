@@ -52,3 +52,6 @@ iced_winit = { path = "vendor/iced_winit" }
 # ContentRectChanged (клавиатура перекрывает композер). Вендорная копия
 # с 3 правками в src/platform_impl/android/mod.rs.
 winit = { path = "vendor/winit" }
+# Android IME: доступ к сырому значению TextInput::State для синхронизации
+# текста/курсора с Java InputConnection (и чтения курсора FocusTracker'ом).
+iced_widget = { path = "vendor/iced_widget" }

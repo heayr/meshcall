@@ -44,7 +44,7 @@ pub(crate) fn view(app: &App) -> Element<'_, Message> {
 
     // Жёсткий гейт: аккаунт уровнем 0 — только экран онбординга (регистрация
     // или верификация). Исключение — активный звонок: ринг/связь важнее.
-    let gate = app.account_name.is_some() && app.account_level < 1 && !app.in_call();
+    let gate = (app.account_name.is_none() || app.account_level < 1) && !app.in_call();
 
     // Пока идёт звонок/ринг — в главной области всегда экран звонка.
     let main = if app.in_call() {

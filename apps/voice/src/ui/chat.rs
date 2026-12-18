@@ -528,18 +528,25 @@ pub(crate) fn chat_screen(app: &App, s: f32) -> Element<'_, Message> {
             FocusedFieldKind::Composer,
         );
 
-        // Telegram-style: одна круглая кнопка справа. Пустое поле — микрофон,
-        // есть текст — отправка (accent-круг).
-        let trailing: Element<'static, Message> = if app.input.trim().is_empty() {
-            mic_icon_button(app.muted, s)
-        } else {
-            send_icon_button(Some(Message::Send), s)
-        };
+        // Кнопка справа всегда «Отправить» (микрофон — в звонках/настройках):
+        // пустое поле — disabled-иконка. ComposerSendArea ловит тап по ней до
+        // TextInput, чтобы фокус/клавиатура не терялись и отправка шла сразу.
+        let trailing: Element<'static, Message> = send_icon_button(
+            if app.input.trim().is_empty() {
+                None
+            } else {
+                Some(Message::Send)
+            },
+            s,
+        );
 
         let input_row = row![field, trailing]
             .spacing(px(8.0, s))
             .align_y(Alignment::Center)
             .width(Fill);
+
+        let input_row: Element<'_, Message> =
+            ComposerSendArea::new(input_row.into(), 44.0 * s).into();
 
         body = body.push(
             container(

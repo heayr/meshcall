@@ -83,6 +83,10 @@ pub(crate) enum MeshEvent {
     VerifyRequests { items: Vec<mc_relay::VerifyRequest> },
     /// QR-код отсканирован камерой (Android, онбординг): текст из кадра.
     QrScanned { text: String },
+    /// Статус/ошибка QR-скана из Android-камеры (онбординг).
+    QrStatus { text: String },
+    /// Пользователь нажал «Отмена» в оверлее QR-скана.
+    QrCancel,
 }
 
 pub(crate) static EVENTS: OnceLock<broadcast::Sender<MeshEvent>> = OnceLock::new();

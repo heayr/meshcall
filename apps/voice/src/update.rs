@@ -424,6 +424,18 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
         // → subscription → сюда. winit TextEvent-путь на Android мёртв (IME не идёт
         // в нативную очередь ввода), JNI — единственный живой канал.
         Message::ImeEvent(e) => match e {
+            crate::ime_bridge::ImeEvent::State {
+                text,
+                sel_start,
+                sel_end,
+            } => {
+                let kind = app.focused_field;
+                *ime_target_mut(app) = text.clone();
+                let start = sel_start.max(0) as usize;
+                let end = sel_end.max(0) as usize;
+                crate::ime_bridge::note_java_state(kind, &text, start, end);
+                iced::Task::none()
+            }
             crate::ime_bridge::ImeEvent::Commit(s) => {
                 ime_target_mut(app).push_str(&s);
                 iced::Task::none()
@@ -1809,6 +1821,14 @@ fn update_inner(app: &mut App, msg: Message) -> iced::Task<Message> {
                             app.toast("ретранслятор перегружен — повторите");
                         }
                     }
+                }
+                MeshEvent::QrStatus { text } => {
+                    app.onboard_status = Some(text);
+                }
+                MeshEvent::QrCancel => {
+                    #[cfg(target_os = "android")]
+                    crate::video::stop_qr_scan();
+                    app.onboard_status = Some("сканирование QR отменено".into());
                 }
             }
             iced::Task::none()

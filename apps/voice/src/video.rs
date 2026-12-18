@@ -78,20 +78,29 @@ fn try_decode_qr(nv21: &[u8], w: usize, h: usize, rotation: i32) {
     }
     let deg = rotation.rem_euclid(360) as usize;
     let (plane, pw, ph) = rotate_luma(&nv21[..w * h], w, h, deg);
+    if let Some(content) = decode_qr(&plane, pw, ph) {
+        tracing::info!("qr: код отсканирован ({} байт)", content.len());
+        emit(MeshEvent::QrScanned { text: content });
+    }
+}
+
+/// Чистый декод rqrr по luma-плану (без JNI/шин) — общий для Android-пути
+/// и хост-тестов.
+#[cfg(any(target_os = "android", test))]
+fn decode_qr(plane: &[u8], pw: usize, ph: usize) -> Option<String> {
     let mut prepared =
         rqrr::PreparedImage::prepare_from_greyscale(pw, ph, |x, y| plane[y * pw + x]);
     for grid in prepared.detect_grids() {
         if let Ok((_meta, content)) = grid.decode() {
-            tracing::info!("qr: код отсканирован ({} байт)", content.len());
-            emit(MeshEvent::QrScanned { text: content });
-            return;
+            return Some(content);
         }
     }
+    None
 }
 
 /// Поворот luma-плана по часовой — совпадает с семантикой Java
 /// `Matrix.postRotate(degrees)` (стопенный кадр камеры → экран портретом).
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 fn rotate_luma(src: &[u8], w: usize, h: usize, deg: usize) -> (Vec<u8>, usize, usize) {
     match deg {
         0 => (src.to_vec(), w, h),
@@ -192,6 +201,36 @@ mod android {
             .with_env(|env| -> jni::errors::Result<()> {
                 let bytes = env.convert_byte_array(&data)?;
                 super::push_android_frame(bytes);
+                Ok(())
+            })
+            .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+    }
+
+    /// Статус/ошибка QR-скана из Java (нет пермишена, камера занята и т.п.).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_meshcall_MeshActivity_nativeQrStatus(
+        mut env: jni::EnvUnowned<'_>,
+        _class: jni::objects::JClass<'_>,
+        msg: jni::objects::JString<'_>,
+    ) {
+        let _ = env
+            .with_env(|env| -> jni::errors::Result<()> {
+                let s: String = msg.mutf8_chars(env)?.into();
+                crate::events::emit(crate::events::MeshEvent::QrStatus { text: s });
+                Ok(())
+            })
+            .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+    }
+
+    /// Кнопка «Отмена» в оверлее QR-скана.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_org_meshcall_MeshActivity_nativeQrCancel(
+        mut env: jni::EnvUnowned<'_>,
+        _class: jni::objects::JClass<'_>,
+    ) {
+        let _ = env
+            .with_env(|_env| -> jni::errors::Result<()> {
+                crate::events::emit(crate::events::MeshEvent::QrCancel);
                 Ok(())
             })
             .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
@@ -489,4 +528,25 @@ pub(crate) fn spawn_video_loop(mesh: Mesh) {
             }
         }
     });
+}
+
+/// Хост-тест QR-пайплайна: NV21-фиксатура (камера «лёжа», QR повёрнут под
+/// ориентацию сенсора) → rotate_luma(90) → rqrr. Проверяет, что путь
+/// Android-декода (Y-план + поворот + rqrr 0.11) работает без устройства.
+#[cfg(test)]
+mod qr_tests {
+    #[test]
+    fn nv21_fixture_decodes() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/qr_sensor.nv21");
+        let buf = std::fs::read(path).expect("фиксатура qr_sensor.nv21");
+        // Сенсорный кадр 320x240 (landscape), NV21: Y-план + 0x80 VU-хвост.
+        let (w, h) = (320usize, 240usize);
+        assert_eq!(buf.len(), w * h * 3 / 2, "размер фиксатуры");
+        // Как на телефоне: rear cam info.orientation=90, экран ROTATION_0 →
+        // Java передаёт rotation=90, Rust поворачивает luma на 90 по часовой.
+        let (plane, pw, ph) = super::rotate_luma(&buf[..w * h], w, h, 90);
+        assert_eq!((pw, ph), (h, w));
+        let content = super::decode_qr(&plane, pw, ph).expect("QR должен декодироваться");
+        assert_eq!(content, "MESHCALL-TEST123");
+    }
 }

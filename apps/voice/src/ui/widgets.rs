@@ -516,6 +516,50 @@ impl<'a> From<FocusTracker<'a>> for Element<'a, Message> {
     }
 }
 
+fn input_state(tree: &mut Tree) -> &mut iced::widget::text_input::State<<Renderer as iced::advanced::text::Renderer>::Paragraph> {
+    tree.state.downcast_mut::<iced::widget::text_input::State<<Renderer as iced::advanced::text::Renderer>::Paragraph>>()
+}
+
+fn utf16_to_grapheme(text: &str, utf16: usize) -> usize {
+    let value = iced::widget::text_input::Value::new(text);
+    if utf16 == 0 {
+        return 0;
+    }
+    let mut acc = 0usize;
+    for i in 0..value.len() {
+        let n = value.select(i, i + 1).to_string().encode_utf16().count();
+        if acc + n > utf16 {
+            return i;
+        }
+        acc += n;
+        if acc == utf16 {
+            return i + 1;
+        }
+    }
+    value.len()
+}
+
+fn grapheme_to_utf16(text: &str, index: usize) -> usize {
+    let value = iced::widget::text_input::Value::new(text);
+    value.until(index).to_string().encode_utf16().count()
+}
+
+/// Синхронизировать значение/курсор сфокусированного TextInput в Java-IME.
+fn sync_input_to_ime(kind: FocusedFieldKind, state: &iced::widget::text_input::State<<Renderer as iced::advanced::text::Renderer>::Paragraph>) {
+    if !state.is_focused() || !state.has_window_focus() {
+        return;
+    }
+    let text = state.raw_value();
+    let value = iced::widget::text_input::Value::new(text);
+    let (start, end) = match state.cursor().state(&value) {
+        iced::widget::text_input::cursor::State::Index(i) => (i, i),
+        iced::widget::text_input::cursor::State::Selection { start, end } => (start, end),
+    };
+    let s = grapheme_to_utf16(text, start);
+    let e = grapheme_to_utf16(text, end);
+    crate::ime_bridge::sync_field_to_java(kind, text, s, e);
+}
+
 impl Widget<Message, Theme, Renderer> for FocusTracker<'_> {
     fn children(&self) -> Vec<Tree> {
         vec![Tree::new(&self.content)]
@@ -575,6 +619,176 @@ impl Widget<Message, Theme, Renderer> for FocusTracker<'_> {
             shell.publish(Message::FocusedField(self.kind));
         }
 
+        // Выбор, пришедший из Android IME (UTF-16), переносим в Cursor iced.
+        if let Some((s16, e16)) = crate::ime_bridge::take_pending_selection(self.kind) {
+            let state = input_state(&mut tree.children[0]);
+            let text = state.raw_value().to_string();
+            let s = utf16_to_grapheme(&text, s16);
+            let e = utf16_to_grapheme(&text, e16);
+            if s == e {
+                state.move_cursor_to(s);
+            } else {
+                state.select_range(s, e);
+            }
+            shell.request_redraw();
+        }
+
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+
+        // Тап/перетаскивание/ввод в iced изменили курсор — отдаём Java.
+        sync_input_to_ime(self.kind, input_state(&mut tree.children[0]));
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+/// Обёртка композера: тап по правой круглой кнопке сразу публикует Send и
+/// capture'ит событие ДО TextInput. TextInput не видит нажатие «вне поля» и
+/// не снимает фокус/клавиатуру; отправка срабатывает с первого тапа.
+pub(crate) struct ComposerSendArea<'a> {
+    content: Element<'a, Message>,
+    button_width: f32,
+}
+
+impl<'a> ComposerSendArea<'a> {
+    pub(crate) fn new(content: Element<'a, Message>, button_width: f32) -> Self {
+        Self {
+            content,
+            button_width,
+        }
+    }
+}
+
+impl<'a> From<ComposerSendArea<'a>> for Element<'a, Message> {
+    fn from(w: ComposerSendArea<'a>) -> Self {
+        Element::new(w)
+    }
+}
+
+impl Widget<Message, Theme, Renderer> for ComposerSendArea<'_> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content.as_widget_mut().operate(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            operation,
+        );
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        let pressed = matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                | Event::Touch(touch::Event::FingerPressed { .. })
+        );
+        if pressed
+            && let Some(pos) = cursor.position()
+            && cursor.is_over(layout.bounds())
+            && pos.x >= layout.bounds().x + layout.bounds().width - self.button_width
+        {
+            shell.publish(Message::Send);
+            shell.capture_event();
+            return;
+        }
         self.content.as_widget_mut().update(
             &mut tree.children[0],
             event,
