@@ -1,12 +1,11 @@
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../auth_controller.dart';
 
 class RegisterScreen extends ConsumerStatefulWidget {
-  const RegisterScreen({super.key, required this.onBack});
-
-  final VoidCallback onBack;
+  const RegisterScreen({super.key});
 
   @override
   ConsumerState<RegisterScreen> createState() => _RegisterScreenState();
@@ -133,7 +132,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
               const SizedBox(height: 8),
               Center(
                 child: TextButton(
-                  onPressed: auth.busy ? null : widget.onBack,
+                  onPressed: auth.busy ? null : () => context.go('/login'),
                   child: const Text('Уже есть аккаунт? Войти'),
                 ),
               ),

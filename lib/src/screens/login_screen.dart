@@ -1,12 +1,11 @@
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../auth_controller.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
-  const LoginScreen({super.key, required this.onOpenRegister});
-
-  final VoidCallback onOpenRegister;
+  const LoginScreen({super.key});
 
   @override
   ConsumerState<LoginScreen> createState() => _LoginScreenState();
@@ -122,7 +121,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               const SizedBox(height: 8),
               Center(
                 child: TextButton(
-                  onPressed: auth.busy ? null : widget.onOpenRegister,
+                  onPressed: auth.busy ? null : () => context.go('/register'),
                   child: const Text('Нет аккаунта? Создать'),
                 ),
               ),

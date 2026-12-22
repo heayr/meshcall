@@ -22,4 +22,21 @@ void main() {
     expect(find.text('Войдите в свой аккаунт'), findsOneWidget);
     expect(find.text('Войти'), findsOneWidget);
   });
+
+  testWidgets('Ссылка «Создать» ведёт на экран регистрации', (tester) async {
+    final pb = PocketBase(kPocketBaseUrl);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [pocketBaseProvider.overrideWithValue(pb)],
+        child: const MeshcallApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Нет аккаунта? Создать'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Создать аккаунт'), findsOneWidget);
+    expect(find.text('Зарегистрироваться'), findsOneWidget);
+  });
 }

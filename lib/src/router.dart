@@ -1,0 +1,81 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'auth_controller.dart';
+import 'screens/chats_tab.dart';
+import 'screens/login_screen.dart';
+import 'screens/pending_screen.dart';
+import 'screens/placeholders.dart';
+import 'screens/register_screen.dart';
+import 'screens/settings_tab.dart';
+import 'screens/shell.dart';
+
+/// Маршруты: auth-страницы и оболочка с 4 вкладками.
+/// Redirect реагирует на auth-состояние; MeshcallApp вызывает refresh()
+/// при его изменении.
+final routerProvider = Provider<GoRouter>((ref) {
+  return GoRouter(
+    initialLocation: '/',
+    redirect: (context, state) {
+      final auth = ref.read(authControllerProvider);
+      final loc = state.matchedLocation;
+      switch (auth.status) {
+        case AuthStatus.unknown:
+          return loc == '/splash' ? null : '/splash';
+        case AuthStatus.unauthenticated:
+          return (loc == '/login' || loc == '/register') ? null : '/login';
+        case AuthStatus.pending:
+          return loc == '/pending' ? null : '/pending';
+        case AuthStatus.active:
+          const authPages = {'/', '/splash', '/login', '/register', '/pending'};
+          return authPages.contains(loc) ? '/chats' : null;
+      }
+    },
+    routes: [
+      GoRoute(path: '/splash', builder: (_, _) => const SplashScreen()),
+      GoRoute(path: '/login', builder: (_, _) => const LoginScreen()),
+      GoRoute(path: '/register', builder: (_, _) => const RegisterScreen()),
+      GoRoute(path: '/pending', builder: (_, _) => const PendingScreen()),
+      StatefulShellRoute.indexedStack(
+        builder: (_, _, navigationShell) => MeshcallShell(navigationShell: navigationShell),
+        branches: [
+          StatefulShellBranch(routes: [
+            GoRoute(path: '/chats', builder: (_, _) => const ChatsTab()),
+          ]),
+          StatefulShellBranch(routes: [
+            GoRoute(path: '/contacts', builder: (_, _) => const ContactsTab()),
+          ]),
+          StatefulShellBranch(routes: [
+            GoRoute(path: '/calls', builder: (_, _) => const CallsTab()),
+          ]),
+          StatefulShellBranch(routes: [
+            GoRoute(path: '/settings', builder: (_, _) => const SettingsTab()),
+          ]),
+        ],
+      ),
+    ],
+  );
+});
+
+/// Splash: пока статус сессии не определён (restore с сервера).
+class SplashScreen extends StatelessWidget {
+  const SplashScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      body: Center(
+        child: Column(
+          mainAxisAlignment: .center,
+          spacing: 16,
+          children: [
+            const CircularProgressIndicator(),
+            Text('Meshcall', style: theme.textTheme.titleLarge),
+          ],
+        ),
+      ),
+    );
+  }
+}
