@@ -40,3 +40,12 @@ VPS: `48.102.213.193` (ssh `ms`, порт 4792), домен `ms.nologs.website`.
 - WS handshake `GET /rtc?tc=1` + `Authorization: Bearer` → **101 Switching Protocols** ✓
 
 Замечание: токен для LiveKit обязан содержать `video.roomJoin: true`, иначе `EnsureJoinPermission` → 401 `permissions denied`.
+
+## Аутентификация (коллекция users, проверено 22.12.2026)
+
+- Поля: `name` (встроенный text), `status` (text: `"pending"`/`"active"`), системные `email`/`verified`/`avatar`. У text-полей в 0.40 **нет default** — клиент при регистрации явно шлёт `status: "pending"`.
+- `createRule`: публичная, но запрещает передавать `status` (кроме `"pending"`) и `verified` (кроме `false`) — через `:isset`-модификатор.
+- `updateRule`: `id = @request.auth.id && @request.body.status:isset = false && @request.body.verified:isset = false` — пользователь меняет только себя и не трогает status/verified.
+- Одобрение (pending → active) — только superuser (dashboard `https://ms.nologs.website/pb/_/` или API); правила на superuser не действуют. Founder = первая запись со статусом `active`.
+- OTP/OAuth выключены (options `{}`) — единственная точка создания записи — `POST /api/collections/users/records`.
+- Тестовые пользователи: `test1@meshcall.local`, `test3@meshcall.local`, пароль `TestPass123!`, оба `pending`.
