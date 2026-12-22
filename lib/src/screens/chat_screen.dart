@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../auth_controller.dart';
+import '../calls_provider.dart';
 import '../chats_provider.dart';
 import '../models.dart';
 import '../widgets/avatar.dart';
@@ -58,12 +59,43 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
     final messagesAsync = ref.watch(messagesProvider(widget.chatId));
 
+    // Собеседник для звонка: первый участник чата, кроме себя.
+    String? calleeId;
+    if (chat != null) {
+      for (final id in chat.memberIds) {
+        if (id != myId) {
+          calleeId = id;
+          break;
+        }
+      }
+    }
+
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_rounded),
           onPressed: () => context.pop(),
         ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.call_rounded),
+            tooltip: 'Позвонить',
+            onPressed: calleeId == null
+                ? null
+                : () {
+                    final messenger = ScaffoldMessenger.of(context);
+                    context.push('/call/${widget.chatId}');
+                    ref
+                        .read(callsProvider.notifier)
+                        .startCall(widget.chatId, calleeId!)
+                        .catchError((_) {
+                      messenger.showSnackBar(
+                        const SnackBar(content: Text('Не удалось начать звонок')),
+                      );
+                    });
+                  },
+          ),
+        ],
         title: Row(
           children: [
             if (chat != null) ...[

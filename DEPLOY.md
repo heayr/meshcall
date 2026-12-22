@@ -9,12 +9,21 @@ VPS: `48.102.213.193` (ssh `ms`, порт 4792), домен `ms.nologs.website`.
 |---|---|---|---|
 | LiveKit | 1.14.1 | docker compose `/opt/meshcall` (host network), контейнер `meshcall-livekit` | TCP 7880 (сигнал), UDP 11443 (медиа) |
 | PocketBase | 0.40.6 | systemd `meshcall-pocketbase`, бинарь `/opt/meshcall/pocketbase` | 127.0.0.1:8090 |
+| LiveKit Token-сервис | Python stdlib | systemd `meshcall-lk-token`, скрипт `/opt/meshcall/lk_token/token_server.py` | 127.0.0.1:8788 |
 
 ## Наружные точки входа
 
 - **PocketBase API**: `https://ms.nologs.website/pb` — Traefik :443, роутер `meshcall-pb-route` (PathPrefix `/pb`, StripPrefix → 127.0.0.1:8090).
 - **LiveKit сигнал**: `wss://ms.nologs.website:11443` (путь `/rtc`) — entrypoint `livekit_ws` :11443 в `traefik.yml` → 127.0.0.1:7880. TCP 10443 занят Traefik (REALITY), поэтому выделен 11443.
 - **LiveKit медиа**: UDP 11443 (node_ip 48.102.213.193, mux-режим `rtc.udp_port`).
+- **LiveKit JWT-эндпоинт**: `https://ms.nologs.website/lk/token` — Traefik :443, роутер `meshcall-lk-route` (PathPrefix `/lk`, StripPrefix → 127.0.0.1:8788).
+
+## Token-сервис LiveKit (`meshcall-lk-token`)
+
+Python stdlib HTTP-сервис без зависимостей (JWT HS256 вручную). systemd `meshcall-lk-token`, скрипт `/opt/meshcall/lk_token/token_server.py`, бинд 127.0.0.1:8788.
+
+- `POST /lk/token` body `{"chat": "<chatId>"}` + `Authorization: Bearer <pb-token>` → `{token, room, serverUrl}`.
+- Валидирует PB-сессию через auth-refresh (читает `record.status` — только `active`), проверяет членство в чате, выдаёт JWT с `video.roomJoin: true`, room = `chat-<chatId>`. Не-член → 403, нет/битый токен → 401.
 
 ## Конфиги на VPS
 
@@ -27,7 +36,7 @@ VPS: `48.102.213.193` (ssh `ms`, порт 4792), домен `ms.nologs.website`.
 ## Доступы
 
 - PocketBase superuser: `admin@meshcall.local` (пароль — в `~/.config/meshcall-secrets/account_founder_password.txt` на ПК, не в репо).
-- LiveKit JWT выдаёт бэкенд (PocketBase hook) — на шаге звонков.
+- LiveKit JWT выдаёт token-сервис `meshcall-lk-token` (`https://ms.nologs.website/lk/token`), секрет — в `/opt/meshcall/.env.keys`.
 
 ## UFW
 

@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'auth_controller.dart';
+import 'screens/call_screen.dart';
 import 'screens/chat_screen.dart';
 import 'screens/chats_tab.dart';
 import 'screens/login_screen.dart';
@@ -42,6 +43,11 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/chat/:id',
         builder: (_, state) => ChatScreen(chatId: state.pathParameters['id']!),
+      ),
+      // Экран звонка — поверх оболочки.
+      GoRoute(
+        path: '/call/:chatId',
+        builder: (_, state) => CallScreen(chatId: state.pathParameters['chatId']!),
       ),
       StatefulShellRoute.indexedStack(
         builder: (_, _, navigationShell) => MeshcallShell(navigationShell: navigationShell),

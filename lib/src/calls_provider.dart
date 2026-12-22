@@ -1,0 +1,332 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:livekit_client/livekit_client.dart';
+import 'package:pocketbase/pocketbase.dart';
+import 'package:permission_handler/permission_handler.dart';
+
+import 'auth_controller.dart';
+
+/// URL сервиса выдачи LiveKit-токенов (роут Traefik `/lk` на VPS).
+const String kLkTokenUrl = 'https://ms.nologs.website/lk/token';
+
+/// Вызов из коллекции `calls` (сигнализация через PocketBase realtime).
+class CallInfo {
+  const CallInfo({
+    required this.id,
+    required this.chatId,
+    required this.caller,
+    required this.callee,
+    required this.status,
+  });
+
+  final String id;
+  final String chatId;
+  final String caller;
+  final String callee;
+
+  /// ringing | accepted | declined | ended.
+  final String status;
+
+  factory CallInfo.fromRecord(RecordModel record) => CallInfo(
+        id: record.id,
+        chatId: record.getStringValue('chat'),
+        caller: record.getStringValue('caller'),
+        callee: record.getStringValue('callee'),
+        status: record.getStringValue('status'),
+      );
+}
+
+/// Активная сессия LiveKit: комната + вызов.
+class CallSession {
+  CallSession(this.room, this.call);
+
+  final Room room;
+  final CallInfo call;
+  final DateTime startedAt = DateTime.now();
+}
+
+class CallState {
+  const CallState({
+    this.incoming,
+    this.outgoing,
+    this.pending,
+    this.session,
+    this.connecting = false,
+    this.error,
+  });
+
+  /// Входящий вызов: я callee, статус ringing (оверлей в оболочке).
+  final CallInfo? incoming;
+
+  /// Исходящий вызов: я caller, статус ringing.
+  final CallInfo? outgoing;
+
+  /// Вызов в процессе подключения (после accepted, до установки сессии).
+  final CallInfo? pending;
+
+  /// Установленное соединение.
+  final CallSession? session;
+  final bool connecting;
+  final String? error;
+
+  /// Вызов, относящийся к чату (для экрана звонка).
+  CallInfo? callFor(String chatId) {
+    final session = this.session;
+    if (session != null && session.call.chatId == chatId) return session.call;
+    final pending = this.pending;
+    if (pending != null && pending.chatId == chatId) return pending;
+    final outgoing = this.outgoing;
+    if (outgoing != null && outgoing.chatId == chatId) return outgoing;
+    final incoming = this.incoming;
+    if (incoming != null && incoming.chatId == chatId) return incoming;
+    return null;
+  }
+}
+
+final callsProvider = NotifierProvider<CallsNotifier, CallState>(CallsNotifier.new);
+
+class CallsNotifier extends Notifier<CallState> {
+  PocketBase get _pb => ref.read(pocketBaseProvider);
+
+  UnsubscribeFunc? _unsubscribe;
+  CallSession? _session;
+  bool _connecting = false;
+
+  @override
+  CallState build() {
+    // Реагируем только на смену auth-статуса (busy/error не сбрасывают вызов).
+    final status = ref.watch(authControllerProvider.select((s) => s.status));
+    if (status != AuthStatus.active) {
+      _endSession();
+      return const CallState();
+    }
+    _setup();
+    return const CallState();
+  }
+
+  void _setup() {
+    _unsubscribe?.call();
+    _unsubscribe = null;
+    _pb
+        .collection('calls')
+        .subscribe('*', _onEvent)
+        .then((unsubscribe) {
+          _unsubscribe = unsubscribe;
+          ref.onDispose(() => _unsubscribe?.call());
+        })
+        .catchError((_) {
+          // Реалтайм недоступен — экраны работают, события придут при пересборке.
+        });
+    _loadPending();
+  }
+
+  /// Вызовы в статусе ringing на момент входа в приложение (например, после перезапуска).
+  Future<void> _loadPending() async {
+    final myId = _pb.authStore.record?.id ?? '';
+    if (myId.isEmpty) return;
+    try {
+      final records = await _pb.collection('calls').getFullList(
+        filter: 'status="ringing" && (caller="$myId" || callee="$myId")',
+      );
+      for (final record in records) {
+        _applyRinging(CallInfo.fromRecord(record));
+      }
+    } catch (_) {
+      // Офлайн — некритично.
+    }
+  }
+
+  void _applyRinging(CallInfo call) {
+    final myId = _pb.authStore.record?.id ?? '';
+    if (call.caller == myId) {
+      state = CallState(outgoing: call);
+    } else if (call.callee == myId) {
+      state = CallState(incoming: call);
+    }
+  }
+
+  void _onEvent(RecordSubscriptionEvent e) {
+    final record = e.record;
+    if (record == null) return;
+    final call = CallInfo.fromRecord(record);
+    final myId = _pb.authStore.record?.id ?? '';
+    if (call.caller != myId && call.callee != myId) return;
+
+    switch (e.action) {
+      case 'create':
+        debugPrint('calls: create event ${call.id} status=${call.status}');
+        _applyRinging(call);
+      case 'update':
+        _onUpdate(call);
+      case 'delete':
+        _endSession();
+        state = const CallState();
+    }
+  }
+
+  void _onUpdate(CallInfo call) {
+    debugPrint('calls: update status=${call.status} call=${call.id}');
+    switch (call.status) {
+      case 'accepted':
+        // Событие приходит обеим сторонам; подключаемся идемпотентно.
+        if (_session != null || _connecting) return;
+        state = CallState(pending: call, connecting: true);
+        unawaited(_connect(call));
+      case 'declined':
+        _endSession();
+        state = CallState(pending: call, error: 'Вызов отклонён');
+      case 'ended':
+        _endSession();
+        state = const CallState();
+      default:
+        if (call.status == 'ringing') _applyRinging(call);
+    }
+  }
+
+  Future<void> _connect(CallInfo call) async {
+    _connecting = true;
+    debugPrint('calls: _connect start chat=${call.chatId}');
+    try {
+      final statuses = await [Permission.camera, Permission.microphone].request();
+      final camOk = statuses[Permission.camera]?.isGranted ?? false;
+      final micOk = statuses[Permission.microphone]?.isGranted ?? false;
+      if (!camOk || !micOk) {
+        _connecting = false;
+        debugPrint('calls: нет доступа cam=$camOk mic=$micOk');
+        state = CallState(pending: call, error: 'Нет доступа к камере или микрофону');
+        return;
+      }
+
+      final data = await _fetchToken(call.chatId);
+      debugPrint('calls: токен получен serverUrl=${data.serverUrl}');
+      final room = Room();
+      await room.connect(data.serverUrl, data.token);
+      debugPrint('calls: room.connect OK');
+      final local = room.localParticipant;
+      await local?.setMicrophoneEnabled(true);
+      debugPrint('calls: микрофон опубликован');
+      await local?.setCameraEnabled(true);
+      debugPrint('calls: камера опубликована');
+      try {
+        // Громкая связь по умолчанию (иначе — Earpiece).
+        await AudioManager.instance.setSpeakerOutputPreferred(true);
+      } catch (_) {
+        // Аудио-роутинг не критичен для соединения.
+      }
+
+      _session = CallSession(room, call);
+      _connecting = false;
+      state = CallState(session: _session);
+      debugPrint('calls: сессия установлена');
+    } catch (e, s) {
+      _connecting = false;
+      debugPrint('calls: ОШИБКА подключения: $e');
+      debugPrintStack(stackTrace: s, label: 'calls connect');
+      state = CallState(pending: call, error: 'Не удалось подключиться к звонку');
+    }
+  }
+
+  /// Запрос LiveKit-токена у сервиса на VPS (Bearer — сессия PocketBase).
+  Future<({String token, String serverUrl})> _fetchToken(String chatId) async {
+    final auth = _pb.authStore.token;
+    final client = HttpClient();
+    try {
+      final request = await client.postUrl(Uri.parse(kLkTokenUrl));
+      request.headers.contentType = ContentType.json;
+      request.headers.set('Authorization', 'Bearer $auth');
+      // Явный contentLength: без него Dart шлёт chunked-тело,
+      // а токен-сервис его не парсит (502 от Traefik).
+      final payload = utf8.encode(jsonEncode({'chat': chatId}));
+      request.contentLength = payload.length;
+      request.add(payload);
+      final response = await request.close();
+      final body = await response.transform(utf8.decoder).join();
+      if (response.statusCode != 200) {
+        throw Exception('Токен-сервис: HTTP ${response.statusCode}');
+      }
+      final json = jsonDecode(body) as Map<String, dynamic>;
+      return (
+        token: json['token'] as String,
+        serverUrl: json['serverUrl'] as String,
+      );
+    } finally {
+      client.close();
+    }
+  }
+
+  /// Начать звонок в чат: создать запись `calls` (статус ringing).
+  Future<void> startCall(String chatId, String calleeId) async {
+    final myId = _pb.authStore.record?.id ?? '';
+    debugPrint('calls: startCall chat=$chatId callee=$calleeId my=$myId');
+    try {
+      final record = await _pb.collection('calls').create(body: {
+        'chat': chatId,
+        'caller': myId,
+        'callee': calleeId,
+        'status': 'ringing',
+      });
+      debugPrint('calls: запись создана ${record.id} status=${record.getStringValue('status')}');
+      state = CallState(outgoing: CallInfo.fromRecord(record));
+    } catch (e, s) {
+      debugPrint('calls: startCall ОШИБКА: $e');
+      debugPrintStack(stackTrace: s, label: 'startCall');
+      rethrow;
+    }
+  }
+
+  /// Ответить на входящий вызов: accepted → событие подключит обе стороны.
+  /// Статус обновляется сразу (оверлей исчезает, экран показывает «Подключение…»).
+  Future<void> accept(CallInfo call) async {
+    state = CallState(pending: call, connecting: true);
+    try {
+      await _pb.collection('calls').update(call.id, body: {'status': 'accepted'});
+    } catch (_) {
+      // Сервер недоступен — событие не придёт, но попытка подключения
+      // будет повторена при следующем update-событии.
+    }
+  }
+
+  /// Отклонить входящий вызов.
+  Future<void> decline(CallInfo call) async {
+    state = const CallState();
+    try {
+      await _pb.collection('calls').update(call.id, body: {'status': 'declined'});
+    } catch (_) {
+      // Сервер недоступен — локально вызов уже закрыт.
+    }
+  }
+
+  /// Завершить вызов (обе стороны получают событие ended).
+  /// Состояние сбрасывается сразу — повторный вызов идемпотентен.
+  Future<void> endCall() async {
+    final call =
+        state.session?.call ?? state.outgoing ?? state.incoming ?? state.pending;
+    _endSession();
+    state = const CallState();
+    if (call != null) {
+      try {
+        await _pb.collection('calls').update(call.id, body: {'status': 'ended'});
+      } catch (_) {
+        // Сервер недоступен — локально мы уже отключились.
+      }
+    }
+  }
+
+  void _endSession() {
+    final session = _session;
+    if (session == null) return;
+    _session = null;
+    unawaited(() async {
+      try {
+        await session.room.disconnect();
+      } catch (_) {
+        // Уже отключены.
+      }
+      session.room.dispose();
+    }());
+  }
+}
