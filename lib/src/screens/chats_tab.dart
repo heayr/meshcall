@@ -1,7 +1,13 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// Вкладка «Чаты»: заголовок, поиск, список (пока пустой), FAB «Новый чат».
+import '../auth_controller.dart';
+import '../chats_provider.dart';
+import '../models.dart';
+import '../widgets/avatar.dart';
+
+/// Вкладка «Чаты»: заголовок, поиск, список чатов, FAB «Новый чат».
 class ChatsTab extends ConsumerStatefulWidget {
   const ChatsTab({super.key});
 
@@ -21,6 +27,8 @@ class _ChatsTabState extends ConsumerState<ChatsTab> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final myId = ref.read(pocketBaseProvider).authStore.record?.id ?? '';
+    final chatsAsync = ref.watch(chatsProvider);
 
     return Scaffold(
       body: SafeArea(
@@ -35,6 +43,7 @@ class _ChatsTabState extends ConsumerState<ChatsTab> {
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: TextField(
                 controller: _search,
+                onChanged: (_) => setState(() {}),
                 decoration: const InputDecoration(
                   hintText: 'Поиск',
                   prefixIcon: Icon(Icons.search),
@@ -43,41 +52,135 @@ class _ChatsTabState extends ConsumerState<ChatsTab> {
               ),
             ),
             Expanded(
-              child: Center(
-                child: Column(
-                  mainAxisAlignment: .center,
-                  spacing: 12,
-                  children: [
-                    Icon(
-                      Icons.forum_outlined,
-                      size: 64,
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                    Text(
-                      'Чатов пока нет',
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    Text(
-                      'Нажмите «Новый чат», чтобы начать',
-                      textAlign: .center,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
+              child: chatsAsync.when(
+                data: (chats) => _list(context, theme, chats, myId),
+                loading: () => const Center(child: CircularProgressIndicator()),
+                error: (e, _) => _error(theme),
               ),
             ),
           ],
         ),
       ),
       floatingActionButton: FloatingActionButton.extended(
-        // Реальный создание чатов — следующим инкрементом (коллекции на сервере).
+        // Создание чатов — следующим инкрементом (выбор собеседника).
         onPressed: null,
         icon: const Icon(Icons.add_comment_rounded),
         label: const Text('Новый чат'),
+      ),
+    );
+  }
+
+  Widget _list(BuildContext context, ThemeData theme, List<Chat> chats, String myId) {
+    if (chats.isEmpty) {
+      return _empty(theme);
+    }
+
+    final query = _search.text.trim().toLowerCase();
+    final visible = query.isEmpty
+        ? chats
+        : chats.where((c) => c.title.toLowerCase().contains(query)).toList();
+
+    if (visible.isEmpty) {
+      return Center(
+        child: Text(
+          'Ничего не найдено',
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+      );
+    }
+
+    return ListView.separated(
+      itemCount: visible.length,
+      separatorBuilder: (_, _) => const Divider(height: 1, indent: 84),
+      itemBuilder: (_, i) => _tile(context, theme, visible[i], myId),
+    );
+  }
+
+  Widget _tile(BuildContext context, ThemeData theme, Chat chat, String myId) {
+    final preview = chat.lastMessage.isEmpty
+        ? 'Нет сообщений'
+        : (chat.lastSenderId == myId ? 'Вы: ${chat.lastMessage}' : chat.lastMessage);
+
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      onTap: () => context.push('/chat/${chat.id}'),
+      leading: Avatar(name: chat.title, radius: 26),
+      title: Text(
+        chat.title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+      ),
+      subtitle: Text(
+        preview,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: theme.textTheme.bodyMedium?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+      trailing: Text(
+        formatChatTime(chat.updatedAt),
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+
+  Widget _empty(ThemeData theme) {
+    return Center(
+      child: Column(
+        mainAxisAlignment: .center,
+        spacing: 12,
+        children: [
+          Icon(
+            Icons.forum_outlined,
+            size: 64,
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+          Text(
+            'Чатов пока нет',
+            style: theme.textTheme.titleMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          Text(
+            'Нажмите «Новый чат», чтобы начать',
+            textAlign: .center,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _error(ThemeData theme) {
+    return Center(
+      child: Column(
+        mainAxisAlignment: .center,
+        spacing: 12,
+        children: [
+          Icon(
+            Icons.cloud_off_rounded,
+            size: 64,
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+          Text(
+            'Не удалось загрузить чаты',
+            style: theme.textTheme.titleMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          FilledButton.tonal(
+            onPressed: () => ref.invalidate(chatsProvider),
+            child: const Text('Повторить'),
+          ),
+        ],
       ),
     );
   }
