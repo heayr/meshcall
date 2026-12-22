@@ -1,0 +1,1261 @@
+// GENERATED CODE - DO NOT MODIFY BY HAND
+
+part of 'database.dart';
+
+// ignore_for_file: type=lint
+class $CachedChatsTable extends CachedChats
+    with TableInfo<$CachedChatsTable, CachedChat> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $CachedChatsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<String> id = GeneratedColumn<String>(
+    'id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _titleMeta = const VerificationMeta('title');
+  @override
+  late final GeneratedColumn<String> title = GeneratedColumn<String>(
+    'title',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _memberIdsMeta = const VerificationMeta(
+    'memberIds',
+  );
+  @override
+  late final GeneratedColumn<String> memberIds = GeneratedColumn<String>(
+    'member_ids',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _lastMessageMeta = const VerificationMeta(
+    'lastMessage',
+  );
+  @override
+  late final GeneratedColumn<String> lastMessage = GeneratedColumn<String>(
+    'last_message',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _lastSenderIdMeta = const VerificationMeta(
+    'lastSenderId',
+  );
+  @override
+  late final GeneratedColumn<String> lastSenderId = GeneratedColumn<String>(
+    'last_sender_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _updatedAtMeta = const VerificationMeta(
+    'updatedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> updatedAt = GeneratedColumn<DateTime>(
+    'updated_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    title,
+    memberIds,
+    lastMessage,
+    lastSenderId,
+    updatedAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'cached_chats';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<CachedChat> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    } else if (isInserting) {
+      context.missing(_idMeta);
+    }
+    if (data.containsKey('title')) {
+      context.handle(
+        _titleMeta,
+        title.isAcceptableOrUnknown(data['title']!, _titleMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_titleMeta);
+    }
+    if (data.containsKey('member_ids')) {
+      context.handle(
+        _memberIdsMeta,
+        memberIds.isAcceptableOrUnknown(data['member_ids']!, _memberIdsMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_memberIdsMeta);
+    }
+    if (data.containsKey('last_message')) {
+      context.handle(
+        _lastMessageMeta,
+        lastMessage.isAcceptableOrUnknown(
+          data['last_message']!,
+          _lastMessageMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_lastMessageMeta);
+    }
+    if (data.containsKey('last_sender_id')) {
+      context.handle(
+        _lastSenderIdMeta,
+        lastSenderId.isAcceptableOrUnknown(
+          data['last_sender_id']!,
+          _lastSenderIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_lastSenderIdMeta);
+    }
+    if (data.containsKey('updated_at')) {
+      context.handle(
+        _updatedAtMeta,
+        updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_updatedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  CachedChat map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return CachedChat(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}id'],
+      )!,
+      title: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}title'],
+      )!,
+      memberIds: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}member_ids'],
+      )!,
+      lastMessage: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}last_message'],
+      )!,
+      lastSenderId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}last_sender_id'],
+      )!,
+      updatedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}updated_at'],
+      )!,
+    );
+  }
+
+  @override
+  $CachedChatsTable createAlias(String alias) {
+    return $CachedChatsTable(attachedDatabase, alias);
+  }
+}
+
+class CachedChat extends DataClass implements Insertable<CachedChat> {
+  final String id;
+  final String title;
+
+  /// Id участников через запятую (PocketBase id — алфавитно-цифровые).
+  final String memberIds;
+  final String lastMessage;
+  final String lastSenderId;
+  final DateTime updatedAt;
+  const CachedChat({
+    required this.id,
+    required this.title,
+    required this.memberIds,
+    required this.lastMessage,
+    required this.lastSenderId,
+    required this.updatedAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<String>(id);
+    map['title'] = Variable<String>(title);
+    map['member_ids'] = Variable<String>(memberIds);
+    map['last_message'] = Variable<String>(lastMessage);
+    map['last_sender_id'] = Variable<String>(lastSenderId);
+    map['updated_at'] = Variable<DateTime>(updatedAt);
+    return map;
+  }
+
+  CachedChatsCompanion toCompanion(bool nullToAbsent) {
+    return CachedChatsCompanion(
+      id: Value(id),
+      title: Value(title),
+      memberIds: Value(memberIds),
+      lastMessage: Value(lastMessage),
+      lastSenderId: Value(lastSenderId),
+      updatedAt: Value(updatedAt),
+    );
+  }
+
+  factory CachedChat.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return CachedChat(
+      id: serializer.fromJson<String>(json['id']),
+      title: serializer.fromJson<String>(json['title']),
+      memberIds: serializer.fromJson<String>(json['memberIds']),
+      lastMessage: serializer.fromJson<String>(json['lastMessage']),
+      lastSenderId: serializer.fromJson<String>(json['lastSenderId']),
+      updatedAt: serializer.fromJson<DateTime>(json['updatedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<String>(id),
+      'title': serializer.toJson<String>(title),
+      'memberIds': serializer.toJson<String>(memberIds),
+      'lastMessage': serializer.toJson<String>(lastMessage),
+      'lastSenderId': serializer.toJson<String>(lastSenderId),
+      'updatedAt': serializer.toJson<DateTime>(updatedAt),
+    };
+  }
+
+  CachedChat copyWith({
+    String? id,
+    String? title,
+    String? memberIds,
+    String? lastMessage,
+    String? lastSenderId,
+    DateTime? updatedAt,
+  }) => CachedChat(
+    id: id ?? this.id,
+    title: title ?? this.title,
+    memberIds: memberIds ?? this.memberIds,
+    lastMessage: lastMessage ?? this.lastMessage,
+    lastSenderId: lastSenderId ?? this.lastSenderId,
+    updatedAt: updatedAt ?? this.updatedAt,
+  );
+  CachedChat copyWithCompanion(CachedChatsCompanion data) {
+    return CachedChat(
+      id: data.id.present ? data.id.value : this.id,
+      title: data.title.present ? data.title.value : this.title,
+      memberIds: data.memberIds.present ? data.memberIds.value : this.memberIds,
+      lastMessage: data.lastMessage.present
+          ? data.lastMessage.value
+          : this.lastMessage,
+      lastSenderId: data.lastSenderId.present
+          ? data.lastSenderId.value
+          : this.lastSenderId,
+      updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CachedChat(')
+          ..write('id: $id, ')
+          ..write('title: $title, ')
+          ..write('memberIds: $memberIds, ')
+          ..write('lastMessage: $lastMessage, ')
+          ..write('lastSenderId: $lastSenderId, ')
+          ..write('updatedAt: $updatedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(id, title, memberIds, lastMessage, lastSenderId, updatedAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is CachedChat &&
+          other.id == this.id &&
+          other.title == this.title &&
+          other.memberIds == this.memberIds &&
+          other.lastMessage == this.lastMessage &&
+          other.lastSenderId == this.lastSenderId &&
+          other.updatedAt == this.updatedAt);
+}
+
+class CachedChatsCompanion extends UpdateCompanion<CachedChat> {
+  final Value<String> id;
+  final Value<String> title;
+  final Value<String> memberIds;
+  final Value<String> lastMessage;
+  final Value<String> lastSenderId;
+  final Value<DateTime> updatedAt;
+  final Value<int> rowid;
+  const CachedChatsCompanion({
+    this.id = const Value.absent(),
+    this.title = const Value.absent(),
+    this.memberIds = const Value.absent(),
+    this.lastMessage = const Value.absent(),
+    this.lastSenderId = const Value.absent(),
+    this.updatedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  CachedChatsCompanion.insert({
+    required String id,
+    required String title,
+    required String memberIds,
+    required String lastMessage,
+    required String lastSenderId,
+    required DateTime updatedAt,
+    this.rowid = const Value.absent(),
+  }) : id = Value(id),
+       title = Value(title),
+       memberIds = Value(memberIds),
+       lastMessage = Value(lastMessage),
+       lastSenderId = Value(lastSenderId),
+       updatedAt = Value(updatedAt);
+  static Insertable<CachedChat> custom({
+    Expression<String>? id,
+    Expression<String>? title,
+    Expression<String>? memberIds,
+    Expression<String>? lastMessage,
+    Expression<String>? lastSenderId,
+    Expression<DateTime>? updatedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (title != null) 'title': title,
+      if (memberIds != null) 'member_ids': memberIds,
+      if (lastMessage != null) 'last_message': lastMessage,
+      if (lastSenderId != null) 'last_sender_id': lastSenderId,
+      if (updatedAt != null) 'updated_at': updatedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  CachedChatsCompanion copyWith({
+    Value<String>? id,
+    Value<String>? title,
+    Value<String>? memberIds,
+    Value<String>? lastMessage,
+    Value<String>? lastSenderId,
+    Value<DateTime>? updatedAt,
+    Value<int>? rowid,
+  }) {
+    return CachedChatsCompanion(
+      id: id ?? this.id,
+      title: title ?? this.title,
+      memberIds: memberIds ?? this.memberIds,
+      lastMessage: lastMessage ?? this.lastMessage,
+      lastSenderId: lastSenderId ?? this.lastSenderId,
+      updatedAt: updatedAt ?? this.updatedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<String>(id.value);
+    }
+    if (title.present) {
+      map['title'] = Variable<String>(title.value);
+    }
+    if (memberIds.present) {
+      map['member_ids'] = Variable<String>(memberIds.value);
+    }
+    if (lastMessage.present) {
+      map['last_message'] = Variable<String>(lastMessage.value);
+    }
+    if (lastSenderId.present) {
+      map['last_sender_id'] = Variable<String>(lastSenderId.value);
+    }
+    if (updatedAt.present) {
+      map['updated_at'] = Variable<DateTime>(updatedAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CachedChatsCompanion(')
+          ..write('id: $id, ')
+          ..write('title: $title, ')
+          ..write('memberIds: $memberIds, ')
+          ..write('lastMessage: $lastMessage, ')
+          ..write('lastSenderId: $lastSenderId, ')
+          ..write('updatedAt: $updatedAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $CachedMessagesTable extends CachedMessages
+    with TableInfo<$CachedMessagesTable, CachedMessage> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $CachedMessagesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<String> id = GeneratedColumn<String>(
+    'id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _chatIdMeta = const VerificationMeta('chatId');
+  @override
+  late final GeneratedColumn<String> chatId = GeneratedColumn<String>(
+    'chat_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _authorIdMeta = const VerificationMeta(
+    'authorId',
+  );
+  @override
+  late final GeneratedColumn<String> authorId = GeneratedColumn<String>(
+    'author_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _messageTextMeta = const VerificationMeta(
+    'messageText',
+  );
+  @override
+  late final GeneratedColumn<String> messageText = GeneratedColumn<String>(
+    'message_text',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _createdAtMeta = const VerificationMeta(
+    'createdAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> createdAt = GeneratedColumn<DateTime>(
+    'created_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    chatId,
+    authorId,
+    messageText,
+    createdAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'cached_messages';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<CachedMessage> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    } else if (isInserting) {
+      context.missing(_idMeta);
+    }
+    if (data.containsKey('chat_id')) {
+      context.handle(
+        _chatIdMeta,
+        chatId.isAcceptableOrUnknown(data['chat_id']!, _chatIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_chatIdMeta);
+    }
+    if (data.containsKey('author_id')) {
+      context.handle(
+        _authorIdMeta,
+        authorId.isAcceptableOrUnknown(data['author_id']!, _authorIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_authorIdMeta);
+    }
+    if (data.containsKey('message_text')) {
+      context.handle(
+        _messageTextMeta,
+        messageText.isAcceptableOrUnknown(
+          data['message_text']!,
+          _messageTextMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_messageTextMeta);
+    }
+    if (data.containsKey('created_at')) {
+      context.handle(
+        _createdAtMeta,
+        createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_createdAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  CachedMessage map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return CachedMessage(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}id'],
+      )!,
+      chatId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}chat_id'],
+      )!,
+      authorId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}author_id'],
+      )!,
+      messageText: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}message_text'],
+      )!,
+      createdAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}created_at'],
+      )!,
+    );
+  }
+
+  @override
+  $CachedMessagesTable createAlias(String alias) {
+    return $CachedMessagesTable(attachedDatabase, alias);
+  }
+}
+
+class CachedMessage extends DataClass implements Insertable<CachedMessage> {
+  final String id;
+  final String chatId;
+  final String authorId;
+
+  /// Колонка `text` занята методом Table, поэтому именуем иначе.
+  final String messageText;
+  final DateTime createdAt;
+  const CachedMessage({
+    required this.id,
+    required this.chatId,
+    required this.authorId,
+    required this.messageText,
+    required this.createdAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<String>(id);
+    map['chat_id'] = Variable<String>(chatId);
+    map['author_id'] = Variable<String>(authorId);
+    map['message_text'] = Variable<String>(messageText);
+    map['created_at'] = Variable<DateTime>(createdAt);
+    return map;
+  }
+
+  CachedMessagesCompanion toCompanion(bool nullToAbsent) {
+    return CachedMessagesCompanion(
+      id: Value(id),
+      chatId: Value(chatId),
+      authorId: Value(authorId),
+      messageText: Value(messageText),
+      createdAt: Value(createdAt),
+    );
+  }
+
+  factory CachedMessage.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return CachedMessage(
+      id: serializer.fromJson<String>(json['id']),
+      chatId: serializer.fromJson<String>(json['chatId']),
+      authorId: serializer.fromJson<String>(json['authorId']),
+      messageText: serializer.fromJson<String>(json['messageText']),
+      createdAt: serializer.fromJson<DateTime>(json['createdAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<String>(id),
+      'chatId': serializer.toJson<String>(chatId),
+      'authorId': serializer.toJson<String>(authorId),
+      'messageText': serializer.toJson<String>(messageText),
+      'createdAt': serializer.toJson<DateTime>(createdAt),
+    };
+  }
+
+  CachedMessage copyWith({
+    String? id,
+    String? chatId,
+    String? authorId,
+    String? messageText,
+    DateTime? createdAt,
+  }) => CachedMessage(
+    id: id ?? this.id,
+    chatId: chatId ?? this.chatId,
+    authorId: authorId ?? this.authorId,
+    messageText: messageText ?? this.messageText,
+    createdAt: createdAt ?? this.createdAt,
+  );
+  CachedMessage copyWithCompanion(CachedMessagesCompanion data) {
+    return CachedMessage(
+      id: data.id.present ? data.id.value : this.id,
+      chatId: data.chatId.present ? data.chatId.value : this.chatId,
+      authorId: data.authorId.present ? data.authorId.value : this.authorId,
+      messageText: data.messageText.present
+          ? data.messageText.value
+          : this.messageText,
+      createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CachedMessage(')
+          ..write('id: $id, ')
+          ..write('chatId: $chatId, ')
+          ..write('authorId: $authorId, ')
+          ..write('messageText: $messageText, ')
+          ..write('createdAt: $createdAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(id, chatId, authorId, messageText, createdAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is CachedMessage &&
+          other.id == this.id &&
+          other.chatId == this.chatId &&
+          other.authorId == this.authorId &&
+          other.messageText == this.messageText &&
+          other.createdAt == this.createdAt);
+}
+
+class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
+  final Value<String> id;
+  final Value<String> chatId;
+  final Value<String> authorId;
+  final Value<String> messageText;
+  final Value<DateTime> createdAt;
+  final Value<int> rowid;
+  const CachedMessagesCompanion({
+    this.id = const Value.absent(),
+    this.chatId = const Value.absent(),
+    this.authorId = const Value.absent(),
+    this.messageText = const Value.absent(),
+    this.createdAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  CachedMessagesCompanion.insert({
+    required String id,
+    required String chatId,
+    required String authorId,
+    required String messageText,
+    required DateTime createdAt,
+    this.rowid = const Value.absent(),
+  }) : id = Value(id),
+       chatId = Value(chatId),
+       authorId = Value(authorId),
+       messageText = Value(messageText),
+       createdAt = Value(createdAt);
+  static Insertable<CachedMessage> custom({
+    Expression<String>? id,
+    Expression<String>? chatId,
+    Expression<String>? authorId,
+    Expression<String>? messageText,
+    Expression<DateTime>? createdAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (chatId != null) 'chat_id': chatId,
+      if (authorId != null) 'author_id': authorId,
+      if (messageText != null) 'message_text': messageText,
+      if (createdAt != null) 'created_at': createdAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  CachedMessagesCompanion copyWith({
+    Value<String>? id,
+    Value<String>? chatId,
+    Value<String>? authorId,
+    Value<String>? messageText,
+    Value<DateTime>? createdAt,
+    Value<int>? rowid,
+  }) {
+    return CachedMessagesCompanion(
+      id: id ?? this.id,
+      chatId: chatId ?? this.chatId,
+      authorId: authorId ?? this.authorId,
+      messageText: messageText ?? this.messageText,
+      createdAt: createdAt ?? this.createdAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<String>(id.value);
+    }
+    if (chatId.present) {
+      map['chat_id'] = Variable<String>(chatId.value);
+    }
+    if (authorId.present) {
+      map['author_id'] = Variable<String>(authorId.value);
+    }
+    if (messageText.present) {
+      map['message_text'] = Variable<String>(messageText.value);
+    }
+    if (createdAt.present) {
+      map['created_at'] = Variable<DateTime>(createdAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CachedMessagesCompanion(')
+          ..write('id: $id, ')
+          ..write('chatId: $chatId, ')
+          ..write('authorId: $authorId, ')
+          ..write('messageText: $messageText, ')
+          ..write('createdAt: $createdAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+abstract class _$AppDatabase extends GeneratedDatabase {
+  _$AppDatabase(QueryExecutor e) : super(e);
+  $AppDatabaseManager get managers => $AppDatabaseManager(this);
+  late final $CachedChatsTable cachedChats = $CachedChatsTable(this);
+  late final $CachedMessagesTable cachedMessages = $CachedMessagesTable(this);
+  @override
+  Iterable<TableInfo<Table, Object?>> get allTables =>
+      allSchemaEntities.whereType<TableInfo<Table, Object?>>();
+  @override
+  List<DatabaseSchemaEntity> get allSchemaEntities => [
+    cachedChats,
+    cachedMessages,
+  ];
+}
+
+typedef $$CachedChatsTableCreateCompanionBuilder =
+    CachedChatsCompanion Function({
+      required String id,
+      required String title,
+      required String memberIds,
+      required String lastMessage,
+      required String lastSenderId,
+      required DateTime updatedAt,
+      Value<int> rowid,
+    });
+typedef $$CachedChatsTableUpdateCompanionBuilder =
+    CachedChatsCompanion Function({
+      Value<String> id,
+      Value<String> title,
+      Value<String> memberIds,
+      Value<String> lastMessage,
+      Value<String> lastSenderId,
+      Value<DateTime> updatedAt,
+      Value<int> rowid,
+    });
+
+class $$CachedChatsTableFilterComposer
+    extends Composer<_$AppDatabase, $CachedChatsTable> {
+  $$CachedChatsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get title => $composableBuilder(
+    column: $table.title,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get memberIds => $composableBuilder(
+    column: $table.memberIds,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get lastMessage => $composableBuilder(
+    column: $table.lastMessage,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get lastSenderId => $composableBuilder(
+    column: $table.lastSenderId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$CachedChatsTableOrderingComposer
+    extends Composer<_$AppDatabase, $CachedChatsTable> {
+  $$CachedChatsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get title => $composableBuilder(
+    column: $table.title,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get memberIds => $composableBuilder(
+    column: $table.memberIds,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get lastMessage => $composableBuilder(
+    column: $table.lastMessage,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get lastSenderId => $composableBuilder(
+    column: $table.lastSenderId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$CachedChatsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $CachedChatsTable> {
+  $$CachedChatsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get title =>
+      $composableBuilder(column: $table.title, builder: (column) => column);
+
+  GeneratedColumn<String> get memberIds =>
+      $composableBuilder(column: $table.memberIds, builder: (column) => column);
+
+  GeneratedColumn<String> get lastMessage => $composableBuilder(
+    column: $table.lastMessage,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get lastSenderId => $composableBuilder(
+    column: $table.lastSenderId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
+}
+
+class $$CachedChatsTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $CachedChatsTable,
+          CachedChat,
+          $$CachedChatsTableFilterComposer,
+          $$CachedChatsTableOrderingComposer,
+          $$CachedChatsTableAnnotationComposer,
+          $$CachedChatsTableCreateCompanionBuilder,
+          $$CachedChatsTableUpdateCompanionBuilder,
+          (
+            CachedChat,
+            BaseReferences<_$AppDatabase, $CachedChatsTable, CachedChat>,
+          ),
+          CachedChat,
+          PrefetchHooks Function()
+        > {
+  $$CachedChatsTableTableManager(_$AppDatabase db, $CachedChatsTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$CachedChatsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$CachedChatsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$CachedChatsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> id = const Value.absent(),
+                Value<String> title = const Value.absent(),
+                Value<String> memberIds = const Value.absent(),
+                Value<String> lastMessage = const Value.absent(),
+                Value<String> lastSenderId = const Value.absent(),
+                Value<DateTime> updatedAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => CachedChatsCompanion(
+                id: id,
+                title: title,
+                memberIds: memberIds,
+                lastMessage: lastMessage,
+                lastSenderId: lastSenderId,
+                updatedAt: updatedAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String id,
+                required String title,
+                required String memberIds,
+                required String lastMessage,
+                required String lastSenderId,
+                required DateTime updatedAt,
+                Value<int> rowid = const Value.absent(),
+              }) => CachedChatsCompanion.insert(
+                id: id,
+                title: title,
+                memberIds: memberIds,
+                lastMessage: lastMessage,
+                lastSenderId: lastSenderId,
+                updatedAt: updatedAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$CachedChatsTable, CachedChat>(table),
+                  BaseReferences<_$AppDatabase, $CachedChatsTable, CachedChat>(
+                    db,
+                    table,
+                    e,
+                  ),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$CachedChatsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $CachedChatsTable,
+      CachedChat,
+      $$CachedChatsTableFilterComposer,
+      $$CachedChatsTableOrderingComposer,
+      $$CachedChatsTableAnnotationComposer,
+      $$CachedChatsTableCreateCompanionBuilder,
+      $$CachedChatsTableUpdateCompanionBuilder,
+      (
+        CachedChat,
+        BaseReferences<_$AppDatabase, $CachedChatsTable, CachedChat>,
+      ),
+      CachedChat,
+      PrefetchHooks Function()
+    >;
+typedef $$CachedMessagesTableCreateCompanionBuilder =
+    CachedMessagesCompanion Function({
+      required String id,
+      required String chatId,
+      required String authorId,
+      required String messageText,
+      required DateTime createdAt,
+      Value<int> rowid,
+    });
+typedef $$CachedMessagesTableUpdateCompanionBuilder =
+    CachedMessagesCompanion Function({
+      Value<String> id,
+      Value<String> chatId,
+      Value<String> authorId,
+      Value<String> messageText,
+      Value<DateTime> createdAt,
+      Value<int> rowid,
+    });
+
+class $$CachedMessagesTableFilterComposer
+    extends Composer<_$AppDatabase, $CachedMessagesTable> {
+  $$CachedMessagesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get chatId => $composableBuilder(
+    column: $table.chatId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get authorId => $composableBuilder(
+    column: $table.authorId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get messageText => $composableBuilder(
+    column: $table.messageText,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$CachedMessagesTableOrderingComposer
+    extends Composer<_$AppDatabase, $CachedMessagesTable> {
+  $$CachedMessagesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get chatId => $composableBuilder(
+    column: $table.chatId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get authorId => $composableBuilder(
+    column: $table.authorId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get messageText => $composableBuilder(
+    column: $table.messageText,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get createdAt => $composableBuilder(
+    column: $table.createdAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$CachedMessagesTableAnnotationComposer
+    extends Composer<_$AppDatabase, $CachedMessagesTable> {
+  $$CachedMessagesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get chatId =>
+      $composableBuilder(column: $table.chatId, builder: (column) => column);
+
+  GeneratedColumn<String> get authorId =>
+      $composableBuilder(column: $table.authorId, builder: (column) => column);
+
+  GeneratedColumn<String> get messageText => $composableBuilder(
+    column: $table.messageText,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get createdAt =>
+      $composableBuilder(column: $table.createdAt, builder: (column) => column);
+}
+
+class $$CachedMessagesTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $CachedMessagesTable,
+          CachedMessage,
+          $$CachedMessagesTableFilterComposer,
+          $$CachedMessagesTableOrderingComposer,
+          $$CachedMessagesTableAnnotationComposer,
+          $$CachedMessagesTableCreateCompanionBuilder,
+          $$CachedMessagesTableUpdateCompanionBuilder,
+          (
+            CachedMessage,
+            BaseReferences<_$AppDatabase, $CachedMessagesTable, CachedMessage>,
+          ),
+          CachedMessage,
+          PrefetchHooks Function()
+        > {
+  $$CachedMessagesTableTableManager(
+    _$AppDatabase db,
+    $CachedMessagesTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$CachedMessagesTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$CachedMessagesTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$CachedMessagesTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> id = const Value.absent(),
+                Value<String> chatId = const Value.absent(),
+                Value<String> authorId = const Value.absent(),
+                Value<String> messageText = const Value.absent(),
+                Value<DateTime> createdAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => CachedMessagesCompanion(
+                id: id,
+                chatId: chatId,
+                authorId: authorId,
+                messageText: messageText,
+                createdAt: createdAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String id,
+                required String chatId,
+                required String authorId,
+                required String messageText,
+                required DateTime createdAt,
+                Value<int> rowid = const Value.absent(),
+              }) => CachedMessagesCompanion.insert(
+                id: id,
+                chatId: chatId,
+                authorId: authorId,
+                messageText: messageText,
+                createdAt: createdAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$CachedMessagesTable, CachedMessage>(table),
+                  BaseReferences<
+                    _$AppDatabase,
+                    $CachedMessagesTable,
+                    CachedMessage
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$CachedMessagesTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $CachedMessagesTable,
+      CachedMessage,
+      $$CachedMessagesTableFilterComposer,
+      $$CachedMessagesTableOrderingComposer,
+      $$CachedMessagesTableAnnotationComposer,
+      $$CachedMessagesTableCreateCompanionBuilder,
+      $$CachedMessagesTableUpdateCompanionBuilder,
+      (
+        CachedMessage,
+        BaseReferences<_$AppDatabase, $CachedMessagesTable, CachedMessage>,
+      ),
+      CachedMessage,
+      PrefetchHooks Function()
+    >;
+
+class $AppDatabaseManager {
+  final _$AppDatabase _db;
+  $AppDatabaseManager(this._db);
+  $$CachedChatsTableTableManager get cachedChats =>
+      $$CachedChatsTableTableManager(_db, _db.cachedChats);
+  $$CachedMessagesTableTableManager get cachedMessages =>
+      $$CachedMessagesTableTableManager(_db, _db.cachedMessages);
+}

@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pocketbase/pocketbase.dart';
 
 import 'auth_controller.dart';
+import 'db/database.dart';
 import 'models.dart';
 
 /// Список чатов текущего пользователя.
@@ -13,6 +14,7 @@ final chatsProvider = AsyncNotifierProvider<ChatsNotifier, List<Chat>>(
 
 class ChatsNotifier extends AsyncNotifier<List<Chat>> {
   PocketBase get _pb => ref.read(pocketBaseProvider);
+  AppDatabase get _db => ref.read(appDatabaseProvider);
 
   UnsubscribeFunc? _unsubscribe;
 
@@ -24,13 +26,27 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
       return const <Chat>[];
     }
 
+    // Кэш показываем сразу — быстрый холодный старт и офлайн-режим.
+    final cached = await _db.chats();
+    if (cached.isNotEmpty) {
+      state = AsyncData(cached);
+    }
+
     final myId = _pb.authStore.record?.id ?? '';
-    final records = await _pb.collection('chats').getFullList(
-      expand: 'members',
-      sort: '-updated',
-    );
-    final chats = [for (final r in records) Chat.fromRecord(r, myId)]
-      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    List<Chat> chats;
+    try {
+      final records = await _pb.collection('chats').getFullList(
+        expand: 'members',
+        sort: '-updated',
+      );
+      chats = [for (final r in records) Chat.fromRecord(r, myId)]
+        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      await _db.saveChats(chats);
+    } catch (_) {
+      // Офлайн: отдаём кэш, если он есть; иначе ошибка.
+      if (cached.isNotEmpty) return cached;
+      rethrow;
+    }
 
     await _subscribe(myId);
     return chats;
@@ -79,6 +95,18 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
     }
     next.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     state = AsyncData(next);
+
+    // Кэш: сохраняем изменение fire-and-forget.
+    if (e.action == 'delete') {
+      _db.deleteChat(incoming.id);
+    } else {
+      final i = current.indexWhere((c) => c.id == incoming.id);
+      // Событие без expand.members — кэш храним с уже известными данными.
+      final toSave = incoming.memberIds.isEmpty && i >= 0
+          ? next[i]
+          : incoming;
+      _db.saveChats([toSave]);
+    }
   }
 }
 
@@ -94,17 +122,32 @@ class MessagesNotifier extends AsyncNotifier<List<Message>> {
   final String chatId;
 
   PocketBase get _pb => ref.read(pocketBaseProvider);
+  AppDatabase get _db => ref.read(appDatabaseProvider);
 
   UnsubscribeFunc? _unsubscribe;
 
   @override
   Future<List<Message>> build() async {
-    final records = await _pb.collection('messages').getFullList(
-      filter: 'chat="$chatId"',
-      sort: 'created',
-    );
-    final messages = [for (final r in records) Message.fromRecord(r)]
-      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    // Кэш показываем сразу — история чата видна до ответа сервера.
+    final cached = await _db.messagesForChat(chatId);
+    if (cached.isNotEmpty) {
+      state = AsyncData(cached);
+    }
+
+    List<Message> messages;
+    try {
+      final records = await _pb.collection('messages').getFullList(
+        filter: 'chat="$chatId"',
+        sort: 'created',
+      );
+      messages = [for (final r in records) Message.fromRecord(r)]
+        ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+      await _db.saveMessages(messages);
+    } catch (_) {
+      // Офлайн: отдаём кэш, если он есть; иначе ошибка.
+      if (cached.isNotEmpty) return cached;
+      rethrow;
+    }
 
     await _subscribe();
     return messages;
@@ -146,6 +189,13 @@ class MessagesNotifier extends AsyncNotifier<List<Message>> {
     }
     next.sort((a, b) => a.createdAt.compareTo(b.createdAt));
     state = AsyncData(next);
+
+    // Кэш: сохраняем изменение fire-and-forget.
+    if (e.action == 'delete') {
+      _db.deleteMessage(message.id);
+    } else {
+      _db.saveMessages([message]);
+    }
   }
 
   /// Отправка: сразу добавляем сообщение в список (оптимистично),
@@ -160,6 +210,9 @@ class MessagesNotifier extends AsyncNotifier<List<Message>> {
       'text': text,
     });
     final message = Message.fromRecord(record);
+
+    // Кэш: сразу сохраняем отправленное сообщение.
+    _db.saveMessages([message]);
 
     final current = state.value ?? const <Message>[];
     final next = [...current];
