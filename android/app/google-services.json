@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "612379832088",
+    "project_id": "meshcall-518520",
+    "storage_bucket": "meshcall-518520.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:612379832088:android:30ae48962801206d68786d",
+        "android_client_info": {
+          "package_name": "website.nologs.meshcall2"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBBO8uIWOyRvTcmvbo8yPC4l9xI3lvltfA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
