@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pocketbase/pocketbase.dart';
 
@@ -22,6 +24,8 @@ final authControllerProvider = NotifierProvider<AuthController, AuthState>(AuthC
 class AuthController extends Notifier<AuthState> {
   PocketBase get _pb => ref.read(pocketBaseProvider);
 
+  Timer? _retry;
+
   @override
   AuthState build() {
     if (!_pb.authStore.isValid) {
@@ -42,21 +46,36 @@ class AuthController extends Notifier<AuthState> {
     }
     try {
       final auth = await _pb.collection('users').authRefresh();
+      _retry?.cancel();
+      _retry = null;
       state = AuthState(
         status: _statusOf(auth.record),
         email: auth.record.getStringValue('email'),
       );
     } on ClientException catch (e) {
       if (e.statusCode == 401 || e.statusCode == 403) {
+        _retry?.cancel();
+        _retry = null;
         _pb.authStore.clear();
         state = const AuthState(
           status: AuthStatus.unauthenticated,
           error: 'Сессия истекла — войдите заново',
         );
+      } else if (e.statusCode == 0) {
+        // Соединение не установлено (сети нет/моргнула) — SDK отдаёт 0.
+        // Ретраим, пока статус не определён (splash).
+        _retry?.cancel();
+        _retry = Timer(const Duration(seconds: 3), () {
+          if (state.status == AuthStatus.unknown) _refresh();
+        });
       }
-      // Прочие ошибки (нет сети и т.п.) — остаёмся на текущем экране.
+      // Прочие коды сервера — остаёмся на текущем экране, без retries.
     } catch (_) {
-      // Нет сети — молча игнорируем, поллинг повторит.
+      // Прочие ошибки (сеть моргнула): ретраим, пока статус не определён (splash).
+      _retry?.cancel();
+      _retry = Timer(const Duration(seconds: 3), () {
+        if (state.status == AuthStatus.unknown) _refresh();
+      });
     }
   }
 
