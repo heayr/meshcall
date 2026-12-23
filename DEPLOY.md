@@ -97,3 +97,17 @@ Python stdlib HTTP-сервис без зависимостей (JWT HS256 вр�
 - Проверено на A06 (Wi-Fi): вкладка «Контакты» открывается, пикер показывает Тест 2/Тест 3 (себя исключает), контакт добавляется и виден в списке, тап по контакту открывает чат, FAB «Новый чат» → Тест 3 создаёт чат и сообщение отправляется (✓).
 - Про «краш» (диалог «Процесс website.nologs.meshcall2 перестал работать»): процесс не падал — диалог был от убийства старого процесса при `adb install -r`. В `logcat -b crash`/dropbox записей нет, приложение живо и работает.
 - Прочее: `dart format` прогнан по всему репо (большая часть диффа — форматирование); тесты 11/11, `flutter analyze` без замечаний.
+
+## Десктоп: Linux и Windows (23.12.2026)
+
+- **Linux**: `flutter build linux --debug|release` → `build/linux/x64/debug/bundle/meshcall2` (self-contained bundle: запускать бинарник из папки bundle). Проверено на Xvfb `:99` (1280×800): вход, восстановление сессии, 2-панельные чаты, звонок PC→телефон end-to-end (аудио+видео VP8 1280×720, UDP).
+- UI-адаптив: ширина ≥700 (кWideBreakpoint, `lib/src/responsive.dart`) — NavigationRail + 2-панельные чаты (`/chats/:id` внутри вкладки, `openChatRoute()`); уже — нижняя NavigationBar + полноэкранный push `/chat/:id` (телефонный путь не изменился).
+- Звонки на десктопе: `permission_handler` не имеет Linux-реализации — гейт разрешений пропускается (try/catch), публикация медиа best-effort (`_publishSafe`, таймаут 5 с). На Windows гейт работает как на Android.
+- Лаги видео на тестовом Xvfb — программный рендер, не баг звонка; на реальном мониторе (`:0`, GPU) плавно.
+- **Windows**: exe нельзя скрестить из Linux — сборка только на машине с Windows:
+  1. Windows 10/11 x64.
+  2. [Visual Studio 2022](https://visualstudio.microsoft.com/downloads/) → workload **«Desktop development with C++»** (в т.ч. Windows SDK).
+  3. [Flutter SDK](https://docs.flutter.dev/get-started/install/windows) → распаковать, добавить `flutter\bin` в PATH.
+  4. В папке проекта: `flutter doctor` (должен показать ✓ Visual Studio, ✓ Chrome для web не нужен), затем `build_windows.bat` (или вручную `flutter pub get && flutter build windows --release`).
+  5. Результат: `build\windows\x64\runner\Release\` — копируется целиком, запуск `meshcall2.exe`.
+  - Первая сборка медленная (Gradle/CMake), последующие быстрые. Release-сборка без дебаг-слоёв.
