@@ -101,7 +101,16 @@ class SettingsTab extends ConsumerWidget {
                       ListTile(
                         leading: const Icon(Icons.info_outline),
                         title: const Text('О приложении'),
-                        subtitle: const Text('Meshcall 0.1.0 (dev)'),
+                        // Реальная версия (Android — из PackageInfo, иначе «dev»).
+                        subtitle: FutureBuilder<InstalledVersion>(
+                          future: UpdateService.installed(),
+                          builder: (context, snapshot) {
+                            final v = snapshot.data;
+                            return Text(
+                              v == null ? 'Meshcall' : 'Meshcall ${v.versionName}',
+                            );
+                          },
+                        ),
                       ),
                       // In-app обновления — только Android (APK с сервера + системный установщик).
                       if (Platform.isAndroid) ...[

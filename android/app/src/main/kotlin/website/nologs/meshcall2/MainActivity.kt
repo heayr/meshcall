@@ -38,17 +38,23 @@ class MainActivity : FlutterActivity() {
                             result.error("no_file", "Файл не найден: $path", null)
                             return@setMethodCallHandler
                         }
-                        val uri: Uri =
-                            FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-                        val intent = Intent(Intent.ACTION_VIEW).apply {
-                            setDataAndType(uri, "application/vnd.android.package-archive")
-                            addFlags(
-                                Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                                    Intent.FLAG_ACTIVITY_NEW_TASK,
-                            )
+                        try {
+                            val uri: Uri =
+                                FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                            android.util.Log.i("meshcall/update", "installApk: $uri")
+                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, "application/vnd.android.package-archive")
+                                addFlags(
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                        Intent.FLAG_ACTIVITY_NEW_TASK,
+                                )
+                            }
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            android.util.Log.e("meshcall/update", "installApk failed", e)
+                            result.error("install_failed", e.message, null)
                         }
-                        startActivity(intent)
-                        result.success(true)
                     }
                     else -> result.notImplemented()
                 }

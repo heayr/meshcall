@@ -132,3 +132,16 @@ Python stdlib HTTP-сервис без зависимостей (JWT HS256 вр�
 - record_linux регистрируется dart- registrant'ом (`RecordLinux.registerWith()` — генерируется автоматически, C++-плагин пустая заглушка). Проверено: регистрант пересобран после `pub add`.
 - Drift v6: колонки `voiceFile`/`voiceSec` + самовосстановление (PRAGMA + addColumn).
 - Проверено на телефоне (A06, test2): запись → отправка → файл на VPS (`voice_sec=1`) → тап play → AudioTrack играет (~1.2 с), UI play/pause.
+
+## In-app обновления без Google Play (23.12.2026)
+
+- Механика: клиент GET `$kPocketBaseUrl/update.json` (манифест `{versionCode, versionName, url, notes}`) → сравнивает versionCode с установленным (PackageInfo) → диалог «Новая версия» → скачивание APK в кэш (`cache/updates/meshcall2-<code>.apk`, прогресс) → передача системному установщику через MethodChannel `meshcall/update` (`installApk`, FileProvider URI `website.nologs.meshcall2.fileprovider`).
+- Сервер: `update.json` + APK лежат в `/opt/meshcall/pb_public/` (статика через Traefik `/pb`). Проверка: `curl -s https://ms.nologs.website/pb/update.json`.
+- **Нумерация версий — важная ловушка**: `flutter build apk --split-per-abi` добавляет к versionCode из pubspec смещение по ABI (arm64-v8a → +2000). Телефон репортит PackageInfo-версию (напр. pubspec `1.0.3+4` → установлено `2004`). В `update.json` должен быть versionCode, который репортит телефон (2004), иначе «У вас последняя версия» даже при новой сборке. Проверка фактической версии: `aapt2 dump badging <apk> | grep versionCode`.
+- Выкладка новой версии:
+  1. Bump `pubspec.yaml` (напр. `1.0.4+5`).
+  2. `JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u all_proxy flutter build apk --release --split-per-abi` (JDK 17 падает на lint; JDK 21 через apt).
+  3. `scp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk` + новый `update.json` на VPS в `/opt/meshcall/pb_public/`, APK переименовать `meshcall2-<version>.apk`, URL в манифесте — `https://ms.nologs.website/pb/meshcall2-<version>.apk`.
+- Установка на устройстве: системный установщик требует разрешения «Установить неизвестные приложения» (`REQUEST_INSTALL_PACKAGES` в манифесте). На тест-устройствах выдаётся через `adb shell appops set website.nologs.meshcall2 REQUEST_INSTALL_PACKAGES allow` (на реальных телефонах — системный запрос при первом запуске установщика). Play Protect может показать экран «Рекомендуется проверка приложения» — нормальное поведение для APK вне Play.
+- Подпись: release-сборка подписана debug-ключом (`signingConfig = debug` в `build.gradle.kts`) — ставится поверх debug-сборки на телефоне. Для продакшена нужен настоящий ключ (не коммитить).
+- Проверено end-to-end на телефоне (A06, founder): 1.0.2 (2003) → диалог «Новая версия 1.0.3» → скачивание 38MB с прогрессом → системный установщик → установка → 1.0.3 (2004) → сессия founder цела → «Проверить обновления» → «У вас последняя версия (1.0.3)».
