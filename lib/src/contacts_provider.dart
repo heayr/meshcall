@@ -77,7 +77,8 @@ class ContactsNotifier extends AsyncNotifier<List<Contact>> {
       case 'create':
       case 'update':
         final i = next.indexWhere((c) => c.id == incoming.id);
-        // Событие без expand.contact — имя/email берём из уже известной записи.
+        // Событие без expand.contact — имя/email/телефон берём из уже
+        // известной записи.
         final known = i >= 0 ? current[i] : null;
         final resolved = incoming.email.isEmpty && known != null
             ? Contact(
@@ -85,6 +86,7 @@ class ContactsNotifier extends AsyncNotifier<List<Contact>> {
                 userId: incoming.userId,
                 name: known.name,
                 email: known.email,
+                phone: known.phone,
               )
             : incoming;
         if (i < 0) {
@@ -122,6 +124,7 @@ class ContactsNotifier extends AsyncNotifier<List<Contact>> {
       userId: user.id,
       name: user.name,
       email: user.email,
+      phone: user.phone,
     );
     final next = [...current, contact]
       ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));

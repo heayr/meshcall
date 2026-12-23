@@ -80,6 +80,7 @@ class Contact {
     required this.userId,
     required this.name,
     required this.email,
+    this.phone = '',
   });
 
   /// Id записи контакта (не пользователя).
@@ -89,6 +90,9 @@ class Contact {
   final String userId;
   final String name;
   final String email;
+
+  /// Номер телефона (виден всем аутентифицированным — для поиска).
+  final String phone;
 
   factory Contact.fromRecord(RecordModel record) {
     // expand.contact — одиночная relation; без него имя берём из email.
@@ -110,17 +114,26 @@ class Contact {
       userId: record.getStringValue('contact'),
       name: name.isEmpty ? 'Контакт' : name,
       email: email,
+      phone: user?.getStringValue('phone') ?? '',
     );
   }
 }
 
 /// Пользователь для выбора в списке (поиск контактов / новый чат).
 class UserOption {
-  const UserOption({required this.id, required this.name, required this.email});
+  const UserOption({
+    required this.id,
+    required this.name,
+    required this.email,
+    this.phone = '',
+  });
 
   final String id;
   final String name;
   final String email;
+
+  /// Номер телефона (виден всем аутентифицированным — для поиска).
+  final String phone;
 
   factory UserOption.fromRecord(RecordModel record) {
     var name = record.getStringValue('name');
@@ -129,7 +142,12 @@ class UserOption {
       final at = email.indexOf('@');
       name = at > 0 ? email.substring(0, at) : email;
     }
-    return UserOption(id: record.id, name: name, email: email);
+    return UserOption(
+      id: record.id,
+      name: name,
+      email: email,
+      phone: record.getStringValue('phone'),
+    );
   }
 }
 

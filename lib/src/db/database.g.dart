@@ -881,8 +881,18 @@ class $CachedContactsTable extends CachedContacts
     type: DriftSqlType.string,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _phoneMeta = const VerificationMeta('phone');
   @override
-  List<GeneratedColumn> get $columns => [id, userId, name, email];
+  late final GeneratedColumn<String> phone = GeneratedColumn<String>(
+    'phone',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  @override
+  List<GeneratedColumn> get $columns => [id, userId, name, email, phone];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
@@ -924,6 +934,12 @@ class $CachedContactsTable extends CachedContacts
     } else if (isInserting) {
       context.missing(_emailMeta);
     }
+    if (data.containsKey('phone')) {
+      context.handle(
+        _phoneMeta,
+        phone.isAcceptableOrUnknown(data['phone']!, _phoneMeta),
+      );
+    }
     return context;
   }
 
@@ -949,6 +965,10 @@ class $CachedContactsTable extends CachedContacts
         DriftSqlType.string,
         data['${effectivePrefix}email'],
       )!,
+      phone: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}phone'],
+      )!,
     );
   }
 
@@ -963,11 +983,16 @@ class CachedContact extends DataClass implements Insertable<CachedContact> {
   final String userId;
   final String name;
   final String email;
+
+  /// Номер телефона контакта. DEFAULT '' — чтобы ALTER на уже
+  /// существующей таблице не отказал на непустых строках.
+  final String phone;
   const CachedContact({
     required this.id,
     required this.userId,
     required this.name,
     required this.email,
+    required this.phone,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -976,6 +1001,7 @@ class CachedContact extends DataClass implements Insertable<CachedContact> {
     map['user_id'] = Variable<String>(userId);
     map['name'] = Variable<String>(name);
     map['email'] = Variable<String>(email);
+    map['phone'] = Variable<String>(phone);
     return map;
   }
 
@@ -985,6 +1011,7 @@ class CachedContact extends DataClass implements Insertable<CachedContact> {
       userId: Value(userId),
       name: Value(name),
       email: Value(email),
+      phone: Value(phone),
     );
   }
 
@@ -998,6 +1025,7 @@ class CachedContact extends DataClass implements Insertable<CachedContact> {
       userId: serializer.fromJson<String>(json['userId']),
       name: serializer.fromJson<String>(json['name']),
       email: serializer.fromJson<String>(json['email']),
+      phone: serializer.fromJson<String>(json['phone']),
     );
   }
   @override
@@ -1008,6 +1036,7 @@ class CachedContact extends DataClass implements Insertable<CachedContact> {
       'userId': serializer.toJson<String>(userId),
       'name': serializer.toJson<String>(name),
       'email': serializer.toJson<String>(email),
+      'phone': serializer.toJson<String>(phone),
     };
   }
 
@@ -1016,11 +1045,13 @@ class CachedContact extends DataClass implements Insertable<CachedContact> {
     String? userId,
     String? name,
     String? email,
+    String? phone,
   }) => CachedContact(
     id: id ?? this.id,
     userId: userId ?? this.userId,
     name: name ?? this.name,
     email: email ?? this.email,
+    phone: phone ?? this.phone,
   );
   CachedContact copyWithCompanion(CachedContactsCompanion data) {
     return CachedContact(
@@ -1028,6 +1059,7 @@ class CachedContact extends DataClass implements Insertable<CachedContact> {
       userId: data.userId.present ? data.userId.value : this.userId,
       name: data.name.present ? data.name.value : this.name,
       email: data.email.present ? data.email.value : this.email,
+      phone: data.phone.present ? data.phone.value : this.phone,
     );
   }
 
@@ -1037,13 +1069,14 @@ class CachedContact extends DataClass implements Insertable<CachedContact> {
           ..write('id: $id, ')
           ..write('userId: $userId, ')
           ..write('name: $name, ')
-          ..write('email: $email')
+          ..write('email: $email, ')
+          ..write('phone: $phone')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode => Object.hash(id, userId, name, email);
+  int get hashCode => Object.hash(id, userId, name, email, phone);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -1051,7 +1084,8 @@ class CachedContact extends DataClass implements Insertable<CachedContact> {
           other.id == this.id &&
           other.userId == this.userId &&
           other.name == this.name &&
-          other.email == this.email);
+          other.email == this.email &&
+          other.phone == this.phone);
 }
 
 class CachedContactsCompanion extends UpdateCompanion<CachedContact> {
@@ -1059,12 +1093,14 @@ class CachedContactsCompanion extends UpdateCompanion<CachedContact> {
   final Value<String> userId;
   final Value<String> name;
   final Value<String> email;
+  final Value<String> phone;
   final Value<int> rowid;
   const CachedContactsCompanion({
     this.id = const Value.absent(),
     this.userId = const Value.absent(),
     this.name = const Value.absent(),
     this.email = const Value.absent(),
+    this.phone = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   CachedContactsCompanion.insert({
@@ -1072,6 +1108,7 @@ class CachedContactsCompanion extends UpdateCompanion<CachedContact> {
     required String userId,
     required String name,
     required String email,
+    this.phone = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        userId = Value(userId),
@@ -1082,6 +1119,7 @@ class CachedContactsCompanion extends UpdateCompanion<CachedContact> {
     Expression<String>? userId,
     Expression<String>? name,
     Expression<String>? email,
+    Expression<String>? phone,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -1089,6 +1127,7 @@ class CachedContactsCompanion extends UpdateCompanion<CachedContact> {
       if (userId != null) 'user_id': userId,
       if (name != null) 'name': name,
       if (email != null) 'email': email,
+      if (phone != null) 'phone': phone,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -1098,6 +1137,7 @@ class CachedContactsCompanion extends UpdateCompanion<CachedContact> {
     Value<String>? userId,
     Value<String>? name,
     Value<String>? email,
+    Value<String>? phone,
     Value<int>? rowid,
   }) {
     return CachedContactsCompanion(
@@ -1105,6 +1145,7 @@ class CachedContactsCompanion extends UpdateCompanion<CachedContact> {
       userId: userId ?? this.userId,
       name: name ?? this.name,
       email: email ?? this.email,
+      phone: phone ?? this.phone,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -1124,6 +1165,9 @@ class CachedContactsCompanion extends UpdateCompanion<CachedContact> {
     if (email.present) {
       map['email'] = Variable<String>(email.value);
     }
+    if (phone.present) {
+      map['phone'] = Variable<String>(phone.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -1137,6 +1181,7 @@ class CachedContactsCompanion extends UpdateCompanion<CachedContact> {
           ..write('userId: $userId, ')
           ..write('name: $name, ')
           ..write('email: $email, ')
+          ..write('phone: $phone, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -1630,6 +1675,7 @@ typedef $$CachedContactsTableCreateCompanionBuilder =
       required String userId,
       required String name,
       required String email,
+      Value<String> phone,
       Value<int> rowid,
     });
 typedef $$CachedContactsTableUpdateCompanionBuilder =
@@ -1638,6 +1684,7 @@ typedef $$CachedContactsTableUpdateCompanionBuilder =
       Value<String> userId,
       Value<String> name,
       Value<String> email,
+      Value<String> phone,
       Value<int> rowid,
     });
 
@@ -1667,6 +1714,11 @@ class $$CachedContactsTableFilterComposer
 
   ColumnFilters<String> get email => $composableBuilder(
     column: $table.email,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get phone => $composableBuilder(
+    column: $table.phone,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -1699,6 +1751,11 @@ class $$CachedContactsTableOrderingComposer
     column: $table.email,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<String> get phone => $composableBuilder(
+    column: $table.phone,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$CachedContactsTableAnnotationComposer
@@ -1721,6 +1778,9 @@ class $$CachedContactsTableAnnotationComposer
 
   GeneratedColumn<String> get email =>
       $composableBuilder(column: $table.email, builder: (column) => column);
+
+  GeneratedColumn<String> get phone =>
+      $composableBuilder(column: $table.phone, builder: (column) => column);
 }
 
 class $$CachedContactsTableTableManager
@@ -1760,12 +1820,14 @@ class $$CachedContactsTableTableManager
                 Value<String> userId = const Value.absent(),
                 Value<String> name = const Value.absent(),
                 Value<String> email = const Value.absent(),
+                Value<String> phone = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => CachedContactsCompanion(
                 id: id,
                 userId: userId,
                 name: name,
                 email: email,
+                phone: phone,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -1774,12 +1836,14 @@ class $$CachedContactsTableTableManager
                 required String userId,
                 required String name,
                 required String email,
+                Value<String> phone = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => CachedContactsCompanion.insert(
                 id: id,
                 userId: userId,
                 name: name,
                 email: email,
+                phone: phone,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0

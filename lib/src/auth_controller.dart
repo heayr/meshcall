@@ -10,12 +10,18 @@ class AuthState {
   const AuthState({
     required this.status,
     this.email,
+    this.name,
+    this.phone,
     this.busy = false,
     this.error,
   });
 
   final AuthStatus status;
   final String? email;
+
+  /// Имя и телефон профиля — для настроек и отображения имени.
+  final String? name;
+  final String? phone;
   final bool busy;
   final String? error;
 }
@@ -37,6 +43,8 @@ class AuthController extends Notifier<AuthState> {
   /// Последний известный статус — для офлайн-входа по кэшу.
   static const _statusKey = 'auth_status';
   static const _emailKey = 'auth_email';
+  static const _nameKey = 'auth_name';
+  static const _phoneKey = 'auth_phone';
 
   Timer? _retry;
   Timer? _watchdog;
@@ -76,11 +84,15 @@ class AuthController extends Notifier<AuthState> {
       _watchdog?.cancel();
       final status = _statusOf(auth.record);
       final email = auth.record.getStringValue('email');
+      final name = auth.record.getStringValue('name');
+      final phone = auth.record.getStringValue('phone');
       // Кэшируем статус — офлайн-вход по кэшу без сети.
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_statusKey, status.name);
       await prefs.setString(_emailKey, email);
-      state = AuthState(status: status, email: email);
+      await prefs.setString(_nameKey, name);
+      await prefs.setString(_phoneKey, phone);
+      state = AuthState(status: status, email: email, name: name, phone: phone);
     } on ClientException catch (e) {
       if (e.statusCode == 401 || e.statusCode == 403) {
         _retry?.cancel();
@@ -120,7 +132,12 @@ class AuthController extends Notifier<AuthState> {
     final cached = prefs.getString(_statusKey);
     if (cached == null) return false;
     final status = AuthStatus.values.firstWhere((s) => s.name == cached);
-    state = AuthState(status: status, email: prefs.getString(_emailKey));
+    state = AuthState(
+      status: status,
+      email: prefs.getString(_emailKey),
+      name: prefs.getString(_nameKey),
+      phone: prefs.getString(_phoneKey),
+    );
     return true;
   }
 
@@ -130,10 +147,7 @@ class AuthController extends Notifier<AuthState> {
       final auth = await _pb
           .collection('users')
           .authWithPassword(email.trim(), password);
-      state = AuthState(
-        status: _statusOf(auth.record),
-        email: auth.record.getStringValue('email'),
-      );
+      state = _fromRecord(auth.record);
     } on ClientException catch (e) {
       state = AuthState(
         status: AuthStatus.unauthenticated,
@@ -147,20 +161,23 @@ class AuthController extends Notifier<AuthState> {
     }
   }
 
-  Future<void> register(String email, String password) async {
+  Future<void> register(String name, String email, String password) async {
     state = AuthState(status: AuthStatus.unauthenticated, busy: true);
     try {
       await _pb
           .collection('users')
-          .create(body: {'email': email.trim(), 'password': password});
+          .create(
+            body: {
+              'email': email.trim(),
+              'password': password,
+              'name': name.trim(),
+            },
+          );
       // Регистрация не логинит автоматически — авторизуемся явно.
       final auth = await _pb
           .collection('users')
           .authWithPassword(email.trim(), password);
-      state = AuthState(
-        status: _statusOf(auth.record),
-        email: auth.record.getStringValue('email'),
-      );
+      state = _fromRecord(auth.record);
     } on ClientException catch (e) {
       state = AuthState(
         status: AuthStatus.unauthenticated,
@@ -174,11 +191,37 @@ class AuthController extends Notifier<AuthState> {
     }
   }
 
+  /// Обновить профиль (имя, телефон). Правило update: только своя запись,
+  /// без status/verified. Возвращает true при успехе.
+  Future<bool> updateProfile({
+    required String name,
+    required String phone,
+  }) async {
+    final myId = _pb.authStore.record?.id ?? '';
+    if (myId.isEmpty) return false;
+    try {
+      await _pb
+          .collection('users')
+          .update(myId, body: {'name': name.trim(), 'phone': phone.trim()});
+      // authStore не обновляется автоматически — синхронизируем с сервером.
+      final auth = await _pb.collection('users').authRefresh();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_nameKey, auth.record.getStringValue('name'));
+      await prefs.setString(_phoneKey, auth.record.getStringValue('phone'));
+      state = _fromRecord(auth.record);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   void logout() {
     _pb.authStore.clear();
     SharedPreferences.getInstance().then((prefs) {
       prefs.remove(_statusKey);
       prefs.remove(_emailKey);
+      prefs.remove(_nameKey);
+      prefs.remove(_phoneKey);
     });
     state = const AuthState(status: AuthStatus.unauthenticated);
   }
@@ -187,6 +230,13 @@ class AuthController extends Notifier<AuthState> {
     final status = record?.getStringValue('status');
     return status == 'active' ? AuthStatus.active : AuthStatus.pending;
   }
+
+  AuthState _fromRecord(RecordModel record) => AuthState(
+    status: _statusOf(record),
+    email: record.getStringValue('email'),
+    name: record.getStringValue('name'),
+    phone: record.getStringValue('phone'),
+  );
 
   String _messageFor(ClientException e, {required bool login}) {
     if (login && (e.statusCode == 400 || e.statusCode == 401)) {

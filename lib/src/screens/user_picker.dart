@@ -44,7 +44,7 @@ class _UserPickerSheetState extends ConsumerState<UserPickerSheet> {
     // себя исключаем — писать себе чат бессмысленно.
     final records = await pb
         .collection('users')
-        .getFullList(filter: 'id != "$myId"', fields: 'id,name,email');
+        .getFullList(filter: 'id != "$myId"', fields: 'id,name,email,phone');
     return [for (final r in records) UserOption.fromRecord(r)]
       ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
   }
@@ -76,7 +76,7 @@ class _UserPickerSheetState extends ConsumerState<UserPickerSheet> {
               controller: _search,
               onChanged: (_) => setState(() {}),
               decoration: const InputDecoration(
-                hintText: 'Имя или email',
+                hintText: 'Имя, email или телефон',
                 prefixIcon: Icon(Icons.search),
                 isDense: true,
               ),
@@ -113,7 +113,8 @@ class _UserPickerSheetState extends ConsumerState<UserPickerSheet> {
                             .where(
                               (u) =>
                                   u.name.toLowerCase().contains(query) ||
-                                  u.email.toLowerCase().contains(query),
+                                  u.email.toLowerCase().contains(query) ||
+                                  u.phone.toLowerCase().contains(query),
                             )
                             .toList();
 
@@ -150,16 +151,19 @@ class _UserPickerSheetState extends ConsumerState<UserPickerSheet> {
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.titleSmall,
                         ),
-                        subtitle: user.email.isEmpty
-                            ? null
-                            : Text(
-                                user.email,
+                        // Email других пользователей PocketBase скрывает —
+                        // подзаголовок: телефон, иначе email.
+                        subtitle:
+                            (user.phone.isNotEmpty || user.email.isNotEmpty)
+                            ? Text(
+                                user.phone.isNotEmpty ? user.phone : user.email,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.bodySmall?.copyWith(
                                   color: theme.colorScheme.onSurfaceVariant,
                                 ),
-                              ),
+                              )
+                            : null,
                       );
                     },
                   );

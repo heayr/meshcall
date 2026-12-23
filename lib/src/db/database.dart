@@ -45,6 +45,10 @@ class CachedContacts extends Table {
   TextColumn get name => text()();
   TextColumn get email => text()();
 
+  /// Номер телефона контакта. DEFAULT '' — чтобы ALTER на уже
+  /// существующей таблице не отказал на непустых строках.
+  TextColumn get phone => text().withDefault(const Constant(''))();
+
   @override
   Set<Column> get primaryKey => {id};
 }
@@ -54,7 +58,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'meshcall'));
 
   @override
-  int get schemaVersion => 4;
+  int get schemaVersion => 5;
 
   /// v3: самовосстанавливающая миграция — гарантируем колонку `read`.
   ///
@@ -68,6 +72,7 @@ class AppDatabase extends _$AppDatabase {
     onUpgrade: (m, from, to) async {
       await _ensureReadColumn(m);
       await _ensureContactsTable(m);
+      await _ensurePhoneColumn(m);
     },
   );
 
@@ -116,6 +121,30 @@ class AppDatabase extends _$AppDatabase {
     } catch (e) {
       // Таблица уже есть — это не ошибка.
       if (!e.toString().contains('already exists')) rethrow;
+    }
+  }
+
+  /// v5: самовосстанавливающая миграция — колонка `phone` в контактах.
+  ///
+  /// На БД, созданных до v5, колонки нет: добавляем через ALTER
+  /// (DEFAULT '' — иначе SQLite отказал бы на непустой таблице).
+  /// «duplicate column» проглатываем — колонка уже есть.
+  Future<void> _ensurePhoneColumn(Migrator m) async {
+    try {
+      final rows = await m.database
+          .customSelect('PRAGMA table_info(cached_contacts)')
+          .get();
+      final hasPhone = rows.any((row) => row.data['name'] == 'phone');
+      if (hasPhone) return;
+    } catch (_) {
+      // Проверка не сработала — падаем ниже в ALTER.
+    }
+
+    final t = cachedContacts;
+    try {
+      await m.addColumn(t, t.phone);
+    } catch (e) {
+      if (!e.toString().contains('duplicate column')) rethrow;
     }
   }
 
@@ -207,7 +236,13 @@ class AppDatabase extends _$AppDatabase {
     )..orderBy([(t) => OrderingTerm.asc(t.name)])).get();
     return [
       for (final r in rows)
-        Contact(id: r.id, userId: r.userId, name: r.name, email: r.email),
+        Contact(
+          id: r.id,
+          userId: r.userId,
+          name: r.name,
+          email: r.email,
+          phone: r.phone,
+        ),
     ];
   }
 
@@ -219,6 +254,7 @@ class AppDatabase extends _$AppDatabase {
           userId: Value(c.userId),
           name: Value(c.name),
           email: Value(c.email),
+          phone: Value(c.phone),
         );
         b.insert(cachedContacts, row, onConflict: DoUpdate((_) => row));
       }
