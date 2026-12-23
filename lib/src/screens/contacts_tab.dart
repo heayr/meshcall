@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../chats_provider.dart';
 import '../contacts_provider.dart';
 import '../models.dart';
+import '../pb.dart';
 import '../responsive.dart';
 import '../widgets/avatar.dart';
 import 'user_picker.dart';
@@ -125,7 +126,11 @@ class _ContactsTabState extends ConsumerState<ContactsTab> {
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       onTap: () => _openChat(contact),
-      leading: Avatar(name: contact.name, radius: 26),
+      leading: Avatar(
+        name: contact.name,
+        radius: 26,
+        imageUrl: avatarUrlFor(contact.userId, contact.avatarFile),
+      ),
       title: Text(
         contact.name,
         maxLines: 1,

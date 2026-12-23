@@ -304,7 +304,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         title: Row(
           children: [
             if (chat != null) ...[
-              Avatar(name: chat.title, radius: 18),
+              Avatar(
+                name: chat.title,
+                radius: 18,
+                imageUrl: avatarUrlFor(chat.otherId, chat.avatarFile),
+              ),
               const SizedBox(width: 12),
             ],
             Expanded(

@@ -4,8 +4,10 @@ import 'package:material_ui/material_ui.dart';
 import '../auth_controller.dart';
 import '../chats_provider.dart';
 import '../models.dart';
+import '../pb.dart';
 import '../responsive.dart';
 import '../widgets/avatar.dart';
+import '../widgets/story_bar.dart';
 import 'chat_screen.dart';
 import 'user_picker.dart';
 
@@ -77,6 +79,8 @@ class _ChatsTabState extends ConsumerState<ChatsTab> {
                 ),
               ),
             ),
+            // Сторис-бар: кружки авторов + «+» для своей истории.
+            const StoryBar(),
             Expanded(
               child: chatsAsync.when(
                 data: (chats) => _list(context, theme, chats, myId),
@@ -168,7 +172,11 @@ class _ChatsTabState extends ConsumerState<ChatsTab> {
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       selected: widget.chatId == chat.id,
       onTap: () => openChatRoute(context, chat.id),
-      leading: Avatar(name: chat.title, radius: 26),
+      leading: Avatar(
+        name: chat.title,
+        radius: 26,
+        imageUrl: avatarUrlFor(chat.otherId, chat.avatarFile),
+      ),
       title: Text(
         chat.title,
         maxLines: 1,

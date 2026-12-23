@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../auth_controller.dart';
 import '../models.dart';
+import '../pb.dart';
 import '../widgets/avatar.dart';
 
 /// Bottom-sheet: выбор собеседника (FAB «Новый чат», «Добавить контакт»).
@@ -144,7 +145,11 @@ class _UserPickerSheetState extends ConsumerState<UserPickerSheet> {
                           vertical: 4,
                         ),
                         onTap: () => widget.onPick(user),
-                        leading: Avatar(name: user.name, radius: 20),
+                        leading: Avatar(
+                          name: user.name,
+                          radius: 20,
+                          imageUrl: avatarUrlFor(user.id, user.avatarFile),
+                        ),
                         title: Text(
                           user.name,
                           maxLines: 1,

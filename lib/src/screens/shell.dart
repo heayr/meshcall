@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../calls_provider.dart';
 import '../chats_provider.dart';
 import '../models.dart';
+import '../pb.dart';
 import '../responsive.dart';
 import '../widgets/avatar.dart';
 
@@ -98,9 +99,11 @@ class MeshcallShell extends ConsumerWidget {
     final theme = Theme.of(context);
     final chats = ref.watch(chatsProvider).value ?? const <Chat>[];
     var title = 'Входящий вызов';
+    String? peerAvatar;
     for (final chat in chats) {
       if (chat.id == call.chatId) {
         title = chat.title;
+        peerAvatar = avatarUrlFor(chat.otherId, chat.avatarFile);
         break;
       }
     }
@@ -122,7 +125,7 @@ class MeshcallShell extends ConsumerWidget {
                 children: [
                   Row(
                     children: [
-                      Avatar(name: title, radius: 22),
+                      Avatar(name: title, radius: 22, imageUrl: peerAvatar),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(

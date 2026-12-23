@@ -1,5 +1,7 @@
 import 'package:pocketbase/pocketbase.dart';
 
+import 'pb.dart';
+
 /// Чат из коллекции `chats` (с раскрытыми `expand.members`).
 class Chat {
   const Chat({
@@ -9,6 +11,8 @@ class Chat {
     required this.lastMessage,
     required this.lastSenderId,
     required this.updatedAt,
+    this.otherId = '',
+    this.avatarFile = '',
   });
 
   final String id;
@@ -16,9 +20,15 @@ class Chat {
   /// Отображаемое имя: `name` чата или имя собеседника.
   final String title;
   final List<String> memberIds;
+
+  /// Id собеседника (второй участник) — для аватарки/звонка.
+  final String otherId;
   final String lastMessage;
   final String lastSenderId;
   final DateTime updatedAt;
+
+  /// Имя файла аватара собеседника (пусто — показываем инициалы).
+  final String avatarFile;
 
   factory Chat.fromRecord(RecordModel record, String myId) {
     final members = record.get<List<RecordModel>>('expand.members');
@@ -46,9 +56,11 @@ class Chat {
       id: record.id,
       title: title,
       memberIds: [for (final member in members) member.id],
+      otherId: other?.id ?? '',
       lastMessage: record.getStringValue('last_message'),
       lastSenderId: record.getStringValue('last_sender'),
       updatedAt: parseDate(record.getStringValue('updated')),
+      avatarFile: other?.getStringValue('avatar') ?? '',
     );
   }
 
@@ -56,17 +68,21 @@ class Chat {
   Chat copyWith({
     String? title,
     List<String>? memberIds,
+    String? otherId,
     String? lastMessage,
     String? lastSenderId,
     DateTime? updatedAt,
+    String? avatarFile,
   }) {
     return Chat(
       id: id,
       title: title ?? this.title,
       memberIds: memberIds ?? this.memberIds,
+      otherId: otherId ?? this.otherId,
       lastMessage: lastMessage ?? this.lastMessage,
       lastSenderId: lastSenderId ?? this.lastSenderId,
       updatedAt: updatedAt ?? this.updatedAt,
+      avatarFile: avatarFile ?? this.avatarFile,
     );
   }
 }
@@ -79,6 +95,7 @@ class Contact {
     required this.name,
     required this.username,
     this.phone = '',
+    this.avatarFile = '',
   });
 
   /// Id записи контакта (не пользователя).
@@ -93,6 +110,9 @@ class Contact {
 
   /// Номер телефона (виден всем аутентифицированным — для поиска).
   final String phone;
+
+  /// Имя файла аватара пользователя (пусто — инициалы).
+  final String avatarFile;
 
   factory Contact.fromRecord(RecordModel record) {
     // expand.contact — одиночная relation; без него имя берём из логина.
@@ -114,6 +134,7 @@ class Contact {
       name: name.isEmpty ? 'Контакт' : name,
       username: username,
       phone: user?.getStringValue('phone') ?? '',
+      avatarFile: user?.getStringValue('avatar') ?? '',
     );
   }
 }
@@ -125,6 +146,7 @@ class UserOption {
     required this.name,
     required this.username,
     this.phone = '',
+    this.avatarFile = '',
   });
 
   final String id;
@@ -135,6 +157,9 @@ class UserOption {
 
   /// Номер телефона (виден всем аутентифицированным — для поиска).
   final String phone;
+
+  /// Имя файла аватара (пусто — инициалы).
+  final String avatarFile;
 
   factory UserOption.fromRecord(RecordModel record) {
     var name = record.getStringValue('name');
@@ -147,8 +172,72 @@ class UserOption {
       name: name,
       username: username,
       phone: record.getStringValue('phone'),
+      avatarFile: record.getStringValue('avatar'),
     );
   }
+}
+
+/// Сторис из коллекции `stories` (живёт 24 часа, «как в Telegram»).
+class Story {
+  const Story({
+    required this.id,
+    required this.authorId,
+    required this.file,
+    required this.created,
+  });
+
+  final String id;
+  final String authorId;
+
+  /// Имя файла изображения (поле PB `file`).
+  final String file;
+  final DateTime created;
+
+  factory Story.fromRecord(RecordModel record) => Story(
+    id: record.id,
+    authorId: record.getStringValue('author'),
+    file: record.getStringValue('file'),
+    created: parseDate(record.getStringValue('created')),
+  );
+}
+
+/// Автор сторис — данные пользователя из `expand.author` (для кружка/подписи).
+class StoryAuthor {
+  const StoryAuthor({
+    required this.id,
+    this.name = '',
+    this.username = '',
+    this.avatarFile = '',
+  });
+
+  final String id;
+  final String name;
+  final String username;
+
+  /// Имя файла аватара (пусто — инициалы).
+  final String avatarFile;
+
+  /// URL аватара или null (инициалы).
+  String? get avatarUrl =>
+      avatarFile.isEmpty ? null : userFileUrl(id, avatarFile);
+
+  factory StoryAuthor.fromRecord(RecordModel user) => StoryAuthor(
+    id: user.id,
+    name: user.getStringValue('name'),
+    username: user.getStringValue('username'),
+    avatarFile: user.getStringValue('avatar'),
+  );
+}
+
+/// Кружок сторис одного автора: аватар в баре + список сторис.
+class StoryGroup {
+  const StoryGroup({required this.author, required this.stories});
+
+  final StoryAuthor author;
+  final List<Story> stories;
+
+  /// Свежайшая сторис (для сортировки баров).
+  Story get latest => stories.last;
 }
 
 /// Сообщение из коллекции `messages`.

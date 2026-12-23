@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../calls_provider.dart';
 import '../chats_provider.dart';
 import '../models.dart';
+import '../pb.dart';
 import '../widgets/avatar.dart';
 
 /// Экран звонка (мокап «Звонок dark»): видео собеседника на весь экран,
@@ -127,7 +128,11 @@ class _CallScreenState extends ConsumerState<CallScreen> {
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Avatar(name: title, radius: 52),
+                    Avatar(
+                      name: title,
+                      radius: 52,
+                      imageUrl: _peerAvatar(state, call),
+                    ),
                     const SizedBox(height: 20),
                     Text(
                       title,
@@ -208,6 +213,18 @@ class _CallScreenState extends ConsumerState<CallScreen> {
       if (chat.id == chatId) return chat.title;
     }
     return 'Собеседник';
+  }
+
+  /// Аватар собеседника (URL или null — инициалы).
+  String? _peerAvatar(CallState state, CallInfo? call) {
+    final chats = ref.watch(chatsProvider).value ?? const <Chat>[];
+    final chatId = call?.chatId ?? widget.chatId;
+    for (final chat in chats) {
+      if (chat.id == chatId) {
+        return avatarUrlFor(chat.otherId, chat.avatarFile);
+      }
+    }
+    return null;
   }
 
   String _statusText(

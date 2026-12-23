@@ -1,10 +1,13 @@
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../auth_controller.dart';
+import '../pb.dart';
 import '../update_service.dart';
+import '../widgets/avatar.dart';
 
 /// Вкладка «Настройки»: профиль, информация, выход.
 class SettingsTab extends ConsumerWidget {
@@ -20,7 +23,6 @@ class SettingsTab extends ConsumerWidget {
         ? auth.name!
         : (auth.username ?? '');
     final phone = auth.phone ?? '';
-    final initial = name.isNotEmpty ? name[0].toUpperCase() : '?';
 
     return SafeArea(
       child: Column(
@@ -34,22 +36,17 @@ class SettingsTab extends ConsumerWidget {
             child: ListView(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               children: [
-                // Профиль: тап — редактирование имени/телефона.
+                // Профиль: тап — редактирование имени/телефона/аватара.
                 InkWell(
                   onTap: () => _editProfile(context, ref),
                   borderRadius: BorderRadius.circular(12),
                   child: Row(
                     spacing: 16,
                     children: [
-                      CircleAvatar(
+                      Avatar(
+                        name: name.isEmpty ? (auth.username ?? '') : name,
                         radius: 28,
-                        backgroundColor: theme.colorScheme.primaryContainer,
-                        child: Text(
-                          initial,
-                          style: theme.textTheme.titleLarge?.copyWith(
-                            color: theme.colorScheme.onPrimaryContainer,
-                          ),
-                        ),
+                        imageUrl: avatarUrlFor(auth.id, auth.avatarFile),
                       ),
                       Expanded(
                         child: Column(
@@ -165,6 +162,7 @@ class _EditProfileSheetState extends ConsumerState<_EditProfileSheet> {
   late final TextEditingController _name;
   late final TextEditingController _phone;
   bool _busy = false;
+  bool _avatarBusy = false;
   String? _error;
 
   @override
@@ -180,6 +178,61 @@ class _EditProfileSheetState extends ConsumerState<_EditProfileSheet> {
     _name.dispose();
     _phone.dispose();
     super.dispose();
+  }
+
+  /// Выбор аватара: галерея/камера → загрузка на сервер.
+  /// На desktop Linux image_picker не поддерживается — вежливое сообщение.
+  Future<void> _pickAvatar() async {
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Выбрать из галереи'),
+              onTap: () => Navigator.of(ctx).pop(ImageSource.gallery),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('Снять на камеру'),
+              onTap: () => Navigator.of(ctx).pop(ImageSource.camera),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source == null) return;
+
+    setState(() {
+      _avatarBusy = true;
+      _error = null;
+    });
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: source,
+        maxWidth: 1024,
+        maxHeight: 1024,
+        imageQuality: 85,
+      );
+      if (picked != null) {
+        final ok = await ref
+            .read(authControllerProvider.notifier)
+            .uploadAvatar(File(picked.path));
+        if (!ok) {
+          if (mounted) {
+            setState(() => _error = 'Не удалось загрузить аватар');
+          }
+        }
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Выбор изображений недоступен на этом устройстве');
+      }
+    } finally {
+      if (mounted) setState(() => _avatarBusy = false);
+    }
   }
 
   Future<void> _save() async {
@@ -206,6 +259,9 @@ class _EditProfileSheetState extends ConsumerState<_EditProfileSheet> {
     final theme = Theme.of(context);
     final auth = ref.watch(authControllerProvider);
     final insets = MediaQuery.viewInsetsOf(context).bottom;
+    final name = (auth.name != null && auth.name!.isNotEmpty)
+        ? auth.name!
+        : (auth.username ?? '');
 
     return AnimatedPadding(
       padding: EdgeInsets.only(bottom: insets),
@@ -227,6 +283,61 @@ class _EditProfileSheetState extends ConsumerState<_EditProfileSheet> {
                     icon: const Icon(Icons.close_rounded),
                     tooltip: 'Закрыть',
                     onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              // Аватар: тап — выбор фото (галерея/камера).
+              Row(
+                children: [
+                  InkWell(
+                    onTap: _avatarBusy ? null : _pickAvatar,
+                    child: Stack(
+                      children: [
+                        _avatarBusy
+                            ? const SizedBox(
+                                width: 64,
+                                height: 64,
+                                child: Center(
+                                  child: CircularProgressIndicator(strokeWidth: 2.5),
+                                ),
+                              )
+                            : Avatar(
+                                name: name.isEmpty ? (auth.username ?? '') : name,
+                                radius: 32,
+                                imageUrl: avatarUrlFor(
+                                  auth.id,
+                                  auth.avatarFile,
+                                ),
+                              ),
+                        if (!_avatarBusy)
+                          Positioned(
+                            right: 0,
+                            bottom: 0,
+                            child: Container(
+                              padding: const EdgeInsets.all(4),
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.primary,
+                                shape: BoxShape.circle,
+                              ),
+                              child: Icon(
+                                Icons.photo_camera_outlined,
+                                size: 14,
+                                color: theme.colorScheme.onPrimary,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      'Аватар',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
                   ),
                 ],
               ),
