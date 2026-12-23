@@ -14,7 +14,7 @@ class RegisterScreen extends ConsumerStatefulWidget {
 class _RegisterScreenState extends ConsumerState<RegisterScreen> {
   final _formKey = GlobalKey<FormState>();
   final _name = TextEditingController();
-  final _email = TextEditingController();
+  final _username = TextEditingController();
   final _password = TextEditingController();
   final _confirm = TextEditingController();
   bool _obscure = true;
@@ -22,7 +22,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
   @override
   void dispose() {
     _name.dispose();
-    _email.dispose();
+    _username.dispose();
     _password.dispose();
     _confirm.dispose();
     super.dispose();
@@ -33,7 +33,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
     FocusScope.of(context).unfocus();
     await ref
         .read(authControllerProvider.notifier)
-        .register(_name.text, _email.text, _password.text);
+        .register(_username.text, _name.text, _password.text);
   }
 
   @override
@@ -90,18 +90,10 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
               ),
               const SizedBox(height: 16),
               TextFormField(
-                controller: _email,
-                keyboardType: TextInputType.emailAddress,
+                controller: _username,
                 textInputAction: TextInputAction.next,
-                decoration: const InputDecoration(labelText: 'Email'),
-                validator: (v) {
-                  final s = (v ?? '').trim();
-                  if (s.isEmpty) return 'Введите email';
-                  if (!s.contains('@') || !s.contains('.')) {
-                    return 'Некорректный email';
-                  }
-                  return null;
-                },
+                decoration: const InputDecoration(labelText: 'Логин'),
+                validator: validateUsername,
               ),
               const SizedBox(height: 16),
               TextFormField(

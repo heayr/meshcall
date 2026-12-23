@@ -14,8 +14,8 @@ RecordModel chatRecord({bool withExpand = true}) => RecordModel.fromJson({
   if (withExpand)
     'expand': {
       'members': [
-        {'id': 'user1', 'name': 'Тест 1', 'email': 'test1@meshcall.local'},
-        {'id': 'user2', 'name': 'Тест 2', 'email': 'test2@meshcall.local'},
+        {'id': 'user1', 'name': 'Тест 1', 'username': 'test1'},
+        {'id': 'user2', 'name': 'Тест 2', 'username': 'test2'},
       ],
     },
 });
@@ -71,27 +71,37 @@ void main() {
   });
 
   group('Contact.fromRecord', () {
-    test('имя и email из expand.contact', () {
+    test('имя и логин из expand.contact', () {
       final record = RecordModel.fromJson({
         'id': 'c1',
         'owner': 'user1',
         'contact': 'user2',
         'expand': {
-          'contact': {
-            'id': 'user2',
-            'name': 'Тест 2',
-            'email': 'test2@meshcall.local',
-          },
+          'contact': {'id': 'user2', 'name': 'Тест 2', 'username': 'test2'},
         },
       });
       final contact = Contact.fromRecord(record);
       expect(contact.id, 'c1');
       expect(contact.userId, 'user2');
       expect(contact.name, 'Тест 2');
-      expect(contact.email, 'test2@meshcall.local');
+      expect(contact.username, 'test2');
     });
 
-    test('без expand — имя из email до @', () {
+    test('без имени — имя из логина', () {
+      final record = RecordModel.fromJson({
+        'id': 'c3',
+        'owner': 'user1',
+        'contact': 'user4',
+        'expand': {
+          'contact': {'id': 'user4', 'username': 'nicktest'},
+        },
+      });
+      final contact = Contact.fromRecord(record);
+      expect(contact.name, 'nicktest');
+      expect(contact.username, 'nicktest');
+    });
+
+    test('без expand — запасное имя «Контакт»', () {
       final record = RecordModel.fromJson({
         'id': 'c2',
         'owner': 'user1',
@@ -99,7 +109,7 @@ void main() {
       });
       final contact = Contact.fromRecord(record);
       expect(contact.userId, 'user3');
-      expect(contact.name, 'Контакт'); // email пуст — запасное имя
+      expect(contact.name, 'Контакт'); // логин пуст — запасное имя
     });
   });
 

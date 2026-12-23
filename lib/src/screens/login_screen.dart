@@ -13,13 +13,13 @@ class LoginScreen extends ConsumerStatefulWidget {
 
 class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
-  final _email = TextEditingController();
+  final _username = TextEditingController();
   final _password = TextEditingController();
   bool _obscure = true;
 
   @override
   void dispose() {
-    _email.dispose();
+    _username.dispose();
     _password.dispose();
     super.dispose();
   }
@@ -29,7 +29,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     FocusScope.of(context).unfocus();
     await ref
         .read(authControllerProvider.notifier)
-        .login(_email.text, _password.text);
+        .login(_username.text, _password.text);
   }
 
   @override
@@ -76,19 +76,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               ),
               const SizedBox(height: 32),
               TextFormField(
-                controller: _email,
-                keyboardType: TextInputType.emailAddress,
+                controller: _username,
                 textInputAction: TextInputAction.next,
                 autofillHints: const [AutofillHints.username],
-                decoration: const InputDecoration(labelText: 'Email'),
-                validator: (v) {
-                  final s = (v ?? '').trim();
-                  if (s.isEmpty) return 'Введите email';
-                  if (!s.contains('@') || !s.contains('.')) {
-                    return 'Некорректный email';
-                  }
-                  return null;
-                },
+                decoration: const InputDecoration(labelText: 'Логин'),
+                validator: validateUsername,
               ),
               const SizedBox(height: 16),
               TextFormField(

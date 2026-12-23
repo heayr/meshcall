@@ -8,7 +8,7 @@ import '../widgets/avatar.dart';
 /// Bottom-sheet: выбор собеседника (FAB «Новый чат», «Добавить контакт»).
 ///
 /// Список всех пользователей подгружается один раз при открытии;
-/// фильтр — по имени/email, клиентский (пользователей немного).
+/// фильтр — по имени/логину, клиентский (пользователей немного).
 class UserPickerSheet extends ConsumerStatefulWidget {
   const UserPickerSheet({super.key, required this.title, required this.onPick});
 
@@ -44,7 +44,7 @@ class _UserPickerSheetState extends ConsumerState<UserPickerSheet> {
     // себя исключаем — писать себе чат бессмысленно.
     final records = await pb
         .collection('users')
-        .getFullList(filter: 'id != "$myId"', fields: 'id,name,email,phone');
+        .getFullList(filter: 'id != "$myId"', fields: 'id,name,username,phone');
     return [for (final r in records) UserOption.fromRecord(r)]
       ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
   }
@@ -76,7 +76,7 @@ class _UserPickerSheetState extends ConsumerState<UserPickerSheet> {
               controller: _search,
               onChanged: (_) => setState(() {}),
               decoration: const InputDecoration(
-                hintText: 'Имя, email или телефон',
+                hintText: 'Имя, логин или телефон',
                 prefixIcon: Icon(Icons.search),
                 isDense: true,
               ),
@@ -113,7 +113,7 @@ class _UserPickerSheetState extends ConsumerState<UserPickerSheet> {
                             .where(
                               (u) =>
                                   u.name.toLowerCase().contains(query) ||
-                                  u.email.toLowerCase().contains(query) ||
+                                  u.username.toLowerCase().contains(query) ||
                                   u.phone.toLowerCase().contains(query),
                             )
                             .toList();
@@ -151,12 +151,13 @@ class _UserPickerSheetState extends ConsumerState<UserPickerSheet> {
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.titleSmall,
                         ),
-                        // Email других пользователей PocketBase скрывает —
-                        // подзаголовок: телефон, иначе email.
+                        // Подзаголовок: логин, иначе телефон.
                         subtitle:
-                            (user.phone.isNotEmpty || user.email.isNotEmpty)
+                            (user.username.isNotEmpty || user.phone.isNotEmpty)
                             ? Text(
-                                user.phone.isNotEmpty ? user.phone : user.email,
+                                user.username.isNotEmpty
+                                    ? user.username
+                                    : user.phone,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.bodySmall?.copyWith(

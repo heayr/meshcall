@@ -6,10 +6,21 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 enum AuthStatus { unknown, unauthenticated, pending, active }
 
+/// Валидация логина: строчные латинские буквы, цифры и `_` (3–32 символа).
+/// Совпадает с pattern-полем `username` на сервере.
+String? validateUsername(String? v) {
+  final s = (v ?? '').trim();
+  if (s.isEmpty) return 'Введите логин';
+  if (!RegExp(r'^[a-z0-9_]{3,32}$').hasMatch(s)) {
+    return 'Логин: a-z, 0-9 и _ (3–32 символа)';
+  }
+  return null;
+}
+
 class AuthState {
   const AuthState({
     required this.status,
-    this.email,
+    this.username,
     this.name,
     this.phone,
     this.busy = false,
@@ -17,7 +28,9 @@ class AuthState {
   });
 
   final AuthStatus status;
-  final String? email;
+
+  /// Логин (username) — вместо email, персональные данные не собираем.
+  final String? username;
 
   /// Имя и телефон профиля — для настроек и отображения имени.
   final String? name;
@@ -42,7 +55,7 @@ class AuthController extends Notifier<AuthState> {
 
   /// Последний известный статус — для офлайн-входа по кэшу.
   static const _statusKey = 'auth_status';
-  static const _emailKey = 'auth_email';
+  static const _usernameKey = 'auth_username';
   static const _nameKey = 'auth_name';
   static const _phoneKey = 'auth_phone';
 
@@ -83,16 +96,21 @@ class AuthController extends Notifier<AuthState> {
       _retry = null;
       _watchdog?.cancel();
       final status = _statusOf(auth.record);
-      final email = auth.record.getStringValue('email');
+      final username = auth.record.getStringValue('username');
       final name = auth.record.getStringValue('name');
       final phone = auth.record.getStringValue('phone');
       // Кэшируем статус — офлайн-вход по кэшу без сети.
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_statusKey, status.name);
-      await prefs.setString(_emailKey, email);
+      await prefs.setString(_usernameKey, username);
       await prefs.setString(_nameKey, name);
       await prefs.setString(_phoneKey, phone);
-      state = AuthState(status: status, email: email, name: name, phone: phone);
+      state = AuthState(
+        status: status,
+        username: username,
+        name: name,
+        phone: phone,
+      );
     } on ClientException catch (e) {
       if (e.statusCode == 401 || e.statusCode == 403) {
         _retry?.cancel();
@@ -134,19 +152,19 @@ class AuthController extends Notifier<AuthState> {
     final status = AuthStatus.values.firstWhere((s) => s.name == cached);
     state = AuthState(
       status: status,
-      email: prefs.getString(_emailKey),
+      username: prefs.getString(_usernameKey),
       name: prefs.getString(_nameKey),
       phone: prefs.getString(_phoneKey),
     );
     return true;
   }
 
-  Future<void> login(String email, String password) async {
+  Future<void> login(String username, String password) async {
     state = AuthState(status: AuthStatus.unauthenticated, busy: true);
     try {
       final auth = await _pb
           .collection('users')
-          .authWithPassword(email.trim(), password);
+          .authWithPassword(username.trim(), password);
       state = _fromRecord(auth.record);
     } on ClientException catch (e) {
       state = AuthState(
@@ -161,14 +179,14 @@ class AuthController extends Notifier<AuthState> {
     }
   }
 
-  Future<void> register(String name, String email, String password) async {
+  Future<void> register(String username, String name, String password) async {
     state = AuthState(status: AuthStatus.unauthenticated, busy: true);
     try {
       await _pb
           .collection('users')
           .create(
             body: {
-              'email': email.trim(),
+              'username': username.trim(),
               'password': password,
               'name': name.trim(),
             },
@@ -176,7 +194,7 @@ class AuthController extends Notifier<AuthState> {
       // Регистрация не логинит автоматически — авторизуемся явно.
       final auth = await _pb
           .collection('users')
-          .authWithPassword(email.trim(), password);
+          .authWithPassword(username.trim(), password);
       state = _fromRecord(auth.record);
     } on ClientException catch (e) {
       state = AuthState(
@@ -219,7 +237,7 @@ class AuthController extends Notifier<AuthState> {
     _pb.authStore.clear();
     SharedPreferences.getInstance().then((prefs) {
       prefs.remove(_statusKey);
-      prefs.remove(_emailKey);
+      prefs.remove(_usernameKey);
       prefs.remove(_nameKey);
       prefs.remove(_phoneKey);
     });
@@ -233,21 +251,21 @@ class AuthController extends Notifier<AuthState> {
 
   AuthState _fromRecord(RecordModel record) => AuthState(
     status: _statusOf(record),
-    email: record.getStringValue('email'),
+    username: record.getStringValue('username'),
     name: record.getStringValue('name'),
     phone: record.getStringValue('phone'),
   );
 
   String _messageFor(ClientException e, {required bool login}) {
     if (login && (e.statusCode == 400 || e.statusCode == 401)) {
-      return 'Неверный email или пароль';
+      return 'Неверный логин или пароль';
     }
     if (!login && e.statusCode == 400) {
       final data = e.response['data'];
-      if (data is Map && data.containsKey('email')) {
-        return 'Этот email уже зарегистрирован';
+      if (data is Map && data.containsKey('username')) {
+        return 'Этот логин уже занят';
       }
-      return 'Проверьте email и пароль (минимум 8 символов)';
+      return 'Проверьте логин и пароль (минимум 8 символов)';
     }
     return 'Ошибка сервера (${e.statusCode}). Попробуйте позже';
   }

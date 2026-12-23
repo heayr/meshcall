@@ -12,12 +12,10 @@ class SettingsTab extends ConsumerWidget {
     final auth = ref.watch(authControllerProvider);
     final theme = Theme.of(context);
 
-    // Отображаемое имя: профильное имя, иначе часть email.
+    // Отображаемое имя: профильное имя, иначе логин.
     final name = (auth.name != null && auth.name!.isNotEmpty)
         ? auth.name!
-        : (auth.email != null && auth.email!.isNotEmpty
-              ? auth.email!.split('@').first
-              : '');
+        : (auth.username ?? '');
     final phone = auth.phone ?? '';
     final initial = name.isNotEmpty ? name[0].toUpperCase() : '?';
 
@@ -56,7 +54,7 @@ class SettingsTab extends ConsumerWidget {
                           spacing: 4,
                           children: [
                             Text(
-                              name.isEmpty ? (auth.email ?? '') : name,
+                              name.isEmpty ? (auth.username ?? '') : name,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.titleMedium,
@@ -84,23 +82,23 @@ class SettingsTab extends ConsumerWidget {
                 const SizedBox(height: 24),
                 Card(
                   child: Column(
-                    children: const [
+                    children: [
                       ListTile(
-                        leading: Icon(Icons.mail_outline),
-                        title: Text('Email'),
-                        subtitle: Text('Логин (изменить нельзя)'),
+                        leading: const Icon(Icons.person_outline),
+                        title: const Text('Логин'),
+                        subtitle: Text(auth.username ?? ''),
                       ),
-                      Divider(height: 1, indent: 16, endIndent: 16),
+                      const Divider(height: 1, indent: 16, endIndent: 16),
                       ListTile(
-                        leading: Icon(Icons.palette_outlined),
-                        title: Text('Тема'),
-                        subtitle: Text('Системная (светлая/тёмная)'),
+                        leading: const Icon(Icons.palette_outlined),
+                        title: const Text('Тема'),
+                        subtitle: const Text('Системная (светлая/тёмная)'),
                       ),
-                      Divider(height: 1, indent: 16, endIndent: 16),
+                      const Divider(height: 1, indent: 16, endIndent: 16),
                       ListTile(
-                        leading: Icon(Icons.info_outline),
-                        title: Text('О приложении'),
-                        subtitle: Text('Meshcall 0.1.0 (dev)'),
+                        leading: const Icon(Icons.info_outline),
+                        title: const Text('О приложении'),
+                        subtitle: const Text('Meshcall 0.1.0 (dev)'),
                       ),
                     ],
                   ),
@@ -138,7 +136,7 @@ class SettingsTab extends ConsumerWidget {
   }
 }
 
-/// Форма «Имя + Телефон» (email — логин, только чтение).
+/// Форма «Имя + Телефон» (логин — только чтение).
 class _EditProfileSheet extends ConsumerStatefulWidget {
   const _EditProfileSheet();
 
@@ -240,10 +238,10 @@ class _EditProfileSheetState extends ConsumerState<_EditProfileSheet> {
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: Icon(
-                  Icons.mail_outline,
+                  Icons.person_outline,
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
-                title: Text(auth.email ?? ''),
+                title: Text(auth.username ?? ''),
                 subtitle: const Text('Логин — изменить нельзя'),
                 dense: true,
               ),

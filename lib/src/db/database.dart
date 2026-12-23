@@ -49,7 +49,9 @@ class CachedContacts extends Table {
   TextColumn get id => text()();
   TextColumn get userId => text()();
   TextColumn get name => text()();
-  TextColumn get email => text()();
+
+  /// Логин (username). В v7 колонка переименована из `email`.
+  TextColumn get username => text()();
 
   /// Номер телефона контакта. DEFAULT '' — чтобы ALTER на уже
   /// существующей таблице не отказал на непустых строках.
@@ -64,7 +66,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'meshcall'));
 
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => 7;
 
   /// v3: самовосстанавливающая миграция — гарантируем колонку `read`.
   ///
@@ -80,6 +82,7 @@ class AppDatabase extends _$AppDatabase {
       await _ensureContactsTable(m);
       await _ensurePhoneColumn(m);
       await _ensureVoiceColumns(m);
+      await _ensureUsernameColumn(m);
     },
   );
 
@@ -188,6 +191,35 @@ class AppDatabase extends _$AppDatabase {
     }
   }
 
+  /// v7: самовосстанавливающая миграция — колонка `email` контактов
+  /// переименовывается в `username` (вход по логину вместо email).
+  ///
+  /// Если есть колонка `email` — переименовываем; если нет ни той, ни
+  /// другой — добавляем. «duplicate column» проглатываем.
+  Future<void> _ensureUsernameColumn(Migrator m) async {
+    try {
+      final rows = await m.database
+          .customSelect('PRAGMA table_info(cached_contacts)')
+          .get();
+      final names = {for (final row in rows) row.data['name'] as String};
+      if (names.contains('username')) return;
+      if (names.contains('email')) {
+        await m.database.customStatement(
+          'ALTER TABLE cached_contacts RENAME COLUMN email TO username',
+        );
+        return;
+      }
+    } catch (_) {
+      // Проверка не сработала — падаем ниже в ALTER.
+    }
+
+    try {
+      await m.addColumn(cachedContacts, cachedContacts.username);
+    } catch (e) {
+      if (!e.toString().contains('duplicate column')) rethrow;
+    }
+  }
+
   // --- Чаты ---------------------------------------------------------------
 
   Future<List<Chat>> chats() async {
@@ -284,7 +316,7 @@ class AppDatabase extends _$AppDatabase {
           id: r.id,
           userId: r.userId,
           name: r.name,
-          email: r.email,
+          username: r.username,
           phone: r.phone,
         ),
     ];
@@ -297,7 +329,7 @@ class AppDatabase extends _$AppDatabase {
           id: Value(c.id),
           userId: Value(c.userId),
           name: Value(c.name),
-          email: Value(c.email),
+          username: Value(c.username),
           phone: Value(c.phone),
         );
         b.insert(cachedContacts, row, onConflict: DoUpdate((_) => row));

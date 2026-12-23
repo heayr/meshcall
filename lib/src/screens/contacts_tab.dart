@@ -98,7 +98,7 @@ class _ContactsTabState extends ConsumerState<ContactsTab> {
               .where(
                 (c) =>
                     c.name.toLowerCase().contains(query) ||
-                    c.email.toLowerCase().contains(query) ||
+                    c.username.toLowerCase().contains(query) ||
                     c.phone.toLowerCase().contains(query),
               )
               .toList();
@@ -134,11 +134,10 @@ class _ContactsTabState extends ConsumerState<ContactsTab> {
           fontWeight: FontWeight.w600,
         ),
       ),
-      // PocketBase скрывает email других пользователей (emailVisibility
-      // выключен) — подзаголовок: телефон, иначе email.
-      subtitle: (contact.phone.isNotEmpty || contact.email.isNotEmpty)
+      // Подзаголовок: логин, иначе телефон.
+      subtitle: (contact.username.isNotEmpty || contact.phone.isNotEmpty)
           ? Text(
-              contact.phone.isNotEmpty ? contact.phone : contact.email,
+              contact.username.isNotEmpty ? contact.username : contact.phone,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodyMedium?.copyWith(
@@ -164,7 +163,7 @@ class _ContactsTabState extends ConsumerState<ContactsTab> {
             UserOption(
               id: contact.userId,
               name: contact.name,
-              email: contact.email,
+              username: contact.username,
               phone: contact.phone,
             ),
           );

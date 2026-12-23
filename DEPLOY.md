@@ -57,8 +57,18 @@ Python stdlib HTTP-сервис без зависимостей (JWT HS256 вр�
 - `updateRule`: `id = @request.auth.id && @request.body.status:isset = false && @request.body.verified:isset = false` — пользователь меняет только себя и не трогает status/verified.
 - Одобрение (pending → active) — только superuser (dashboard `https://ms.nologs.website/pb/_/` или API); правила на superuser не действуют. Founder = первая запись со статусом `active`.
 - OTP/OAuth выключены (options `{}`) — единственная точка создания записи — `POST /api/collections/users/records`.
-- Тестовые пользователи: `test1@meshcall.local`, `test3@meshcall.local`, пароль `TestPass123!`, оба `pending`.
+- Тестовые пользователи: `test1`, `test2`, `test3` (пароль `TestPass123!`), все `active`; `nicktest` — запись для проверки одобрения.
 - Суперюзер-логин: `POST /api/collections/_superusers/auth-with-password` (не `users`!).
+
+## Вход по логину (username) и одобрение (23.12.2026)
+
+- PB-схема `users`: поле `username` (text, required, min 3 / max 32, pattern `^[a-z0-9_]{3,32}$`), unique partial-индекс `idx_username__pb_users_auth_`, `passwordAuth.identityFields: ["username"]`, `email` опционален — миграция `/opt/meshcall/pb_migrations/1798024186_updated_users.js`. Регистрация без email/PII.
+- Клиент: формы входа/регистрации по логину (`validateUsername` в `auth_controller.dart` — тот же pattern), `AuthState.username`, ключ prefs `auth_username`.
+- Одобрение (pending → active) — только superuser: `PATCH /api/collections/users/records/<id>` с `{"status":"active"}` (dashboard `/_/` или API). В приложении — экран «Ожидайте одобрения» с поллингом refresh каждые 5 с; после одобрения доступ открывается сам, приложение не закрывать.
+- Founder: запись `founder` (name `Y`, status `active`). Логин/пароль фаундера **не в репо** — см. `~/.config/meshcall-secrets/`.
+- Drift v7: `cached_contacts.email` → `username` через `ALTER TABLE … RENAME COLUMN` + самовосстановление (PRAGMA-проверка + try/catch); старые кэши на устройствах чинятся на месте.
+- Подзаголовок контакта и пикера: логин, иначе телефон (телефон — легаси-данные тестовых юзеров).
+- Проверено: телефон — вход `founder`, tile «Логин» в настройках; десктоп (:99) — `nicktest` (pending) → экран ожидания → PATCH active → авто-переход в «Чаты»; контакты показывают `test2`; 12/12 тестов, analyze чистый.
 
 ## FCM-пуш о входящем звонке (23.12.2026)
 
@@ -120,5 +130,5 @@ Python stdlib HTTP-сервис без зависимостей (JWT HS256 вр�
 - Воспроизведение: `audioplayers`/gstreamer не умеют Authorization-заголовок → URL `…/pb/api/files/messages/<recordId>/<fileName>?token=<pb-token>` (`voiceFileUrl` в `lib/src/pb.dart`). Проверено: файл отдаётся 200 только участникам чата.
 - Linux-зависимости для записи/воспроизведения: `pulseaudio-utils`, `ffmpeg`, GStreamer-плагины (базовые + good; для AAC-декодирования нужен `gstreamer1.0-plugins-good`/faad — на тест-машине AAC-декода нет, поэтому на `:99` только UI-проверка).
 - record_linux регистрируется dart- registrant'ом (`RecordLinux.registerWith()` — генерируется автоматически, C++-плагин пустая заглушка). Проверено: регистрант пересобран после `pub add`.
--_drift v6: колонки `voiceFile`/`voiceSec` + самовосстановление (PRAGMA + addColumn).
+- Drift v6: колонки `voiceFile`/`voiceSec` + самовосстановление (PRAGMA + addColumn).
 - Проверено на телефоне (A06, test2): запись → отправка → файл на VPS (`voice_sec=1`) → тап play → AudioTrack играет (~1.2 с), UI play/pause.

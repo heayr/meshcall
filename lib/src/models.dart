@@ -34,10 +34,8 @@ class Chat {
     if (title.isEmpty && other != null) {
       title = other.getStringValue('name');
       if (title.isEmpty) {
-        // Запасной вариант — часть email до @.
-        final email = other.getStringValue('email');
-        final at = email.indexOf('@');
-        title = at > 0 ? email.substring(0, at) : email;
+        // Запасной вариант — логин (username).
+        title = other.getStringValue('username');
       }
     }
     if (title.isEmpty) {
@@ -79,7 +77,7 @@ class Contact {
     required this.id,
     required this.userId,
     required this.name,
-    required this.email,
+    required this.username,
     this.phone = '',
   });
 
@@ -89,13 +87,15 @@ class Contact {
   /// Id пользователя-контакта.
   final String userId;
   final String name;
-  final String email;
+
+  /// Логин (username) — для отображения и поиска.
+  final String username;
 
   /// Номер телефона (виден всем аутентифицированным — для поиска).
   final String phone;
 
   factory Contact.fromRecord(RecordModel record) {
-    // expand.contact — одиночная relation; без него имя берём из email.
+    // expand.contact — одиночная relation; без него имя берём из логина.
     final expand = record.data['expand'];
     RecordModel? user;
     if (expand is Map && expand['contact'] is Map) {
@@ -104,16 +104,15 @@ class Contact {
       );
     }
     var name = user?.getStringValue('name') ?? '';
-    final email = user?.getStringValue('email') ?? '';
+    final username = user?.getStringValue('username') ?? '';
     if (name.isEmpty) {
-      final at = email.indexOf('@');
-      name = at > 0 ? email.substring(0, at) : email;
+      name = username;
     }
     return Contact(
       id: record.id,
       userId: record.getStringValue('contact'),
       name: name.isEmpty ? 'Контакт' : name,
-      email: email,
+      username: username,
       phone: user?.getStringValue('phone') ?? '',
     );
   }
@@ -124,28 +123,29 @@ class UserOption {
   const UserOption({
     required this.id,
     required this.name,
-    required this.email,
+    required this.username,
     this.phone = '',
   });
 
   final String id;
   final String name;
-  final String email;
+
+  /// Логин (username) — для отображения и поиска.
+  final String username;
 
   /// Номер телефона (виден всем аутентифицированным — для поиска).
   final String phone;
 
   factory UserOption.fromRecord(RecordModel record) {
     var name = record.getStringValue('name');
-    final email = record.getStringValue('email');
+    final username = record.getStringValue('username');
     if (name.isEmpty) {
-      final at = email.indexOf('@');
-      name = at > 0 ? email.substring(0, at) : email;
+      name = username;
     }
     return UserOption(
       id: record.id,
       name: name,
-      email: email,
+      username: username,
       phone: record.getStringValue('phone'),
     );
   }
