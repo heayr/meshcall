@@ -195,20 +195,28 @@ class CallsNotifier extends Notifier<CallState> {
     _connecting = true;
     debugPrint('calls: _connect start chat=${call.chatId}');
     try {
-      final statuses = await [
-        Permission.camera,
-        Permission.microphone,
-      ].request();
-      final camOk = statuses[Permission.camera]?.isGranted ?? false;
-      final micOk = statuses[Permission.microphone]?.isGranted ?? false;
-      if (!camOk || !micOk) {
-        _connecting = false;
-        debugPrint('calls: нет доступа cam=$camOk mic=$micOk');
-        state = CallState(
-          pending: call,
-          error: 'Нет доступа к камере или микрофону',
-        );
-        return;
+      // Runtime-разрешения осмысленны только на мобильных/macOS: у plugin нет
+      // реализации для Linux/Windows, и request() бросает MissingPluginException.
+      // Тогда пропускаем гейт и публикуем медиа best-effort (нет устройств →
+      // звонок всё равно conectится, просто без соответствующего трека).
+      try {
+        final statuses = await [
+          Permission.camera,
+          Permission.microphone,
+        ].request();
+        final camOk = statuses[Permission.camera]?.isGranted ?? false;
+        final micOk = statuses[Permission.microphone]?.isGranted ?? false;
+        if (!camOk || !micOk) {
+          _connecting = false;
+          debugPrint('calls: нет доступа cam=$camOk mic=$micOk');
+          state = CallState(
+            pending: call,
+            error: 'Нет доступа к камере или микрофону',
+          );
+          return;
+        }
+      } catch (_) {
+        debugPrint('calls: гейт разрешений пропущен (нет плагина на десктопе)');
       }
 
       final data = await _fetchToken(call.chatId);
@@ -217,10 +225,8 @@ class CallsNotifier extends Notifier<CallState> {
       await room.connect(data.serverUrl, data.token);
       debugPrint('calls: room.connect OK');
       final local = room.localParticipant;
-      await local?.setMicrophoneEnabled(true);
-      debugPrint('calls: микрофон опубликован');
-      await local?.setCameraEnabled(true);
-      debugPrint('calls: камера опубликована');
+      await _publishSafe(local, camera: false);
+      await _publishSafe(local, camera: true);
       try {
         // Громкая связь по умолчанию (иначе — Earpiece).
         await AudioManager.instance.setSpeakerOutputPreferred(true);
@@ -240,6 +246,23 @@ class CallsNotifier extends Notifier<CallState> {
         pending: call,
         error: 'Не удалось подключиться к звонку',
       );
+    }
+  }
+
+  /// Публикует микрофон/камеру, не роняя весь звонок: если устройства нет
+  /// (или платформа его не поддерживает), просто логируем и продолжаем —
+  /// соединение с комнатой остаётся.
+  Future<void> _publishSafe(LocalParticipant? local, {required bool camera}) async {
+    if (local == null) return;
+    final label = camera ? 'камеры' : 'микрофона';
+    try {
+      final future = camera
+          ? local.setCameraEnabled(true)
+          : local.setMicrophoneEnabled(true);
+      await future.timeout(const Duration(seconds: 5));
+      debugPrint('calls: $label опубликован(а)');
+    } catch (e) {
+      debugPrint('calls: публикация $label не удалась (нет устройства?): $e');
     }
   }
 
