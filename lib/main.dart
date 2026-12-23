@@ -1,13 +1,26 @@
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'src/auth_controller.dart';
+import 'src/fcm_provider.dart';
 import 'src/pb.dart';
 import 'src/router.dart';
 import 'src/theme.dart';
 
+/// Фоновые сообщения (приложение свёрнуто/убито): система сама показывает
+/// уведомление из notification-блока; здесь — только лог для отладки.
+@pragma('vm:entry-point')
+Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
+  debugPrint('fcm: фоновое сообщение ${message.messageId}');
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Конфиг Android берётся из google-services.json автоматически.
+  await Firebase.initializeApp();
+  FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
   // Сессия восстанавливается из SharedPreferences до первого кадра.
   final pb = await createPocketBase();
   runApp(
@@ -24,9 +37,15 @@ class MeshcallApp extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final router = ref.watch(routerProvider);
-    // При смене auth-статуса пересчитываем redirect.
+    // При смене auth-статуса пересчитываем redirect; при входе —
+    // регистрируем FCM-токен для пушей о звонках.
     ref.listen(authControllerProvider, (prev, next) {
-      if (prev?.status != next.status) router.refresh();
+      if (prev?.status != next.status) {
+        router.refresh();
+        if (next.status == AuthStatus.active) {
+          ref.read(fcmProvider).register();
+        }
+      }
     });
     return MaterialApp.router(
       title: 'Meshcall',

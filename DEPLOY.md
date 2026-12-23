@@ -58,3 +58,13 @@ Python stdlib HTTP-сервис без зависимостей (JWT HS256 вр�
 - Одобрение (pending → active) — только superuser (dashboard `https://ms.nologs.website/pb/_/` или API); правила на superuser не действуют. Founder = первая запись со статусом `active`.
 - OTP/OAuth выключены (options `{}`) — единственная точка создания записи — `POST /api/collections/users/records`.
 - Тестовые пользователи: `test1@meshcall.local`, `test3@meshcall.local`, пароль `TestPass123!`, оба `pending`.
+- Суперюзер-логин: `POST /api/collections/_superusers/auth-with-password` (не `users`!).
+
+## FCM-пуш о входящем звонке (23.12.2026)
+
+- Firebase-проект `meshcall-518520` («Meshcall», Spark), Android-приложение `website.nologs.meshcall2`; `google-services.json` в `android/app/`, плагин google-services 4.4.4.
+- Сервис-аккаунт `meshcall-fcm`: ключ `~/.config/meshcall-secrets/fcm-service-account.json` на ПК и `/opt/meshcall/lk_token/fcm-key.json` на VPS (chmod 600, **не коммитить**); IAM-роль `roles/firebasecloudmessaging.admin` выдана (проверено: было 403 permission denied → запрос авторизуется).
+- Клиент: `firebase_core 5.3.0` + `firebase_messaging 17.2.0`; `lib/src/fcm_provider.dart` (разрешение → `getToken` → сохранение `fcm_token` в `users`); хук в `main.dart` при auth `active`; `POST_NOTIFICATIONS` в манифесте. Фоновый обработчик только логирует — уведомление из notification-блока показывает система. `getToken`/`onTokenRefresh` deprecated в 17.x, но для HTTP v1 нужен классический токен (новый `register()` — FID, иной механизм).
+- Сервер: push-воркер в `token_server.py` — realtime-подписка на `calls` create → читает `fcm_token` callee (superuser API) → FCM HTTP v1 «Входящий звонок / От <имя>»; RS256-JWT через `openssl dgst` (без криптобиблиотек).
+- Поле `fcm_token` (text, max 512) в `users` — через superuser API; updateRule его не защищает, пользователь обновляет свой токен сам.
+- Проверено end-to-end на устройстве (A06, только Wi-Fi, без звука): test2 → test1, в шторке «Входящий звонок · От Тест 2»; лог VPS `push: sent to l4i0yc4d`. Фейковый токен даёт 400 INVALID_ARGUMENT (пайплайн авторизован).
