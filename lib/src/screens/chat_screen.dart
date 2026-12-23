@@ -10,10 +10,13 @@ import '../widgets/avatar.dart';
 
 /// Экран чата: сообщения (свои справа), поле ввода, отправка.
 /// ListView(reverse: true) — новые сообщения автоматически у низа.
+/// [showBack]: true — полноэкранный режим (телефон, кнопка «назад»);
+/// false — правая панель 2-панельного десктоп-режима.
 class ChatScreen extends ConsumerStatefulWidget {
-  const ChatScreen({super.key, required this.chatId});
+  const ChatScreen({super.key, required this.chatId, this.showBack = true});
 
   final String chatId;
+  final bool showBack;
 
   @override
   ConsumerState<ChatScreen> createState() => _ChatScreenState();
@@ -75,10 +78,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       // поднимаем вручную (см. _inputBar), поэтому авто-резайз отключаем.
       resizeToAvoidBottomInset: false,
       appBar: AppBar(
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_rounded),
-          onPressed: () => context.pop(),
-        ),
+        // В 2-панельном режиме (showBack=false) авто-«назад» тоже убираем.
+        automaticallyImplyLeading: widget.showBack,
+        leading: widget.showBack
+            ? IconButton(
+                icon: const Icon(Icons.arrow_back_rounded),
+                onPressed: () => context.pop(),
+              )
+            : null,
         actions: [
           IconButton(
             icon: const Icon(Icons.call_rounded),

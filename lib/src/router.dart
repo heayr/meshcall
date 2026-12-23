@@ -13,6 +13,7 @@ import 'screens/placeholders.dart';
 import 'screens/register_screen.dart';
 import 'screens/settings_tab.dart';
 import 'screens/shell.dart';
+import 'responsive.dart';
 
 /// Маршруты: auth-страницы и оболочка с 4 вкладками.
 /// Redirect реагирует на auth-состояние; MeshcallApp вызывает refresh()
@@ -57,7 +58,20 @@ final routerProvider = Provider<GoRouter>((ref) {
         branches: [
           StatefulShellBranch(
             routes: [
-              GoRoute(path: '/chats', builder: (_, _) => const ChatsTab()),
+              GoRoute(
+                path: '/chats',
+                builder: (_, _) => const ChatsTab(),
+                // Десктоп (широкий экран): чат — внутри вкладки, 2-панель
+                // с рельсом. Узкий экран сюда не заходит (push /chat/:id).
+                routes: [
+                  GoRoute(
+                    path: ':id',
+                    builder: (context, state) => isWide(context)
+                        ? ChatsTab(chatId: state.pathParameters['id'])
+                        : const ChatsTab(),
+                  ),
+                ],
+              ),
             ],
           ),
           StatefulShellBranch(

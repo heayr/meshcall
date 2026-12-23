@@ -1,16 +1,21 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../auth_controller.dart';
 import '../chats_provider.dart';
 import '../models.dart';
+import '../responsive.dart';
 import '../widgets/avatar.dart';
+import 'chat_screen.dart';
 import 'user_picker.dart';
 
 /// Вкладка «Чаты»: заголовок, поиск, список чатов, FAB «Новый чат».
+/// Широкий экран (десктоп) — 2 панели: список + открытый чат [chatId].
 class ChatsTab extends ConsumerStatefulWidget {
-  const ChatsTab({super.key});
+  const ChatsTab({super.key, this.chatId});
+
+  /// Открытый чат в 2-панельном режиме (null — плейсхолдер «выберите чат»).
+  final String? chatId;
 
   @override
   ConsumerState<ChatsTab> createState() => _ChatsTabState();
@@ -28,6 +33,26 @@ class _ChatsTabState extends ConsumerState<ChatsTab> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+
+    if (isWide(context)) {
+      return Row(
+        children: [
+          SizedBox(width: 360, child: _listPane(theme)),
+          const VerticalDivider(width: 1),
+          Expanded(
+            child: widget.chatId != null
+                ? ChatScreen(chatId: widget.chatId!, showBack: false)
+                : _selectPlaceholder(theme),
+          ),
+        ],
+      );
+    }
+
+    return _listPane(theme);
+  }
+
+  /// Панель списка чатов (телефон — целиком; десктоп — левая панель).
+  Widget _listPane(ThemeData theme) {
     final myId = ref.read(pocketBaseProvider).authStore.record?.id ?? '';
     final chatsAsync = ref.watch(chatsProvider);
 
@@ -86,7 +111,7 @@ class _ChatsTabState extends ConsumerState<ChatsTab> {
               .openChatWith(user)
               .then((chatId) {
                 if (!mounted) return;
-                context.push('/chat/$chatId');
+                openChatRoute(context, chatId);
               })
               .catchError((_) {
                 if (!mounted) return;
@@ -141,7 +166,8 @@ class _ChatsTabState extends ConsumerState<ChatsTab> {
 
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      onTap: () => context.push('/chat/${chat.id}'),
+      selected: widget.chatId == chat.id,
+      onTap: () => openChatRoute(context, chat.id),
       leading: Avatar(name: chat.title, radius: 26),
       title: Text(
         chat.title,
@@ -164,6 +190,29 @@ class _ChatsTabState extends ConsumerState<ChatsTab> {
         style: theme.textTheme.bodySmall?.copyWith(
           color: theme.colorScheme.onSurfaceVariant,
         ),
+      ),
+    );
+  }
+
+  /// Плейсхолдер правой панели (десктоп, чат не выбран).
+  Widget _selectPlaceholder(ThemeData theme) {
+    return Center(
+      child: Column(
+        mainAxisAlignment: .center,
+        spacing: 12,
+        children: [
+          Icon(
+            Icons.forum_outlined,
+            size: 64,
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+          Text(
+            'Выберите чат',
+            style: theme.textTheme.titleMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
       ),
     );
   }

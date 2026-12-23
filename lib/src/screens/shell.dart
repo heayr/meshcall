@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../calls_provider.dart';
 import '../chats_provider.dart';
 import '../models.dart';
+import '../responsive.dart';
 import '../widgets/avatar.dart';
 
 /// Оболочка приложения: нижняя NavigationBar на телефоне,
@@ -45,7 +46,7 @@ class MeshcallShell extends ConsumerWidget {
     final index = navigationShell.currentIndex;
     return LayoutBuilder(
       builder: (context, constraints) {
-        if (constraints.maxWidth >= 700) {
+        if (isWide(context)) {
           return Scaffold(
             body: Row(
               children: [
