@@ -80,3 +80,9 @@ Python stdlib HTTP-сервис без зависимостей (JWT HS256 вр�
 
 - Android 15 (SDK 35): edge-to-edge принудителен, `adjustResize` игнорируется — `Scaffold` не поднимает панель ввода под клавиатуру (поле уходило полностью под клавиатуру, bounds (36,2200)-(877,2376)). targetSdk=34 проблему не решил (окно всё равно не ресайзилось).
 - Решение: в `chat_screen.dart` `resizeToAvoidBottomInset: false`, а `_inputBar` вручную добавляет `Padding(bottom: MediaQuery.viewInsets.bottom)` — панель поднимается точно на высоту клавиатуры (проверено: EditText (36,1210)-(877,1386) над клавиатурой; ввод → «keyboard-ok» отправлено, ✓).
+
+## Видеозвонки: проверка end-to-end (23.12.2026)
+
+- Цепочка проверена на A06 (Wi-Fi): исходящий звонок → запись в `calls` (status=ringing) → экран «Вызов…» → при `accepted` клиент запрашивает токен (`/lk/token`, Bearer PB) → `wss://ms.nologs.website:11443` → LiveKit-комната `chat-<chatId>` → participant active (UDP, ~1.1 c) → публикация микрофона и камеры VP8 1280×720 simulcast (3 слоя) → PiP-себявид с живым изображением, таймер идёт → «Завершить» → status=ended, participant closing (CLIENT_REQUEST_LEAVE), возврат в чат.
+- Ответ test2 засимулирован через superuser API (status=accepted) — второго устройства с клиентом нет; удалённая сторона (подписка на чужой поток) пока не проверена живьём.
+- Замечание: авто-поворот включён, экран звонка ориентацию не фиксирует — UI может повернуться; при желании зафиксировать landscape в call_screen.
