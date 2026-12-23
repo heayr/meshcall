@@ -493,6 +493,30 @@ class $CachedMessagesTable extends CachedMessages
     ),
     defaultValue: const Constant(false),
   );
+  static const VerificationMeta _voiceFileMeta = const VerificationMeta(
+    'voiceFile',
+  );
+  @override
+  late final GeneratedColumn<String> voiceFile = GeneratedColumn<String>(
+    'voice_file',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _voiceSecMeta = const VerificationMeta(
+    'voiceSec',
+  );
+  @override
+  late final GeneratedColumn<int> voiceSec = GeneratedColumn<int>(
+    'voice_sec',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -501,6 +525,8 @@ class $CachedMessagesTable extends CachedMessages
     messageText,
     createdAt,
     read,
+    voiceFile,
+    voiceSec,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -560,6 +586,18 @@ class $CachedMessagesTable extends CachedMessages
         read.isAcceptableOrUnknown(data['read']!, _readMeta),
       );
     }
+    if (data.containsKey('voice_file')) {
+      context.handle(
+        _voiceFileMeta,
+        voiceFile.isAcceptableOrUnknown(data['voice_file']!, _voiceFileMeta),
+      );
+    }
+    if (data.containsKey('voice_sec')) {
+      context.handle(
+        _voiceSecMeta,
+        voiceSec.isAcceptableOrUnknown(data['voice_sec']!, _voiceSecMeta),
+      );
+    }
     return context;
   }
 
@@ -593,6 +631,14 @@ class $CachedMessagesTable extends CachedMessages
         DriftSqlType.bool,
         data['${effectivePrefix}read'],
       )!,
+      voiceFile: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}voice_file'],
+      )!,
+      voiceSec: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}voice_sec'],
+      )!,
     );
   }
 
@@ -613,6 +659,12 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
 
   /// Прочитано ли сообщение собеседником (✓✓ в пузыре).
   final bool read;
+
+  /// Имя голосового файла (PB `voice`); DEFAULT '' — ALTER на живой таблице.
+  final String voiceFile;
+
+  /// Длительность голосового в секундах; DEFAULT 0.
+  final int voiceSec;
   const CachedMessage({
     required this.id,
     required this.chatId,
@@ -620,6 +672,8 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
     required this.messageText,
     required this.createdAt,
     required this.read,
+    required this.voiceFile,
+    required this.voiceSec,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -630,6 +684,8 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
     map['message_text'] = Variable<String>(messageText);
     map['created_at'] = Variable<DateTime>(createdAt);
     map['read'] = Variable<bool>(read);
+    map['voice_file'] = Variable<String>(voiceFile);
+    map['voice_sec'] = Variable<int>(voiceSec);
     return map;
   }
 
@@ -641,6 +697,8 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
       messageText: Value(messageText),
       createdAt: Value(createdAt),
       read: Value(read),
+      voiceFile: Value(voiceFile),
+      voiceSec: Value(voiceSec),
     );
   }
 
@@ -656,6 +714,8 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
       messageText: serializer.fromJson<String>(json['messageText']),
       createdAt: serializer.fromJson<DateTime>(json['createdAt']),
       read: serializer.fromJson<bool>(json['read']),
+      voiceFile: serializer.fromJson<String>(json['voiceFile']),
+      voiceSec: serializer.fromJson<int>(json['voiceSec']),
     );
   }
   @override
@@ -668,6 +728,8 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
       'messageText': serializer.toJson<String>(messageText),
       'createdAt': serializer.toJson<DateTime>(createdAt),
       'read': serializer.toJson<bool>(read),
+      'voiceFile': serializer.toJson<String>(voiceFile),
+      'voiceSec': serializer.toJson<int>(voiceSec),
     };
   }
 
@@ -678,6 +740,8 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
     String? messageText,
     DateTime? createdAt,
     bool? read,
+    String? voiceFile,
+    int? voiceSec,
   }) => CachedMessage(
     id: id ?? this.id,
     chatId: chatId ?? this.chatId,
@@ -685,6 +749,8 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
     messageText: messageText ?? this.messageText,
     createdAt: createdAt ?? this.createdAt,
     read: read ?? this.read,
+    voiceFile: voiceFile ?? this.voiceFile,
+    voiceSec: voiceSec ?? this.voiceSec,
   );
   CachedMessage copyWithCompanion(CachedMessagesCompanion data) {
     return CachedMessage(
@@ -696,6 +762,8 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
           : this.messageText,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
       read: data.read.present ? data.read.value : this.read,
+      voiceFile: data.voiceFile.present ? data.voiceFile.value : this.voiceFile,
+      voiceSec: data.voiceSec.present ? data.voiceSec.value : this.voiceSec,
     );
   }
 
@@ -707,14 +775,24 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
           ..write('authorId: $authorId, ')
           ..write('messageText: $messageText, ')
           ..write('createdAt: $createdAt, ')
-          ..write('read: $read')
+          ..write('read: $read, ')
+          ..write('voiceFile: $voiceFile, ')
+          ..write('voiceSec: $voiceSec')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode =>
-      Object.hash(id, chatId, authorId, messageText, createdAt, read);
+  int get hashCode => Object.hash(
+    id,
+    chatId,
+    authorId,
+    messageText,
+    createdAt,
+    read,
+    voiceFile,
+    voiceSec,
+  );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -724,7 +802,9 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
           other.authorId == this.authorId &&
           other.messageText == this.messageText &&
           other.createdAt == this.createdAt &&
-          other.read == this.read);
+          other.read == this.read &&
+          other.voiceFile == this.voiceFile &&
+          other.voiceSec == this.voiceSec);
 }
 
 class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
@@ -734,6 +814,8 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
   final Value<String> messageText;
   final Value<DateTime> createdAt;
   final Value<bool> read;
+  final Value<String> voiceFile;
+  final Value<int> voiceSec;
   final Value<int> rowid;
   const CachedMessagesCompanion({
     this.id = const Value.absent(),
@@ -742,6 +824,8 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
     this.messageText = const Value.absent(),
     this.createdAt = const Value.absent(),
     this.read = const Value.absent(),
+    this.voiceFile = const Value.absent(),
+    this.voiceSec = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   CachedMessagesCompanion.insert({
@@ -751,6 +835,8 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
     required String messageText,
     required DateTime createdAt,
     this.read = const Value.absent(),
+    this.voiceFile = const Value.absent(),
+    this.voiceSec = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        chatId = Value(chatId),
@@ -764,6 +850,8 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
     Expression<String>? messageText,
     Expression<DateTime>? createdAt,
     Expression<bool>? read,
+    Expression<String>? voiceFile,
+    Expression<int>? voiceSec,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -773,6 +861,8 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
       if (messageText != null) 'message_text': messageText,
       if (createdAt != null) 'created_at': createdAt,
       if (read != null) 'read': read,
+      if (voiceFile != null) 'voice_file': voiceFile,
+      if (voiceSec != null) 'voice_sec': voiceSec,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -784,6 +874,8 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
     Value<String>? messageText,
     Value<DateTime>? createdAt,
     Value<bool>? read,
+    Value<String>? voiceFile,
+    Value<int>? voiceSec,
     Value<int>? rowid,
   }) {
     return CachedMessagesCompanion(
@@ -793,6 +885,8 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
       messageText: messageText ?? this.messageText,
       createdAt: createdAt ?? this.createdAt,
       read: read ?? this.read,
+      voiceFile: voiceFile ?? this.voiceFile,
+      voiceSec: voiceSec ?? this.voiceSec,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -818,6 +912,12 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
     if (read.present) {
       map['read'] = Variable<bool>(read.value);
     }
+    if (voiceFile.present) {
+      map['voice_file'] = Variable<String>(voiceFile.value);
+    }
+    if (voiceSec.present) {
+      map['voice_sec'] = Variable<int>(voiceSec.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -833,6 +933,8 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
           ..write('messageText: $messageText, ')
           ..write('createdAt: $createdAt, ')
           ..write('read: $read, ')
+          ..write('voiceFile: $voiceFile, ')
+          ..write('voiceSec: $voiceSec, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -1445,6 +1547,8 @@ typedef $$CachedMessagesTableCreateCompanionBuilder =
       required String messageText,
       required DateTime createdAt,
       Value<bool> read,
+      Value<String> voiceFile,
+      Value<int> voiceSec,
       Value<int> rowid,
     });
 typedef $$CachedMessagesTableUpdateCompanionBuilder =
@@ -1455,6 +1559,8 @@ typedef $$CachedMessagesTableUpdateCompanionBuilder =
       Value<String> messageText,
       Value<DateTime> createdAt,
       Value<bool> read,
+      Value<String> voiceFile,
+      Value<int> voiceSec,
       Value<int> rowid,
     });
 
@@ -1494,6 +1600,16 @@ class $$CachedMessagesTableFilterComposer
 
   ColumnFilters<bool> get read => $composableBuilder(
     column: $table.read,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get voiceFile => $composableBuilder(
+    column: $table.voiceFile,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get voiceSec => $composableBuilder(
+    column: $table.voiceSec,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -1536,6 +1652,16 @@ class $$CachedMessagesTableOrderingComposer
     column: $table.read,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<String> get voiceFile => $composableBuilder(
+    column: $table.voiceFile,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get voiceSec => $composableBuilder(
+    column: $table.voiceSec,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$CachedMessagesTableAnnotationComposer
@@ -1566,6 +1692,12 @@ class $$CachedMessagesTableAnnotationComposer
 
   GeneratedColumn<bool> get read =>
       $composableBuilder(column: $table.read, builder: (column) => column);
+
+  GeneratedColumn<String> get voiceFile =>
+      $composableBuilder(column: $table.voiceFile, builder: (column) => column);
+
+  GeneratedColumn<int> get voiceSec =>
+      $composableBuilder(column: $table.voiceSec, builder: (column) => column);
 }
 
 class $$CachedMessagesTableTableManager
@@ -1607,6 +1739,8 @@ class $$CachedMessagesTableTableManager
                 Value<String> messageText = const Value.absent(),
                 Value<DateTime> createdAt = const Value.absent(),
                 Value<bool> read = const Value.absent(),
+                Value<String> voiceFile = const Value.absent(),
+                Value<int> voiceSec = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => CachedMessagesCompanion(
                 id: id,
@@ -1615,6 +1749,8 @@ class $$CachedMessagesTableTableManager
                 messageText: messageText,
                 createdAt: createdAt,
                 read: read,
+                voiceFile: voiceFile,
+                voiceSec: voiceSec,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -1625,6 +1761,8 @@ class $$CachedMessagesTableTableManager
                 required String messageText,
                 required DateTime createdAt,
                 Value<bool> read = const Value.absent(),
+                Value<String> voiceFile = const Value.absent(),
+                Value<int> voiceSec = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => CachedMessagesCompanion.insert(
                 id: id,
@@ -1633,6 +1771,8 @@ class $$CachedMessagesTableTableManager
                 messageText: messageText,
                 createdAt: createdAt,
                 read: read,
+                voiceFile: voiceFile,
+                voiceSec: voiceSec,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0

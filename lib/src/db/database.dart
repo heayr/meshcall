@@ -34,6 +34,12 @@ class CachedMessages extends Table {
   /// Прочитано ли сообщение собеседником (✓✓ в пузыре).
   BoolColumn get read => boolean().withDefault(const Constant(false))();
 
+  /// Имя голосового файла (PB `voice`); DEFAULT '' — ALTER на живой таблице.
+  TextColumn get voiceFile => text().withDefault(const Constant(''))();
+
+  /// Длительность голосового в секундах; DEFAULT 0.
+  IntColumn get voiceSec => integer().withDefault(const Constant(0))();
+
   @override
   Set<Column> get primaryKey => {id};
 }
@@ -58,7 +64,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'meshcall'));
 
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 6;
 
   /// v3: самовосстанавливающая миграция — гарантируем колонку `read`.
   ///
@@ -73,6 +79,7 @@ class AppDatabase extends _$AppDatabase {
       await _ensureReadColumn(m);
       await _ensureContactsTable(m);
       await _ensurePhoneColumn(m);
+      await _ensureVoiceColumns(m);
     },
   );
 
@@ -148,6 +155,39 @@ class AppDatabase extends _$AppDatabase {
     }
   }
 
+  /// v6: самовосстанавливающая миграция — колонки `voice_file`/`voice_sec`
+  /// в кэше сообщений (голосовые сообщения).
+  ///
+  /// Проверяем фактическую схему через PRAGMA; «duplicate column»
+  /// проглатываем — колонка уже есть.
+  Future<void> _ensureVoiceColumns(Migrator m) async {
+    final t = cachedMessages;
+    Set<String> existing = {};
+    try {
+      final rows = await m.database
+          .customSelect('PRAGMA table_info(cached_messages)')
+          .get();
+      existing = {for (final row in rows) row.data['name'] as String};
+    } catch (_) {
+      // Проверка не сработала — падаем ниже в ALTER.
+    }
+
+    if (!existing.contains('voiceFile')) {
+      try {
+        await m.addColumn(t, t.voiceFile);
+      } catch (e) {
+        if (!e.toString().contains('duplicate column')) rethrow;
+      }
+    }
+    if (!existing.contains('voiceSec')) {
+      try {
+        await m.addColumn(t, t.voiceSec);
+      } catch (e) {
+        if (!e.toString().contains('duplicate column')) rethrow;
+      }
+    }
+  }
+
   // --- Чаты ---------------------------------------------------------------
 
   Future<List<Chat>> chats() async {
@@ -204,6 +244,8 @@ class AppDatabase extends _$AppDatabase {
           text: r.messageText,
           createdAt: r.createdAt,
           read: r.read,
+          voiceFile: r.voiceFile,
+          voiceSec: r.voiceSec,
         ),
     ];
   }
@@ -218,6 +260,8 @@ class AppDatabase extends _$AppDatabase {
           messageText: Value(m.text),
           createdAt: Value(m.createdAt.toUtc()),
           read: Value(m.read),
+          voiceFile: Value(m.voiceFile),
+          voiceSec: Value(m.voiceSec),
         );
         b.insert(cachedMessages, row, onConflict: DoUpdate((_) => row));
       }

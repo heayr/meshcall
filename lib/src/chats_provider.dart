@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 import 'package:pocketbase/pocketbase.dart';
 
 import 'auth_controller.dart';
@@ -271,6 +273,68 @@ class MessagesNotifier extends AsyncNotifier<List<Message>> {
             chatId,
             body: {
               'last_message': text,
+              'last_sender': _pb.authStore.record?.id ?? '',
+              'last_message_at': DateTime.now().toUtc().toIso8601String(),
+            },
+          );
+    } catch (_) {
+      // Превью некритично: подтянется событием или при следующем входе.
+    }
+  }
+
+  /// Отправка голосового сообщения: файл `voice` + длительность `voice_sec`.
+  ///
+  /// [filePath] — временный файл записи (.m4a); после успешной загрузки
+  /// удаляется (копия уже на сервере). Превью чата — «Голосовое сообщение».
+  Future<void> sendVoice({
+    required String filePath,
+    required int seconds,
+  }) async {
+    final bytes = await File(filePath).readAsBytes();
+    final cut = filePath.lastIndexOf(Platform.pathSeparator);
+    final name = cut >= 0 ? filePath.substring(cut + 1) : filePath;
+
+    final record = await _pb
+        .collection('messages')
+        .create(
+          body: {
+            'chat': chatId,
+            // Правило create требует author = @request.auth.id.
+            'author': _pb.authStore.record?.id ?? '',
+            'voice_sec': seconds,
+          },
+          files: [http.MultipartFile.fromBytes('voice', bytes, filename: name)],
+        );
+    final message = Message.fromRecord(record);
+
+    // Кэш: сразу сохраняем отправленное сообщение.
+    _db.saveMessages([message]);
+
+    final current = state.value ?? const <Message>[];
+    final next = [...current];
+    final i = next.indexWhere((m) => m.id == message.id);
+    if (i >= 0) {
+      next[i] = message;
+    } else {
+      next.add(message);
+    }
+    next.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    state = AsyncData(next);
+
+    // Временный файл больше не нужен.
+    try {
+      await File(filePath).delete();
+    } catch (_) {
+      // Некритично.
+    }
+
+    try {
+      await _pb
+          .collection('chats')
+          .update(
+            chatId,
+            body: {
+              'last_message': 'Голосовое сообщение',
               'last_sender': _pb.authStore.record?.id ?? '',
               'last_message_at': DateTime.now().toUtc().toIso8601String(),
             },

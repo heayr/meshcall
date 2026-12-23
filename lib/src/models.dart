@@ -160,6 +160,8 @@ class Message {
     required this.text,
     required this.createdAt,
     this.read = false,
+    this.voiceFile = '',
+    this.voiceSec = 0,
   });
 
   final String id;
@@ -171,6 +173,14 @@ class Message {
   /// Прочитано ли сообщение собеседником (✓✓ в пузыре своих сообщений).
   final bool read;
 
+  /// Имя голосового файла (поле PB `voice`); '' — обычное текстовое.
+  final String voiceFile;
+
+  /// Длительность голосового сообщения в секундах.
+  final int voiceSec;
+
+  bool get isVoice => voiceFile.isNotEmpty;
+
   factory Message.fromRecord(RecordModel record) => Message(
     id: record.id,
     chatId: record.getStringValue('chat'),
@@ -178,6 +188,8 @@ class Message {
     text: record.getStringValue('text'),
     createdAt: parseDate(record.getStringValue('created')),
     read: record.getBoolValue('read'),
+    voiceFile: record.getStringValue('voice'),
+    voiceSec: record.getIntValue('voice_sec'),
   );
 }
 
@@ -187,6 +199,13 @@ DateTime parseDate(String value) {
     return DateTime.now();
   }
   return DateTime.parse(value).toLocal();
+}
+
+/// Длительность голосового в пузыре: М:СС.
+String formatVoiceDuration(int seconds) {
+  final m = seconds ~/ 60;
+  final s = seconds % 60;
+  return '$m:${s.toString().padLeft(2, '0')}';
 }
 
 /// Время в пузыре сообщения: ЧЧ:ММ.

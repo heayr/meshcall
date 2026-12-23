@@ -252,7 +252,10 @@ class CallsNotifier extends Notifier<CallState> {
   /// Публикует микрофон/камеру, не роняя весь звонок: если устройства нет
   /// (или платформа его не поддерживает), просто логируем и продолжаем —
   /// соединение с комнатой остаётся.
-  Future<void> _publishSafe(LocalParticipant? local, {required bool camera}) async {
+  Future<void> _publishSafe(
+    LocalParticipant? local, {
+    required bool camera,
+  }) async {
     if (local == null) return;
     final label = camera ? 'камеры' : 'микрофона';
     try {

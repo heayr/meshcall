@@ -111,3 +111,14 @@ Python stdlib HTTP-сервис без зависимостей (JWT HS256 вр�
   4. В папке проекта: `flutter doctor` (должен показать ✓ Visual Studio, ✓ Chrome для web не нужен), затем `build_windows.bat` (или вручную `flutter pub get && flutter build windows --release`).
   5. Результат: `build\windows\x64\runner\Release\` — копируется целиком, запуск `meshcall2.exe`.
   - Первая сборка медленная (Gradle/CMake), последующие быстрые. Release-сборка без дебаг-слоёв.
+
+## Голосовые сообщения (23.12.2026)
+
+- PB: в `messages` поля `voice` (file, maxSelect 1, maxSize 10MB) и `voice_sec` (number). View/list-правила наследуют правила чата (`chat.members.id ?= @request.auth.id`) — файл доступен только участникам чата.
+- Пакеты: `record ^7.2.0` (запись, aacLc 128kbps mono), `audioplayers ^6.8.1` (воспроизведение по URL), `http` (загрузка multipart).
+- Запись: long-press микрофона в чате (≥1 с → отправка, короче → discard). На Android — гейт `RECORD_AUDIO` (в манифесте); на десктопе `record_linux` = parecord+ffmpeg (PulseAudio), `hasPermission` всегда true — гейт пропускается.
+- Воспроизведение: `audioplayers`/gstreamer не умеют Authorization-заголовок → URL `…/pb/api/files/messages/<recordId>/<fileName>?token=<pb-token>` (`voiceFileUrl` в `lib/src/pb.dart`). Проверено: файл отдаётся 200 только участникам чата.
+- Linux-зависимости для записи/воспроизведения: `pulseaudio-utils`, `ffmpeg`, GStreamer-плагины (базовые + good; для AAC-декодирования нужен `gstreamer1.0-plugins-good`/faad — на тест-машине AAC-декода нет, поэтому на `:99` только UI-проверка).
+- record_linux регистрируется dart- registrant'ом (`RecordLinux.registerWith()` — генерируется автоматически, C++-плагин пустая заглушка). Проверено: регистрант пересобран после `pub add`.
+-_drift v6: колонки `voiceFile`/`voiceSec` + самовосстановление (PRAGMA + addColumn).
+- Проверено на телефоне (A06, test2): запись → отправка → файл на VPS (`voice_sec=1`) → тап play → AudioTrack играет (~1.2 с), UI play/pause.

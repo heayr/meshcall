@@ -1,11 +1,20 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:record/record.dart';
 
 import '../auth_controller.dart';
 import '../calls_provider.dart';
 import '../chats_provider.dart';
 import '../models.dart';
+import '../pb.dart';
 import '../widgets/avatar.dart';
 
 /// Экран чата: сообщения (свои справа), поле ввода, отправка.
@@ -26,8 +35,53 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   final _input = TextEditingController();
   bool _hasText = false;
 
+  // --- Голосовые сообщения -------------------------------------------------
+  final AudioRecorder _recorder = AudioRecorder();
+  final AudioPlayer _voicePlayer = AudioPlayer();
+  bool _recording = false;
+  int _recSec = 0;
+  Timer? _recTimer;
+
+  /// Id сообщения, которое сейчас проигрывается или на паузе.
+  String? _playingId;
+
+  /// Прогресс текущей проигрываемой записи (0..1) и её длительность в с.
+  double _playFrac = 0;
+  int _playDurSec = 0;
+  StreamSubscription<void>? _completeSub;
+  StreamSubscription<Duration>? _positionSub;
+  StreamSubscription<Duration>? _durationSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _completeSub = _voicePlayer.onPlayerComplete.listen((_) {
+      if (!mounted) return;
+      setState(() {
+        _playingId = null;
+        _playFrac = 0;
+      });
+    });
+    _positionSub = _voicePlayer.onPositionChanged.listen((pos) {
+      if (!mounted || _playingId == null || _playDurSec <= 0) return;
+      setState(() {
+        _playFrac = (pos.inMilliseconds / 1000 / _playDurSec).clamp(0.0, 1.0);
+      });
+    });
+    _durationSub = _voicePlayer.onDurationChanged.listen((dur) {
+      if (!mounted || dur.inSeconds <= 0) return;
+      setState(() => _playDurSec = dur.inSeconds);
+    });
+  }
+
   @override
   void dispose() {
+    _recTimer?.cancel();
+    _completeSub?.cancel();
+    _positionSub?.cancel();
+    _durationSub?.cancel();
+    _recorder.dispose();
+    _voicePlayer.dispose();
     _input.dispose();
     super.dispose();
   }
@@ -44,6 +98,134 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Не удалось отправить сообщение')),
       );
+    }
+  }
+
+  // --- Запись голосового ---------------------------------------------------
+
+  /// Начало записи (удержание микрофона). Разрешение — только на Android:
+  /// у permission_handler/record нет десктопных реализаций.
+  Future<void> _startRecording() async {
+    // Микрофон-запись только когда поля ввода без текста (иначе — «скролл»
+    // по кнопке «отправить» не должен запускать запись).
+    if (_recording || _hasText) return;
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        final granted = await _recorder.hasPermission();
+        if (!granted) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Нет доступа к микрофону')),
+          );
+          return;
+        }
+      } catch (_) {
+        // Запрос разрешения не удался — пробуем писать всё равно.
+      }
+    }
+    try {
+      final dir = await getTemporaryDirectory();
+      final name = 'voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
+      final path = '${dir.path}${Platform.pathSeparator}$name';
+      await _recorder.start(
+        const RecordConfig(
+          encoder: AudioEncoder.aacLc,
+          bitRate: 128000,
+          numChannels: 1,
+        ),
+        path: path,
+      );
+      if (!mounted) return;
+      setState(() {
+        _recording = true;
+        _recSec = 0;
+      });
+      _recTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) return;
+        setState(() => _recSec++);
+      });
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Не удалось начать запись')));
+    }
+  }
+
+  /// Конец записи (отпустили палец): отправляем, если запись ≥ 1 с.
+  Future<void> _finishRecording() async {
+    if (!_recording) return;
+    _recTimer?.cancel();
+    final sec = _recSec;
+    setState(() => _recording = false);
+    try {
+      final path = await _recorder.stop();
+      if (path == null || sec < 1) {
+        // Слишком короткая — выбрасываем.
+        if (path != null) {
+          try {
+            await File(path).delete();
+          } catch (_) {}
+        }
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Запись слишком короткая')),
+          );
+        }
+        return;
+      }
+      await ref
+          .read(messagesProvider(widget.chatId).notifier)
+          .sendVoice(filePath: path, seconds: sec);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Не удалось отправить голосовое')),
+      );
+    }
+  }
+
+  /// Отмена записи (жест прерван — например, скроллом системы).
+  Future<void> _cancelRecording() async {
+    if (!_recording) return;
+    _recTimer?.cancel();
+    setState(() => _recording = false);
+    try {
+      await _recorder.cancel();
+    } catch (_) {}
+  }
+
+  // --- Воспроизведение голосового -------------------------------------------
+
+  /// Тап по пузырю: play/pause текущей записи или старт новой.
+  Future<void> _toggleVoice(Message message) async {
+    try {
+      if (_playingId == message.id) {
+        if (_voicePlayer.state == PlayerState.playing) {
+          await _voicePlayer.pause();
+        } else {
+          await _voicePlayer.resume();
+        }
+        return;
+      }
+      final url = voiceFileUrl(
+        ref.read(pocketBaseProvider),
+        message.id,
+        message.voiceFile,
+      );
+      await _voicePlayer.stop();
+      await _voicePlayer.play(UrlSource(url));
+      if (!mounted) return;
+      setState(() {
+        _playingId = message.id;
+        _playFrac = 0;
+        _playDurSec = message.voiceSec;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Не удалось воспроизвести')));
     }
   }
 
@@ -165,6 +347,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   /// Пузырь сообщения: свои — справа (primary), чужие — слева.
   Widget _bubble(BuildContext context, Message message, bool mine) {
+    if (message.isVoice) return _voiceBubble(message, mine);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     const radius = 18.0;
@@ -225,7 +408,105 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     );
   }
 
-  /// Поле ввода: до 5 строк; без текста — микрофон (голосовые — следующим инкрементом).
+  /// Пузырь голосового сообщения: play/pause, длительность, прогресс.
+  Widget _voiceBubble(Message message, bool mine) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    const radius = 18.0;
+    final playing =
+        _playingId == message.id && _voicePlayer.state == PlayerState.playing;
+    return Align(
+      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.of(context).size.width * 0.72,
+        ),
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        padding: const EdgeInsets.fromLTRB(6, 6, 14, 8),
+        decoration: BoxDecoration(
+          color: mine ? scheme.primary : scheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.only(
+            topLeft: const Radius.circular(radius),
+            topRight: const Radius.circular(radius),
+            bottomLeft: Radius.circular(mine ? radius : 6),
+            bottomRight: Radius.circular(mine ? 6 : radius),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: mine
+              ? CrossAxisAlignment.end
+              : CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                GestureDetector(
+                  onTap: () => _toggleVoice(message),
+                  child: SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: Icon(
+                      playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                      size: 30,
+                      color: mine ? scheme.onPrimary : scheme.primary,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  formatVoiceDuration(message.voiceSec),
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: mine ? scheme.onPrimary : scheme.onSurface,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 2),
+            SizedBox(
+              width: 150,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(2),
+                child: LinearProgressIndicator(
+                  value: _playingId == message.id ? _playFrac : 0,
+                  minHeight: 3,
+                  backgroundColor: (mine ? scheme.onPrimary : scheme.primary)
+                      .withValues(alpha: 0.25),
+                  valueColor: AlwaysStoppedAnimation(
+                    mine ? scheme.onPrimary : scheme.primary,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 2),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  formatMessageTime(message.createdAt),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: mine
+                        ? scheme.onPrimary.withValues(alpha: 0.7)
+                        : scheme.onSurfaceVariant,
+                  ),
+                ),
+                if (mine) ...[
+                  const SizedBox(width: 4),
+                  Icon(
+                    message.read ? Icons.done_all : Icons.done,
+                    size: 15,
+                    color: scheme.onPrimary.withValues(alpha: 0.7),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Поле ввода: до 5 строк; без текста — микрофон (удержание = голосовое).
   Widget _inputBar(ThemeData theme) {
     final scheme = theme.colorScheme;
     // Клавиатура не ресайзит окно — поднимаем панель на её высоту.
@@ -242,39 +523,86 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             Expanded(
-              child: TextField(
-                controller: _input,
-                minLines: 1,
-                maxLines: 5,
-                textInputAction: TextInputAction.send,
-                onSubmitted: (_) => _send(),
-                onChanged: (value) {
-                  final has = value.trim().isNotEmpty;
-                  if (has != _hasText) setState(() => _hasText = has);
-                },
-                decoration: const InputDecoration(
-                  hintText: 'Сообщение',
-                  isDense: true,
-                ),
-              ),
+              child: _recording
+                  ? _recordingIndicator(theme)
+                  : TextField(
+                      controller: _input,
+                      minLines: 1,
+                      maxLines: 5,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _send(),
+                      onChanged: (value) {
+                        final has = value.trim().isNotEmpty;
+                        if (has != _hasText) setState(() => _hasText = has);
+                      },
+                      decoration: const InputDecoration(
+                        hintText: 'Сообщение',
+                        isDense: true,
+                      ),
+                    ),
             ),
             const SizedBox(width: 8),
-            if (_hasText)
-              IconButton(
-                icon: const Icon(Icons.send_rounded),
-                onPressed: _send,
-                tooltip: 'Отправить',
-              )
-            else
-              IconButton(
-                icon: const Icon(Icons.mic_rounded),
-                // Удержание = голосовое — следующим инкрементом.
-                onPressed: null,
-                tooltip: 'Голосовое сообщение',
-              ),
+            // GestureDetector остаётся в дереве и во время записи — иначе
+            // состояние жеста теряется и отпускание пальца не засчитывается
+            // как конец записи.
+            GestureDetector(
+              onLongPressStart: (_) => _startRecording(),
+              onLongPressEnd: (_) => _finishRecording(),
+              onLongPressCancel: _cancelRecording,
+              child: _recording
+                  ? _micButton(theme, active: true)
+                  : (_hasText
+                        ? IconButton(
+                            icon: const Icon(Icons.send_rounded),
+                            onPressed: _send,
+                            tooltip: 'Отправить',
+                          )
+                        : _micButton(theme, active: false)),
+            ),
           ],
         ),
       ),
+    );
+  }
+
+  /// Кнопка микрофона: плоская иконка 48×48 без Tooltip/InkWell — иначе
+  /// собственный recognizeр жеста дочернего виджета крадёт long-press у
+  /// родительского GestureDetector и запись не начинается.
+  Widget _micButton(ThemeData theme, {required bool active}) {
+    final scheme = theme.colorScheme;
+    return SizedBox(
+      width: 48,
+      height: 48,
+      child: Center(
+        child: Icon(
+          Icons.mic_rounded,
+          color: active ? scheme.error : scheme.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+
+  /// Индикатор идущей записи: точка + счётчик секунд + подсказка.
+  Widget _recordingIndicator(ThemeData theme) {
+    final scheme = theme.colorScheme;
+    return Row(
+      children: [
+        Icon(Icons.fiber_manual_record_rounded, size: 14, color: scheme.error),
+        const SizedBox(width: 8),
+        Text(
+          'Запись… $_recSec с',
+          style: theme.textTheme.bodyLarge?.copyWith(color: scheme.error),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            'отпусти — отправить',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
