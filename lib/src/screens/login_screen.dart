@@ -1,8 +1,12 @@
+import 'dart:io';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../auth_controller.dart';
+import '../update_flow.dart';
+import '../update_service.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
@@ -16,6 +20,17 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _username = TextEditingController();
   final _password = TextEditingController();
   bool _obscure = true;
+  late final Future<InstalledVersion> _installed = UpdateService.installed();
+
+  @override
+  void initState() {
+    super.initState();
+    // Автопроверка обновления при открытии экрана входа (Android):
+    // если версия устарела — предложим обновиться ещё до входа.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) maybeAutoUpdate(context);
+    });
+  }
 
   @override
   void dispose() {
@@ -133,6 +148,28 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   child: const Text('Нет аккаунта? Создать'),
                 ),
               ),
+              if (Platform.isAndroid) ...[
+                const SizedBox(height: 8),
+                Center(
+                  child: FutureBuilder<InstalledVersion>(
+                    future: _installed,
+                    builder: (context, snapshot) {
+                      final version = snapshot.data;
+                      return TextButton(
+                        onPressed: () => checkAndUpdate(context),
+                        child: Text(
+                          version != null
+                              ? 'Версия ${version.versionName}'
+                              : 'Проверить обновления',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
             ],
           ),
         ),

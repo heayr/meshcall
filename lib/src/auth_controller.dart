@@ -329,17 +329,73 @@ class AuthController extends Notifier<AuthState> {
     avatarFile: record.getStringValue('avatar'),
   );
 
+  /// Категоризация ошибок сервера: парсим field-ошибки PocketBase
+  /// (`data: {поле: сообщение}`) в конкретные подсказки, а не общий текст.
   String _messageFor(ClientException e, {required bool login}) {
     if (login && (e.statusCode == 400 || e.statusCode == 401)) {
       return 'Неверный логин или пароль';
     }
-    if (!login && e.statusCode == 400) {
-      final data = e.response['data'];
-      if (data is Map && data.containsKey('username')) {
-        return 'Этот логин уже занят';
+    if (e.statusCode == 0) {
+      return 'Нет связи с сервером — проверьте интернет';
+    }
+    if (e.statusCode == 400) {
+      final err = _fieldError(e);
+      if (err != null) {
+        final msg = err.message.toLowerCase();
+        switch (err.field) {
+          case 'username':
+            if (msg.contains('unique') ||
+                msg.contains('занят') ||
+                msg.contains('already')) {
+              return 'Этот логин уже занят';
+            }
+            if (msg.contains('min') ||
+                msg.contains('character') ||
+                msg.contains('символ')) {
+              return 'Логин: минимум 4 символа (a-z, 0-9 и _)';
+            }
+            return 'Некорректный логин';
+          case 'password':
+            return 'Пароль: минимум 6 символов';
+          case 'passwordconfirm':
+            return 'Пароли не совпадают';
+          case 'name':
+            return 'Введите имя';
+        }
       }
-      return 'Проверьте логин и пароль (пароль от 6 символов)';
+      return 'Проверьте логин и пароль';
     }
     return 'Ошибка сервера (${e.statusCode}). Попробуйте позже';
+  }
+
+  /// Первая ошибка поля из PB-ответа 400 (`data: {поле: message|list|map}`).
+  ({String field, String message})? _fieldError(ClientException e) {
+    final data = e.response['data'];
+    if (data is! Map) return null;
+    for (final entry in data.entries) {
+      final msg = _flattenError(entry.value);
+      if (msg != null && msg.isNotEmpty) {
+        return (field: entry.key.toString(), message: msg);
+      }
+    }
+    return null;
+  }
+
+  /// Рекурсивно извлекает текст ошибки (String | List | Map).
+  String? _flattenError(dynamic v) {
+    if (v is String) return v;
+    if (v is List) {
+      for (final item in v) {
+        final msg = _flattenError(item);
+        if (msg != null) return msg;
+      }
+    }
+    if (v is Map) {
+      for (final item in v.values) {
+        final msg = _flattenError(item);
+        if (msg != null) return msg;
+      }
+    }
+    return null;
   }
 }
