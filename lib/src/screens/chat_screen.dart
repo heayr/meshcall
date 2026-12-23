@@ -34,6 +34,7 @@ class ChatScreen extends ConsumerStatefulWidget {
 class _ChatScreenState extends ConsumerState<ChatScreen> {
   final _input = TextEditingController();
   bool _hasText = false;
+  final _scroll = ScrollController();
 
   // --- Голосовые сообщения -------------------------------------------------
   final AudioRecorder _recorder = AudioRecorder();
@@ -55,6 +56,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   @override
   void initState() {
     super.initState();
+    // Догрузка старых сообщений при прокрутке к верху (reverse-список:
+    // maxScrollExtent — самые старые из загруженных).
+    _scroll.addListener(() {
+      if (!mounted || !_scroll.hasClients) return;
+      final pos = _scroll.position;
+      if (pos.pixels >= pos.maxScrollExtent - 240) {
+        ref.read(messagesProvider(widget.chatId).notifier).loadMore();
+      }
+    });
     _completeSub = _voicePlayer.onPlayerComplete.listen((_) {
       if (!mounted) return;
       setState(() {
@@ -83,6 +93,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     _recorder.dispose();
     _voicePlayer.dispose();
     _input.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -309,7 +320,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       ),
       body: SafeArea(
         child: messagesAsync.when(
-          data: (messages) {
+          data: (msgs) {
+            final messages = msgs.messages;
             if (messages.isEmpty) {
               return Center(
                 child: Text(
@@ -320,11 +332,28 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 ),
               );
             }
+            final showLoader = msgs.hasMore || msgs.loadingMore;
             return ListView.builder(
+              controller: _scroll,
               reverse: true,
               padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-              itemCount: messages.length,
+              itemCount: messages.length + (showLoader ? 1 : 0),
               itemBuilder: (_, i) {
+                // Последний элемент reverse-списка — индикатор догрузки вверху.
+                if (i >= messages.length) {
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Center(
+                      child: msgs.loadingMore
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const SizedBox(height: 20),
+                    ),
+                  );
+                }
                 final message = messages[messages.length - 1 - i];
                 return _bubble(context, message, message.authorId == myId);
               },

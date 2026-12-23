@@ -340,6 +340,16 @@ class AppDatabase extends _$AppDatabase {
   Future<void> deleteContact(String id) async {
     await (delete(cachedContacts)..where((t) => t.id.equals(id))).go();
   }
+
+  /// Полная очистка локального кэша (вызывается при выходе из аккаунта,
+  /// чтобы данные предыдущего пользователя не остались на устройстве).
+  Future<void> clearAll() {
+    return batch((b) {
+      b.deleteAll(cachedChats);
+      b.deleteAll(cachedMessages);
+      b.deleteAll(cachedContacts);
+    });
+  }
 }
 
 /// Одна БД на всё приложение.

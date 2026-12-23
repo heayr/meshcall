@@ -70,6 +70,14 @@ class _CallScreenState extends ConsumerState<CallScreen> {
     if (call != null) _hadCall = true;
     final session = state.session;
     final connected = session != null && session.call.chatId == widget.chatId;
+    // Входящий звонок (ringing) — показываем «Ответить»/«Отклонить».
+    final incomingCall =
+        session == null &&
+            state.pending == null &&
+            state.outgoing == null &&
+            state.incoming?.chatId == widget.chatId
+        ? state.incoming
+        : null;
 
     // Вызов завершился удалённо — закрыть экран с паузой.
     ref.listen(callsProvider, (prev, next) {
@@ -175,12 +183,17 @@ class _CallScreenState extends ConsumerState<CallScreen> {
                 ),
               ),
             ),
-          // Низ: переключатели + кнопка «Завершить».
+          // Низ: для входящего — «Отклонить»/«Ответить», иначе
+          // переключатели + кнопка «Завершить».
           Positioned(
             bottom: 0,
             left: 0,
             right: 0,
-            child: SafeArea(child: _controls(state, connected, theme)),
+            child: SafeArea(
+              child: incomingCall != null
+                  ? _incomingControls(incomingCall)
+                  : _controls(state, connected, theme),
+            ),
           ),
         ],
       ),
@@ -212,6 +225,9 @@ class _CallScreenState extends ConsumerState<CallScreen> {
     }
     if (state.error != null) return state.error!;
     if (call == null) return _hadCall ? 'Вызов завершён' : 'Вызов…';
+    if (call.status == 'ringing' && state.incoming?.id == call.id) {
+      return 'Входящий вызов';
+    }
     if (state.connecting || call.status == 'accepted') return 'Подключение…';
     return 'Вызов…';
   }
@@ -277,6 +293,64 @@ class _CallScreenState extends ConsumerState<CallScreen> {
           ),
         ),
       ),
+    );
+  }
+
+  /// Входящий звонок: круглая красная «Отклонить» и зелёная «Ответить».
+  Widget _incomingControls(CallInfo call) {
+    final notifier = ref.read(callsProvider.notifier);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        spacing: 56,
+        children: [
+          _incomingButton(
+            icon: Icons.call_end_rounded,
+            color: _endRed,
+            label: 'Отклонить',
+            onTap: () {
+              notifier.decline(call);
+              if (mounted) context.pop();
+            },
+          ),
+          _incomingButton(
+            icon: Icons.call_rounded,
+            color: const Color(0xFF2E7D32),
+            label: 'Ответить',
+            onTap: () => notifier.accept(call),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _incomingButton({
+    required IconData icon,
+    required Color color,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Semantics(
+          button: true,
+          label: label,
+          child: InkWell(
+            onTap: onTap,
+            customBorder: const CircleBorder(),
+            child: Container(
+              width: 64,
+              height: 64,
+              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+              child: Icon(icon, color: Colors.white, size: 30),
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(label, style: const TextStyle(color: Colors.white, fontSize: 13)),
+      ],
     );
   }
 

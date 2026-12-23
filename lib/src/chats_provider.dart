@@ -144,16 +144,43 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
   }
 }
 
+/// Состояние сообщений чата: список (старые → новые) + пагинация.
+class MessagesState {
+  const MessagesState({
+    required this.messages,
+    this.hasMore = false,
+    this.loadingMore = false,
+  });
+
+  final List<Message> messages;
+
+  /// На сервере есть ещё более старые сообщения.
+  final bool hasMore;
+  final bool loadingMore;
+}
+
+/// Формат даты PocketBase для фильтра: `YYYY-MM-DD HH:MM:SS.mmmZ`.
+String _pbTimestamp(DateTime utc) {
+  String two(int n) => n.toString().padLeft(2, '0');
+  String three(int n) => n.toString().padLeft(3, '0');
+  return '${utc.year.toString().padLeft(4, '0')}-${two(utc.month)}-'
+      '${two(utc.day)} ${two(utc.hour)}:${two(utc.minute)}:'
+      '${two(utc.second)}.${three(utc.millisecond)}Z';
+}
+
 /// Сообщения одного чата (autoDispose: живёт, пока открыт экран чата).
+/// Загружаются страницами по [_pageSize] (сначала последние), старые —
+/// по прокрутке вверх (`loadMore`).
 final messagesProvider = AsyncNotifierProvider.autoDispose
-    .family<MessagesNotifier, List<Message>, String>(
+    .family<MessagesNotifier, MessagesState, String>(
       (chatId) => MessagesNotifier(chatId),
     );
 
-class MessagesNotifier extends AsyncNotifier<List<Message>> {
+class MessagesNotifier extends AsyncNotifier<MessagesState> {
   MessagesNotifier(this.chatId);
 
   final String chatId;
+  static const int _pageSize = 50;
 
   PocketBase get _pb => ref.read(pocketBaseProvider);
   AppDatabase get _db => ref.read(appDatabaseProvider);
@@ -161,31 +188,112 @@ class MessagesNotifier extends AsyncNotifier<List<Message>> {
   UnsubscribeFunc? _unsubscribe;
 
   @override
-  Future<List<Message>> build() async {
-    // Кэш показываем сразу — история чата видна до ответа сервера.
-    final cached = await _db.messagesForChat(chatId);
+  Future<MessagesState> build() async {
+    // Кэш показываем сразу — история чата видна до ответа сервера
+    // (последняя страница, чтобы не грузить весь кэш в список).
+    final cachedAll = await _db.messagesForChat(chatId);
+    final cached = cachedAll.length > _pageSize
+        ? cachedAll.sublist(cachedAll.length - _pageSize)
+        : cachedAll;
     if (cached.isNotEmpty) {
-      state = AsyncData(cached);
+      state = AsyncData(
+        MessagesState(messages: cached, hasMore: cachedAll.length > _pageSize),
+      );
     }
 
     List<Message> messages;
+    bool hasMore;
     try {
-      final records = await _pb
+      final page = await _pb
           .collection('messages')
-          .getFullList(filter: 'chat="$chatId"', sort: 'created');
-      messages = [for (final r in records) Message.fromRecord(r)]
+          .getList(
+            page: 1,
+            perPage: _pageSize,
+            filter: 'chat="$chatId"',
+            sort: '-created',
+          );
+      messages = [for (final r in page.items) Message.fromRecord(r)]
         ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+      hasMore = page.page < page.totalPages;
       await _db.saveMessages(messages);
       // Открыли чат — входящие помечаем прочитанными.
       markRead();
     } catch (_) {
       // Офлайн: отдаём кэш, если он есть; иначе ошибка.
-      if (cached.isNotEmpty) return cached;
+      if (cached.isNotEmpty) {
+        return MessagesState(
+          messages: cached,
+          hasMore: cachedAll.length > _pageSize,
+        );
+      }
       rethrow;
     }
 
     await _subscribe();
-    return messages;
+    return MessagesState(messages: messages, hasMore: hasMore);
+  }
+
+  /// Догрузка предыдущей страницы (более старых сообщений) при прокрутке.
+  Future<void> loadMore() async {
+    final current = state.value;
+    if (current == null ||
+        !current.hasMore ||
+        current.loadingMore ||
+        current.messages.isEmpty) {
+      return;
+    }
+    state = AsyncData(
+      MessagesState(
+        messages: current.messages,
+        hasMore: current.hasMore,
+        loadingMore: true,
+      ),
+    );
+    try {
+      final oldest = current.messages.first.createdAt.toUtc();
+      final page = await _pb
+          .collection('messages')
+          .getList(
+            page: 1,
+            perPage: _pageSize,
+            filter: 'chat="$chatId" && created < "${_pbTimestamp(oldest)}"',
+            sort: '-created',
+          );
+      final older = [for (final r in page.items) Message.fromRecord(r)]
+        ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+      final known = {for (final m in current.messages) m.id};
+      final merged = [
+        ...older.where((m) => !known.contains(m.id)),
+        ...current.messages,
+      ];
+      if (older.isNotEmpty) await _db.saveMessages(older);
+      state = AsyncData(
+        MessagesState(
+          messages: merged,
+          hasMore: page.page < page.totalPages,
+        ),
+      );
+    } catch (_) {
+      // Ошибка сети — оставляем уже загруженное, можно повторить позже.
+      state = AsyncData(
+        MessagesState(
+          messages: current.messages,
+          hasMore: current.hasMore,
+        ),
+      );
+    }
+  }
+
+  /// Обновить список сообщений, сохранив флаги пагинации.
+  void _setMessages(List<Message> next) {
+    final s = state.value;
+    state = AsyncData(
+      MessagesState(
+        messages: next,
+        hasMore: s?.hasMore ?? false,
+        loadingMore: false,
+      ),
+    );
   }
 
   Future<void> _subscribe() async {
@@ -207,7 +315,7 @@ class MessagesNotifier extends AsyncNotifier<List<Message>> {
     if (current == null) return;
 
     final message = Message.fromRecord(record);
-    final next = [...current];
+    final next = [...current.messages];
     switch (e.action) {
       case 'delete':
         next.removeWhere((m) => m.id == message.id);
@@ -216,6 +324,7 @@ class MessagesNotifier extends AsyncNotifier<List<Message>> {
         if (message.authorId != (_pb.authStore.record?.id ?? '')) {
           markRead(messageId: message.id);
         }
+        if (!next.any((m) => m.id == message.id)) next.add(message);
       case 'update':
         final i = next.indexWhere((m) => m.id == message.id);
         if (i >= 0) {
@@ -225,7 +334,7 @@ class MessagesNotifier extends AsyncNotifier<List<Message>> {
         }
     }
     next.sort((a, b) => a.createdAt.compareTo(b.createdAt));
-    state = AsyncData(next);
+    _setMessages(next);
 
     // Кэш: сохраняем изменение fire-and-forget.
     if (e.action == 'delete') {
@@ -255,7 +364,7 @@ class MessagesNotifier extends AsyncNotifier<List<Message>> {
     // Кэш: сразу сохраняем отправленное сообщение.
     _db.saveMessages([message]);
 
-    final current = state.value ?? const <Message>[];
+    final current = state.value?.messages ?? const <Message>[];
     final next = [...current];
     final i = next.indexWhere((m) => m.id == message.id);
     if (i >= 0) {
@@ -264,7 +373,7 @@ class MessagesNotifier extends AsyncNotifier<List<Message>> {
       next.add(message);
     }
     next.sort((a, b) => a.createdAt.compareTo(b.createdAt));
-    state = AsyncData(next);
+    _setMessages(next);
 
     try {
       await _pb
@@ -310,7 +419,7 @@ class MessagesNotifier extends AsyncNotifier<List<Message>> {
     // Кэш: сразу сохраняем отправленное сообщение.
     _db.saveMessages([message]);
 
-    final current = state.value ?? const <Message>[];
+    final current = state.value?.messages ?? const <Message>[];
     final next = [...current];
     final i = next.indexWhere((m) => m.id == message.id);
     if (i >= 0) {
@@ -319,7 +428,7 @@ class MessagesNotifier extends AsyncNotifier<List<Message>> {
       next.add(message);
     }
     next.sort((a, b) => a.createdAt.compareTo(b.createdAt));
-    state = AsyncData(next);
+    _setMessages(next);
 
     // Временный файл больше не нужен.
     try {

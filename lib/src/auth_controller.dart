@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pocketbase/pocketbase.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'db/database.dart';
+
 enum AuthStatus { unknown, unauthenticated, pending, active }
 
 /// Валидация логина: строчные латинские буквы, цифры и `_` (3–32 символа).
@@ -234,6 +236,21 @@ class AuthController extends Notifier<AuthState> {
   }
 
   void logout() {
+    final myId = _pb.authStore.record?.id ?? '';
+    // Снимаем FCM-токен с аккаунта (best-effort), пока сессия ещё валидна:
+    // иначе пуши старого пользователя продолжат приходить на устройство.
+    if (myId.isNotEmpty) {
+      unawaited(
+        _pb
+            .collection('users')
+            .update(myId, body: {'fcm_token': ''})
+            .then((_) {}, onError: (_) {}),
+      );
+    }
+    // Чистим локальный кэш Drift — данные аккаунта не должны оставаться.
+    unawaited(
+      ref.read(appDatabaseProvider).clearAll().then((_) {}, onError: (_) {}),
+    );
     _pb.authStore.clear();
     SharedPreferences.getInstance().then((prefs) {
       prefs.remove(_statusKey);

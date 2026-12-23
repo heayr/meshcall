@@ -21,6 +21,7 @@ class CallInfo {
     required this.caller,
     required this.callee,
     required this.status,
+    this.createdAt,
   });
 
   final String id;
@@ -31,13 +32,22 @@ class CallInfo {
   /// ringing | accepted | declined | ended.
   final String status;
 
-  factory CallInfo.fromRecord(RecordModel record) => CallInfo(
-    id: record.id,
-    chatId: record.getStringValue('chat'),
-    caller: record.getStringValue('caller'),
-    callee: record.getStringValue('callee'),
-    status: record.getStringValue('status'),
-  );
+  /// Момент создания записи (для TTL ringing).
+  final DateTime? createdAt;
+
+  factory CallInfo.fromRecord(RecordModel record) {
+    final raw = record.getStringValue('created');
+    return CallInfo(
+      id: record.id,
+      chatId: record.getStringValue('chat'),
+      caller: record.getStringValue('caller'),
+      callee: record.getStringValue('callee'),
+      status: record.getStringValue('status'),
+      createdAt: raw.isEmpty
+          ? null
+          : DateTime.tryParse(raw.replaceFirst(' ', 'T'))?.toUtc(),
+    );
+  }
 }
 
 /// Активная сессия LiveKit: комната + вызов.
@@ -168,11 +178,20 @@ class CallsNotifier extends Notifier<CallState> {
   }
 
   /// Если ringing тянется (callee не отвечает, сервер недоступен) — закрываем
-  /// вызов через 60 секунд. Сервер делает то же кроном; это страховка, если
-  /// событие ended не придёт.
+  /// вызов через 60 секунд от создания. Сервер делает то же кроном; это
+  /// страховка, если событие ended не придёт.
   void _armRingTimer(CallInfo call) {
     _ringTimer?.cancel();
-    _ringTimer = Timer(const Duration(seconds: 60), () {
+    const ttl = Duration(seconds: 60);
+    var remaining = ttl;
+    final created = call.createdAt;
+    if (created != null) {
+      remaining = ttl - DateTime.now().toUtc().difference(created);
+    }
+    if (remaining <= Duration.zero) {
+      remaining = const Duration(seconds: 1);
+    }
+    _ringTimer = Timer(remaining, () {
       _ringTimer = null;
       final active = state.outgoing ?? state.incoming;
       if (active != null && active.id == call.id) {
@@ -180,6 +199,56 @@ class CallsNotifier extends Notifier<CallState> {
         unawaited(endCall());
       }
     });
+  }
+
+  /// Вызов из пуша (тап по уведомлению): подтягиваем запись `calls` и
+  /// показываем входящий/подключаемся, если вызов ещё актуален.
+  /// true — вызов актуален (ringing/accepted) и состояние обновлено.
+  Future<bool> openFromNotification({
+    required String chatId,
+    required String callId,
+  }) async {
+    final myId = _pb.authStore.record?.id ?? '';
+    if (myId.isEmpty) return false;
+    CallInfo? call;
+    try {
+      if (callId.isNotEmpty) {
+        call = CallInfo.fromRecord(
+          await _pb.collection('calls').getOne(callId),
+        );
+      } else if (chatId.isNotEmpty) {
+        final list = await _pb
+            .collection('calls')
+            .getList(
+              page: 1,
+              perPage: 1,
+              filter: 'chat="$chatId" && (caller="$myId" || callee="$myId")',
+              sort: '-created',
+            );
+        if (list.items.isNotEmpty) {
+          call = CallInfo.fromRecord(list.items.first);
+        }
+      }
+    } catch (_) {
+      return false;
+    }
+    if (call == null) return false;
+    if (call.caller != myId && call.callee != myId) return false;
+    if (call.status == 'ringing') {
+      final created = call.createdAt;
+      if (created != null &&
+          DateTime.now().toUtc().difference(created) >
+              const Duration(seconds: 60)) {
+        return false;
+      }
+      _applyRinging(call);
+      return true;
+    }
+    if (call.status == 'accepted') {
+      if (_session == null && !_connecting) _onUpdate(call);
+      return true;
+    }
+    return false;
   }
 
   void _onEvent(RecordSubscriptionEvent e) {

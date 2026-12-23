@@ -48,6 +48,10 @@ class MeshcallApp extends ConsumerWidget {
         router.refresh();
         if (next.status == AuthStatus.active) {
           ref.read(fcmProvider).register();
+        } else {
+          // Выход/смена статуса: токен нужно будет заново привязать к
+          // аккаунту при следующем входе.
+          ref.read(fcmProvider).reset();
         }
       }
     });

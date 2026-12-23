@@ -143,8 +143,26 @@ Python stdlib HTTP-сервис без зависимостей (JWT HS256 вр�
   2. `JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u all_proxy flutter build apk --release --split-per-abi` (JDK 17 падает на lint; JDK 21 через apt).
   3. `scp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk` + новый `update.json` на VPS в `/opt/meshcall/pb_public/`, APK переименовать `meshcall2-<version>.apk`, URL в манифесте — `https://ms.nologs.website/pb/meshcall2-<version>.apk`.
 - Установка на устройстве: системный установщик требует разрешения «Установить неизвестные приложения» (`REQUEST_INSTALL_PACKAGES` в манифесте). На тест-устройствах выдаётся через `adb shell appops set website.nologs.meshcall2 REQUEST_INSTALL_PACKAGES allow` (на реальных телефонах — системный запрос при первом запуске установщика). Play Protect может показать экран «Рекомендуется проверка приложения» — нормальное поведение для APK вне Play.
-- Подпись: release-сборка подписана debug-ключом (`signingConfig = debug` в `build.gradle.kts`) — ставится поверх debug-сборки на телефоне. Для продакшена нужен настоящий ключ (не коммитить).
+- Подпись: до 1.0.3 release собирался debug-ключом; с 1.0.4 — настоящим release-ключом (см. раздел «Release-подпись»). Смена подписи означает, что APK 1.0.4+ **не ставится поверх debug-сборки** — на тестовом телефоне нужно один раз удалить приложение и поставить заново (данные приложения стираются, вход выполняется заново).
 - Проверено end-to-end на телефоне (A06, founder): 1.0.2 (2003) → диалог «Новая версия 1.0.3» → скачивание 38MB с прогрессом → системный установщик → установка → 1.0.3 (2004) → сессия founder цела → «Проверить обновления» → «У вас последняя версия (1.0.3)».
+
+## Release-подпись и схема обновлений (23.12.2026)
+
+- **Keystore** (вне репозитория, НЕ коммитить): `~/.config/meshcall-secrets/meshcall2-release.jks`, alias `meshcall2`, RSA 2048, срок 10000 дней. Пароли — `~/.config/meshcall-secrets/meshcall2-release.txt` (chmod 600). **Сделать резервную копию keystore и паролей**: без него новые APK не установятся поверх релизных (Android проверяет подпись), а восстановить ключ нельзя.
+- SHA-256 сертификата: `DB:6D:34:31:70:7A:7C:84:21:B8:89:9B:18:30:F7:C0:2D:02:C1:02:00:49:5A:AA:D6:02:B3:A2:AB:23:63:05`.
+- **`android/key.properties`** (в `.gitignore`, у каждого сборщика свой):
+  ```
+  storeFile=/home/potato/.config/meshcall-secrets/meshcall2-release.jks
+  storePassword=...
+  keyAlias=meshcall2
+  keyPassword=...
+  ```
+  `android/app/build.gradle.kts` читает его в `signingConfigs.release`; без файла release падает обратно на debug-ключ с предупреждением (только для локальной отладки — такой APK не встанет поверх релизного).
+- Проверка подписи собранного APK:
+  `~/Android/Sdk/build-tools/36.0.0/apksigner verify --print-certs build/app/outputs/flutter-apk/app-arm64-v8a-release.apk`
+  (должен показать SHA-256 выше).
+- **Выкладка одной командой**: `tool/publish_android.sh "что нового"` — собирает `--release --split-per-abi`, берёт фактический `versionCode` из APK через `aapt2` (1.0.4+5 → 2005 для arm64-v8a), заливает `meshcall2-<versionCode>.apk` и `update.json` в `/opt/meshcall/pb_public/` на VPS. Вручную versionCode не вводить — ловушка +2000.
+- Старые APK в `/opt/meshcall/pb_public/` можно хранить для отката (клиент скачивает только версию из `update.json`).
 
 ## Production-readiness (23.12.2026)
 - Правила PocketBase (через superuser PATCH, проверено поведенчески):
