@@ -81,6 +81,7 @@ class Message {
     required this.authorId,
     required this.text,
     required this.createdAt,
+    this.read = false,
   });
 
   final String id;
@@ -89,13 +90,17 @@ class Message {
   final String text;
   final DateTime createdAt;
 
+  /// Прочитано ли сообщение собеседником (✓✓ в пузыре своих сообщений).
+  final bool read;
+
   factory Message.fromRecord(RecordModel record) => Message(
-        id: record.id,
-        chatId: record.getStringValue('chat'),
-        authorId: record.getStringValue('author'),
-        text: record.getStringValue('text'),
-        createdAt: parseDate(record.getStringValue('created')),
-      );
+    id: record.id,
+    chatId: record.getStringValue('chat'),
+    authorId: record.getStringValue('author'),
+    text: record.getStringValue('text'),
+    createdAt: parseDate(record.getStringValue('created')),
+    read: record.getBoolValue('read'),
+  );
 }
 
 /// Парсит дату PocketBase (`2026-12-22 17:41:23.051Z`) в локальное время.

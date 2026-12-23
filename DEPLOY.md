@@ -68,3 +68,15 @@ Python stdlib HTTP-сервис без зависимостей (JWT HS256 вр�
 - Сервер: push-воркер в `token_server.py` — realtime-подписка на `calls` create → читает `fcm_token` callee (superuser API) → FCM HTTP v1 «Входящий звонок / От <имя>»; RS256-JWT через `openssl dgst` (без криптобиблиотек).
 - Поле `fcm_token` (text, max 512) в `users` — через superuser API; updateRule его не защищает, пользователь обновляет свой токен сам.
 - Проверено end-to-end на устройстве (A06, только Wi-Fi, без звука): test2 → test1, в шторке «Входящий звонок · От Тест 2»; лог VPS `push: sent to l4i0yc4d`. Фейковый токен даёт 400 INVALID_ARGUMENT (пайплайн авторизован).
+## Галочки прочтения ✓/✓✓ (23.12.2026)
+
+- В `messages` добавлено поле `read` (bool, default false) — через superuser API; `updateRule` = чат-участник (иначе собеседник не сможет отметить прочтение). Схема: pbc_2605467279.
+- Клиент: `markRead(messageId)` в `chats_provider.dart` — fire-and-forget `pb.collection('messages').update(id, {'read': true})`; вызывается при открытии чата (для непрочитанных входящих) и на realtime create/update от другого пользователя, если чат открыт.
+- UI: под временем сообщения `Icons.done` (✓ — прочитано одним / ещё не прочитано) или `Icons.done_all` (✓✓ — прочитано собеседником), onPrimary alpha 0.7, size 15.
+- Локально Drift: миграция v3 с самовосстановлением — `PRAGMA user_version` + `addColumn` в try/catch (duplicate column игнорируется), логин не теряется, сломанные БД на устройствах чинятся на месте. Проверено на A06: user_version=3, колонка есть, 6 сообщений на месте.
+- Проверка end-to-end: `/tmp/opencode/mark_read.py` (superuser API, фильтр по chat) выставил read=true у 5 сообщений → на телефоне ✓✓.
+
+## Клавиатура и поле ввода (23.12.2026)
+
+- Android 15 (SDK 35): edge-to-edge принудителен, `adjustResize` игнорируется — `Scaffold` не поднимает панель ввода под клавиатуру (поле уходило полностью под клавиатуру, bounds (36,2200)-(877,2376)). targetSdk=34 проблему не решил (окно всё равно не ресайзилось).
+- Решение: в `chat_screen.dart` `resizeToAvoidBottomInset: false`, а `_inputBar` вручную добавляет `Padding(bottom: MediaQuery.viewInsets.bottom)` — панель поднимается точно на высоту клавиатуры (проверено: EditText (36,1210)-(877,1386) над клавиатурой; ввод → «keyboard-ok» отправлено, ✓).

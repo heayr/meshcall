@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pocketbase/pocketbase.dart';
 
@@ -35,10 +37,9 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
     final myId = _pb.authStore.record?.id ?? '';
     List<Chat> chats;
     try {
-      final records = await _pb.collection('chats').getFullList(
-        expand: 'members',
-        sort: '-updated',
-      );
+      final records = await _pb
+          .collection('chats')
+          .getFullList(expand: 'members', sort: '-updated');
       chats = [for (final r in records) Chat.fromRecord(r, myId)]
         ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
       await _db.saveChats(chats);
@@ -54,11 +55,9 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
 
   Future<void> _subscribe(String myId) async {
     try {
-      _unsubscribe = await _pb.collection('chats').subscribe(
-        '*',
-        (e) => _onEvent(e, myId),
-        expand: 'members',
-      );
+      _unsubscribe = await _pb
+          .collection('chats')
+          .subscribe('*', (e) => _onEvent(e, myId), expand: 'members');
       ref.onDispose(() => _unsubscribe?.call());
     } catch (_) {
       // Реалтайм недоступен — список работает, обновится при пересборке.
@@ -102,9 +101,7 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
     } else {
       final i = current.indexWhere((c) => c.id == incoming.id);
       // Событие без expand.members — кэш храним с уже известными данными.
-      final toSave = incoming.memberIds.isEmpty && i >= 0
-          ? next[i]
-          : incoming;
+      final toSave = incoming.memberIds.isEmpty && i >= 0 ? next[i] : incoming;
       _db.saveChats([toSave]);
     }
   }
@@ -113,8 +110,8 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
 /// Сообщения одного чата (autoDispose: живёт, пока открыт экран чата).
 final messagesProvider = AsyncNotifierProvider.autoDispose
     .family<MessagesNotifier, List<Message>, String>(
-        (chatId) => MessagesNotifier(chatId),
-      );
+      (chatId) => MessagesNotifier(chatId),
+    );
 
 class MessagesNotifier extends AsyncNotifier<List<Message>> {
   MessagesNotifier(this.chatId);
@@ -136,13 +133,14 @@ class MessagesNotifier extends AsyncNotifier<List<Message>> {
 
     List<Message> messages;
     try {
-      final records = await _pb.collection('messages').getFullList(
-        filter: 'chat="$chatId"',
-        sort: 'created',
-      );
+      final records = await _pb
+          .collection('messages')
+          .getFullList(filter: 'chat="$chatId"', sort: 'created');
       messages = [for (final r in records) Message.fromRecord(r)]
         ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
       await _db.saveMessages(messages);
+      // Открыли чат — входящие помечаем прочитанными.
+      markRead();
     } catch (_) {
       // Офлайн: отдаём кэш, если он есть; иначе ошибка.
       if (cached.isNotEmpty) return cached;
@@ -155,11 +153,9 @@ class MessagesNotifier extends AsyncNotifier<List<Message>> {
 
   Future<void> _subscribe() async {
     try {
-      _unsubscribe = await _pb.collection('messages').subscribe(
-        '*',
-        _onEvent,
-        filter: 'chat="$chatId"',
-      );
+      _unsubscribe = await _pb
+          .collection('messages')
+          .subscribe('*', _onEvent, filter: 'chat="$chatId"');
       ref.onDispose(() => _unsubscribe?.call());
     } catch (_) {
       // Реалтайм недоступен — список работает, обновится при reopen.
@@ -179,6 +175,10 @@ class MessagesNotifier extends AsyncNotifier<List<Message>> {
       case 'delete':
         next.removeWhere((m) => m.id == message.id);
       case 'create':
+        // Входящее сообщение при открытом чате — сразу прочитано.
+        if (message.authorId != (_pb.authStore.record?.id ?? '')) {
+          markRead(messageId: message.id);
+        }
       case 'update':
         final i = next.indexWhere((m) => m.id == message.id);
         if (i >= 0) {
@@ -203,12 +203,16 @@ class MessagesNotifier extends AsyncNotifier<List<Message>> {
   /// Превью чата обновляется best-effort (список чатов отразит его
   /// своим realtime-событием `chats/*`).
   Future<void> send(String text) async {
-    final record = await _pb.collection('messages').create(body: {
-      'chat': chatId,
-      // Правило create требует author = @request.auth.id.
-      'author': _pb.authStore.record?.id ?? '',
-      'text': text,
-    });
+    final record = await _pb
+        .collection('messages')
+        .create(
+          body: {
+            'chat': chatId,
+            // Правило create требует author = @request.auth.id.
+            'author': _pb.authStore.record?.id ?? '',
+            'text': text,
+          },
+        );
     final message = Message.fromRecord(record);
 
     // Кэш: сразу сохраняем отправленное сообщение.
@@ -226,13 +230,48 @@ class MessagesNotifier extends AsyncNotifier<List<Message>> {
     state = AsyncData(next);
 
     try {
-      await _pb.collection('chats').update(chatId, body: {
-        'last_message': text,
-        'last_sender': _pb.authStore.record?.id ?? '',
-        'last_message_at': DateTime.now().toUtc().toIso8601String(),
-      });
+      await _pb
+          .collection('chats')
+          .update(
+            chatId,
+            body: {
+              'last_message': text,
+              'last_sender': _pb.authStore.record?.id ?? '',
+              'last_message_at': DateTime.now().toUtc().toIso8601String(),
+            },
+          );
     } catch (_) {
       // Превью некритично: подтянется событием или при следующем входе.
+    }
+  }
+
+  /// Отметить прочитанным: конкретное сообщение (`messageId`) или все
+  /// входящие непрочитанные в чате (при открытии экрана). Ошибка
+  /// некритична — повторится при следующем открытии чата.
+  void markRead({String? messageId}) {
+    final myId = _pb.authStore.record?.id ?? '';
+    if (myId.isEmpty) return;
+    unawaited(_markReadRun(myId, messageId));
+  }
+
+  Future<void> _markReadRun(String myId, String? messageId) async {
+    try {
+      if (messageId != null) {
+        await _pb
+            .collection('messages')
+            .update(messageId, body: {'read': true});
+        return;
+      }
+      final records = await _pb
+          .collection('messages')
+          .getFullList(
+            filter: 'chat="$chatId" && read=false && author!="$myId"',
+          );
+      for (final r in records) {
+        await _pb.collection('messages').update(r.id, body: {'read': true});
+      }
+    } catch (_) {
+      // Некритично: прочитается при следующем открытии чата.
     }
   }
 }

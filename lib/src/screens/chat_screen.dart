@@ -71,6 +71,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
 
     return Scaffold(
+      // На Android 15 окно не ресайзится под клавиатуру; панель ввода
+      // поднимаем вручную (см. _inputBar), поэтому авто-резайз отключаем.
+      resizeToAvoidBottomInset: false,
       appBar: AppBar(
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_rounded),
@@ -89,10 +92,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                         .read(callsProvider.notifier)
                         .startCall(widget.chatId, calleeId!)
                         .catchError((_) {
-                      messenger.showSnackBar(
-                        const SnackBar(content: Text('Не удалось начать звонок')),
-                      );
-                    });
+                          messenger.showSnackBar(
+                            const SnackBar(
+                              content: Text('Не удалось начать звонок'),
+                            ),
+                          );
+                        });
                   },
           ),
         ],
@@ -174,8 +179,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           ),
         ),
         child: Column(
-          crossAxisAlignment:
-              mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+          crossAxisAlignment: mine
+              ? CrossAxisAlignment.end
+              : CrossAxisAlignment.start,
           children: [
             Text(
               message.text,
@@ -184,13 +190,27 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               ),
             ),
             const SizedBox(height: 2),
-            Text(
-              formatMessageTime(message.createdAt),
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: mine
-                    ? scheme.onPrimary.withValues(alpha: 0.7)
-                    : scheme.onSurfaceVariant,
-              ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  formatMessageTime(message.createdAt),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: mine
+                        ? scheme.onPrimary.withValues(alpha: 0.7)
+                        : scheme.onSurfaceVariant,
+                  ),
+                ),
+                if (mine) ...[
+                  const SizedBox(width: 4),
+                  // ✓ — доставлено, ✓✓ — прочитано собеседником.
+                  Icon(
+                    message.read ? Icons.done_all : Icons.done,
+                    size: 15,
+                    color: scheme.onPrimary.withValues(alpha: 0.7),
+                  ),
+                ],
+              ],
             ),
           ],
         ),
@@ -201,47 +221,52 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   /// Поле ввода: до 5 строк; без текста — микрофон (голосовые — следующим инкрементом).
   Widget _inputBar(ThemeData theme) {
     final scheme = theme.colorScheme;
-    return Container(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-      decoration: BoxDecoration(
-        color: scheme.surface,
-        border: Border(top: BorderSide(color: scheme.outlineVariant)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Expanded(
-            child: TextField(
-              controller: _input,
-              minLines: 1,
-              maxLines: 5,
-              textInputAction: TextInputAction.send,
-              onSubmitted: (_) => _send(),
-              onChanged: (value) {
-                final has = value.trim().isNotEmpty;
-                if (has != _hasText) setState(() => _hasText = has);
-              },
-              decoration: const InputDecoration(
-                hintText: 'Сообщение',
-                isDense: true,
+    // Клавиатура не ресайзит окно — поднимаем панель на её высоту.
+    final keyboard = MediaQuery.of(context).viewInsets.bottom;
+    return Padding(
+      padding: EdgeInsets.only(bottom: keyboard),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        decoration: BoxDecoration(
+          color: scheme.surface,
+          border: Border(top: BorderSide(color: scheme.outlineVariant)),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _input,
+                minLines: 1,
+                maxLines: 5,
+                textInputAction: TextInputAction.send,
+                onSubmitted: (_) => _send(),
+                onChanged: (value) {
+                  final has = value.trim().isNotEmpty;
+                  if (has != _hasText) setState(() => _hasText = has);
+                },
+                decoration: const InputDecoration(
+                  hintText: 'Сообщение',
+                  isDense: true,
+                ),
               ),
             ),
-          ),
-          const SizedBox(width: 8),
-          if (_hasText)
-            IconButton(
-              icon: const Icon(Icons.send_rounded),
-              onPressed: _send,
-              tooltip: 'Отправить',
-            )
-          else
-            IconButton(
-              icon: const Icon(Icons.mic_rounded),
-              // Удержание = голосовое — следующим инкрементом.
-              onPressed: null,
-              tooltip: 'Голосовое сообщение',
-            ),
-        ],
+            const SizedBox(width: 8),
+            if (_hasText)
+              IconButton(
+                icon: const Icon(Icons.send_rounded),
+                onPressed: _send,
+                tooltip: 'Отправить',
+              )
+            else
+              IconButton(
+                icon: const Icon(Icons.mic_rounded),
+                // Удержание = голосовое — следующим инкрементом.
+                onPressed: null,
+                tooltip: 'Голосовое сообщение',
+              ),
+          ],
+        ),
       ),
     );
   }

@@ -31,6 +31,9 @@ class CachedMessages extends Table {
   TextColumn get messageText => text()();
   DateTimeColumn get createdAt => dateTime()();
 
+  /// Прочитано ли сообщение собеседником (✓✓ в пузыре).
+  BoolColumn get read => boolean().withDefault(const Constant(false))();
+
   @override
   Set<Column> get primaryKey => {id};
 }
@@ -40,14 +43,49 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'meshcall'));
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 3;
+
+  /// v3: самовосстанавливающая миграция — гарантируем колонку `read`.
+  ///
+  /// Промежуточные dev-сборки уже проставили schemaVersion=2 без рабочей
+  /// миграции (колонки `read` в таблице нет), поэтому простое `from < 2`
+  /// на таких БД никогда не срабатывает. Проверяем фактическую схему через
+  /// PRAGMA и добавляем колонку, только если её нет. Это чинит и v1-БД
+  /// реальных пользователей, и «v2 без колонки» на телефоне.
+  @override
+  MigrationStrategy get migration => MigrationStrategy(
+    onUpgrade: (m, from, to) async {
+      await _ensureReadColumn(m);
+    },
+  );
+
+  Future<void> _ensureReadColumn(Migrator m) async {
+    try {
+      final rows = await m.database
+          .customSelect('PRAGMA table_info(cached_messages)')
+          .get();
+      final hasRead = rows.any((row) => row.data['name'] == 'read');
+      if (hasRead) return;
+    } catch (_) {
+      // Если сама проверка не сработала — падаем ниже в ALTER:
+      // ошибка «duplicate column» будет проглочена.
+    }
+
+    final t = cachedMessages;
+    try {
+      await m.addColumn(t, t.read);
+    } catch (e) {
+      // Колонка уже есть — это не ошибка.
+      if (!e.toString().contains('duplicate column')) rethrow;
+    }
+  }
 
   // --- Чаты ---------------------------------------------------------------
 
   Future<List<Chat>> chats() async {
-    final rows = await (select(cachedChats)
-          ..orderBy([(t) => OrderingTerm.desc(t.updatedAt)]))
-        .get();
+    final rows = await (select(
+      cachedChats,
+    )..orderBy([(t) => OrderingTerm.desc(t.updatedAt)])).get();
     return [
       for (final r in rows)
         Chat(
@@ -84,10 +122,11 @@ class AppDatabase extends _$AppDatabase {
   // --- Сообщения ----------------------------------------------------------
 
   Future<List<Message>> messagesForChat(String chatId) async {
-    final rows = await (select(cachedMessages)
-          ..where((t) => t.chatId.equals(chatId))
-          ..orderBy([(t) => OrderingTerm.asc(t.createdAt)]))
-        .get();
+    final rows =
+        await (select(cachedMessages)
+              ..where((t) => t.chatId.equals(chatId))
+              ..orderBy([(t) => OrderingTerm.asc(t.createdAt)]))
+            .get();
     return [
       for (final r in rows)
         Message(
@@ -96,6 +135,7 @@ class AppDatabase extends _$AppDatabase {
           authorId: r.authorId,
           text: r.messageText,
           createdAt: r.createdAt,
+          read: r.read,
         ),
     ];
   }
@@ -109,6 +149,7 @@ class AppDatabase extends _$AppDatabase {
           authorId: Value(m.authorId),
           messageText: Value(m.text),
           createdAt: Value(m.createdAt.toUtc()),
+          read: Value(m.read),
         );
         b.insert(cachedMessages, row, onConflict: DoUpdate((_) => row));
       }

@@ -480,6 +480,19 @@ class $CachedMessagesTable extends CachedMessages
     type: DriftSqlType.dateTime,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _readMeta = const VerificationMeta('read');
+  @override
+  late final GeneratedColumn<bool> read = GeneratedColumn<bool>(
+    'read',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("read" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -487,6 +500,7 @@ class $CachedMessagesTable extends CachedMessages
     authorId,
     messageText,
     createdAt,
+    read,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -540,6 +554,12 @@ class $CachedMessagesTable extends CachedMessages
     } else if (isInserting) {
       context.missing(_createdAtMeta);
     }
+    if (data.containsKey('read')) {
+      context.handle(
+        _readMeta,
+        read.isAcceptableOrUnknown(data['read']!, _readMeta),
+      );
+    }
     return context;
   }
 
@@ -569,6 +589,10 @@ class $CachedMessagesTable extends CachedMessages
         DriftSqlType.dateTime,
         data['${effectivePrefix}created_at'],
       )!,
+      read: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}read'],
+      )!,
     );
   }
 
@@ -586,12 +610,16 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
   /// Колонка `text` занята методом Table, поэтому именуем иначе.
   final String messageText;
   final DateTime createdAt;
+
+  /// Прочитано ли сообщение собеседником (✓✓ в пузыре).
+  final bool read;
   const CachedMessage({
     required this.id,
     required this.chatId,
     required this.authorId,
     required this.messageText,
     required this.createdAt,
+    required this.read,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -601,6 +629,7 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
     map['author_id'] = Variable<String>(authorId);
     map['message_text'] = Variable<String>(messageText);
     map['created_at'] = Variable<DateTime>(createdAt);
+    map['read'] = Variable<bool>(read);
     return map;
   }
 
@@ -611,6 +640,7 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
       authorId: Value(authorId),
       messageText: Value(messageText),
       createdAt: Value(createdAt),
+      read: Value(read),
     );
   }
 
@@ -625,6 +655,7 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
       authorId: serializer.fromJson<String>(json['authorId']),
       messageText: serializer.fromJson<String>(json['messageText']),
       createdAt: serializer.fromJson<DateTime>(json['createdAt']),
+      read: serializer.fromJson<bool>(json['read']),
     );
   }
   @override
@@ -636,6 +667,7 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
       'authorId': serializer.toJson<String>(authorId),
       'messageText': serializer.toJson<String>(messageText),
       'createdAt': serializer.toJson<DateTime>(createdAt),
+      'read': serializer.toJson<bool>(read),
     };
   }
 
@@ -645,12 +677,14 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
     String? authorId,
     String? messageText,
     DateTime? createdAt,
+    bool? read,
   }) => CachedMessage(
     id: id ?? this.id,
     chatId: chatId ?? this.chatId,
     authorId: authorId ?? this.authorId,
     messageText: messageText ?? this.messageText,
     createdAt: createdAt ?? this.createdAt,
+    read: read ?? this.read,
   );
   CachedMessage copyWithCompanion(CachedMessagesCompanion data) {
     return CachedMessage(
@@ -661,6 +695,7 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
           ? data.messageText.value
           : this.messageText,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
+      read: data.read.present ? data.read.value : this.read,
     );
   }
 
@@ -671,13 +706,15 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
           ..write('chatId: $chatId, ')
           ..write('authorId: $authorId, ')
           ..write('messageText: $messageText, ')
-          ..write('createdAt: $createdAt')
+          ..write('createdAt: $createdAt, ')
+          ..write('read: $read')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode => Object.hash(id, chatId, authorId, messageText, createdAt);
+  int get hashCode =>
+      Object.hash(id, chatId, authorId, messageText, createdAt, read);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -686,7 +723,8 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
           other.chatId == this.chatId &&
           other.authorId == this.authorId &&
           other.messageText == this.messageText &&
-          other.createdAt == this.createdAt);
+          other.createdAt == this.createdAt &&
+          other.read == this.read);
 }
 
 class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
@@ -695,6 +733,7 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
   final Value<String> authorId;
   final Value<String> messageText;
   final Value<DateTime> createdAt;
+  final Value<bool> read;
   final Value<int> rowid;
   const CachedMessagesCompanion({
     this.id = const Value.absent(),
@@ -702,6 +741,7 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
     this.authorId = const Value.absent(),
     this.messageText = const Value.absent(),
     this.createdAt = const Value.absent(),
+    this.read = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   CachedMessagesCompanion.insert({
@@ -710,6 +750,7 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
     required String authorId,
     required String messageText,
     required DateTime createdAt,
+    this.read = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        chatId = Value(chatId),
@@ -722,6 +763,7 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
     Expression<String>? authorId,
     Expression<String>? messageText,
     Expression<DateTime>? createdAt,
+    Expression<bool>? read,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -730,6 +772,7 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
       if (authorId != null) 'author_id': authorId,
       if (messageText != null) 'message_text': messageText,
       if (createdAt != null) 'created_at': createdAt,
+      if (read != null) 'read': read,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -740,6 +783,7 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
     Value<String>? authorId,
     Value<String>? messageText,
     Value<DateTime>? createdAt,
+    Value<bool>? read,
     Value<int>? rowid,
   }) {
     return CachedMessagesCompanion(
@@ -748,6 +792,7 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
       authorId: authorId ?? this.authorId,
       messageText: messageText ?? this.messageText,
       createdAt: createdAt ?? this.createdAt,
+      read: read ?? this.read,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -770,6 +815,9 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
     if (createdAt.present) {
       map['created_at'] = Variable<DateTime>(createdAt.value);
     }
+    if (read.present) {
+      map['read'] = Variable<bool>(read.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -784,6 +832,7 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
           ..write('authorId: $authorId, ')
           ..write('messageText: $messageText, ')
           ..write('createdAt: $createdAt, ')
+          ..write('read: $read, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -1044,6 +1093,7 @@ typedef $$CachedMessagesTableCreateCompanionBuilder =
       required String authorId,
       required String messageText,
       required DateTime createdAt,
+      Value<bool> read,
       Value<int> rowid,
     });
 typedef $$CachedMessagesTableUpdateCompanionBuilder =
@@ -1053,6 +1103,7 @@ typedef $$CachedMessagesTableUpdateCompanionBuilder =
       Value<String> authorId,
       Value<String> messageText,
       Value<DateTime> createdAt,
+      Value<bool> read,
       Value<int> rowid,
     });
 
@@ -1087,6 +1138,11 @@ class $$CachedMessagesTableFilterComposer
 
   ColumnFilters<DateTime> get createdAt => $composableBuilder(
     column: $table.createdAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get read => $composableBuilder(
+    column: $table.read,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -1124,6 +1180,11 @@ class $$CachedMessagesTableOrderingComposer
     column: $table.createdAt,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<bool> get read => $composableBuilder(
+    column: $table.read,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$CachedMessagesTableAnnotationComposer
@@ -1151,6 +1212,9 @@ class $$CachedMessagesTableAnnotationComposer
 
   GeneratedColumn<DateTime> get createdAt =>
       $composableBuilder(column: $table.createdAt, builder: (column) => column);
+
+  GeneratedColumn<bool> get read =>
+      $composableBuilder(column: $table.read, builder: (column) => column);
 }
 
 class $$CachedMessagesTableTableManager
@@ -1191,6 +1255,7 @@ class $$CachedMessagesTableTableManager
                 Value<String> authorId = const Value.absent(),
                 Value<String> messageText = const Value.absent(),
                 Value<DateTime> createdAt = const Value.absent(),
+                Value<bool> read = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => CachedMessagesCompanion(
                 id: id,
@@ -1198,6 +1263,7 @@ class $$CachedMessagesTableTableManager
                 authorId: authorId,
                 messageText: messageText,
                 createdAt: createdAt,
+                read: read,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -1207,6 +1273,7 @@ class $$CachedMessagesTableTableManager
                 required String authorId,
                 required String messageText,
                 required DateTime createdAt,
+                Value<bool> read = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => CachedMessagesCompanion.insert(
                 id: id,
@@ -1214,6 +1281,7 @@ class $$CachedMessagesTableTableManager
                 authorId: authorId,
                 messageText: messageText,
                 createdAt: createdAt,
+                read: read,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
