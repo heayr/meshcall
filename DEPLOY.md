@@ -145,3 +145,16 @@ Python stdlib HTTP-сервис без зависимостей (JWT HS256 вр�
 - Установка на устройстве: системный установщик требует разрешения «Установить неизвестные приложения» (`REQUEST_INSTALL_PACKAGES` в манифесте). На тест-устройствах выдаётся через `adb shell appops set website.nologs.meshcall2 REQUEST_INSTALL_PACKAGES allow` (на реальных телефонах — системный запрос при первом запуске установщика). Play Protect может показать экран «Рекомендуется проверка приложения» — нормальное поведение для APK вне Play.
 - Подпись: release-сборка подписана debug-ключом (`signingConfig = debug` в `build.gradle.kts`) — ставится поверх debug-сборки на телефоне. Для продакшена нужен настоящий ключ (не коммитить).
 - Проверено end-to-end на телефоне (A06, founder): 1.0.2 (2003) → диалог «Новая версия 1.0.3» → скачивание 38MB с прогрессом → системный установщик → установка → 1.0.3 (2004) → сессия founder цела → «Проверить обновления» → «У вас последняя версия (1.0.3)».
+
+## Production-readiness (23.12.2026)
+- Правила PocketBase (через superuser PATCH, проверено поведенчески):
+  - `chats.deleteRule` — только члены чата (`members.id ?= @request.auth.id`), раньше любой аутентифицированный мог удалить любой чат.
+  - `users.listRule/viewRule` — только `status="active"` и запросивший тоже active; своя запись видна всегда (поллинг pending-статуса). Неаутентифицированные и pending видят 0 пользователей/чатов.
+  - `messages.updateRule` — члены чата могут менять только `read`: подмена `author/chat/text/voice/voice_sec` блокируется (`@request.body.X:isset = false`). Чужое сообщение → 404, `read=true` → 200.
+  - `calls.createRule` — `callee` обязателен и не равен звонящему.
+- Бэкапы: `backups.cron = "0 * * * *"` (каждый час), `cronMaxKeep = 7`; файлы в `/opt/meshcall/pb_data/backups/`. Ручной триггер: `POST /api/backups` (superuser) → 204.
+- Rate limits: `rateLimits.enabled = true` (auth 2/3s, create 20/5s, batch 3/1s, API 300/10s).
+- PB meta: appName `Meshcall`, appURL `https://ms.nologs.website` (было Acme/localhost).
+- `/opt/meshcall/livekit.yml` — права 600 (было 644; содержит API-секрет).
+- Автозакрытие зависших звонков: `meshcall-call-expire.timer` (каждую минуту) → `/opt/meshcall/scripts/expire_calls.py`: вызовы `ringing` старше 60s переводятся в `ended` (учётки суперюзера в `/opt/meshcall/pb_admin.env`, права 600, в репозиторий не коммитятся). Проверено: тестовый ringing-звонок закрыт скриптом, статус `ended`; первый автозапуск таймера в журнале.
+- Клиент-страховка (`calls_provider.dart`): локальный таймер 60s на ringing (закрывает вызов, если событие `ended` не пришло), `.timeout()` на запрос токена (10s) и `room.connect` (20s), `_loadPending` пропускает ringing старше 60s.

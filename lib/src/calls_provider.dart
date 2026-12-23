@@ -97,12 +97,14 @@ class CallsNotifier extends Notifier<CallState> {
   UnsubscribeFunc? _unsubscribe;
   CallSession? _session;
   bool _connecting = false;
+  Timer? _ringTimer;
 
   @override
   CallState build() {
     // Реагируем только на смену auth-статуса (busy/error не сбрасывают вызов).
     final status = ref.watch(authControllerProvider.select((s) => s.status));
     if (status != AuthStatus.active) {
+      _ringTimer?.cancel();
       _endSession();
       return const CallState();
     }
@@ -123,6 +125,7 @@ class CallsNotifier extends Notifier<CallState> {
         .catchError((_) {
           // Реалтайм недоступен — экраны работают, события придут при пересборке.
         });
+    ref.onDispose(() => _ringTimer?.cancel());
     _loadPending();
   }
 
@@ -136,7 +139,17 @@ class CallsNotifier extends Notifier<CallState> {
           .getFullList(
             filter: 'status="ringing" && (caller="$myId" || callee="$myId")',
           );
+      final now = DateTime.now().toUtc();
       for (final record in records) {
+        // Старый ringing (например, с прошлой сессии) не показываем —
+        // сервер закроет его кроном в ближайшее время.
+        final created = DateTime.tryParse(
+          record.getStringValue('created').replaceFirst(' ', 'T'),
+        );
+        if (created != null &&
+            now.difference(created.toUtc()) > const Duration(seconds: 60)) {
+          continue;
+        }
         _applyRinging(CallInfo.fromRecord(record));
       }
     } catch (_) {
@@ -151,6 +164,22 @@ class CallsNotifier extends Notifier<CallState> {
     } else if (call.callee == myId) {
       state = CallState(incoming: call);
     }
+    _armRingTimer(call);
+  }
+
+  /// Если ringing тянется (callee не отвечает, сервер недоступен) — закрываем
+  /// вызов через 60 секунд. Сервер делает то же кроном; это страховка, если
+  /// событие ended не придёт.
+  void _armRingTimer(CallInfo call) {
+    _ringTimer?.cancel();
+    _ringTimer = Timer(const Duration(seconds: 60), () {
+      _ringTimer = null;
+      final active = state.outgoing ?? state.incoming;
+      if (active != null && active.id == call.id) {
+        debugPrint('calls: ringing timeout 60s — закрываю ${call.id}');
+        unawaited(endCall());
+      }
+    });
   }
 
   void _onEvent(RecordSubscriptionEvent e) {
@@ -174,6 +203,7 @@ class CallsNotifier extends Notifier<CallState> {
 
   void _onUpdate(CallInfo call) {
     debugPrint('calls: update status=${call.status} call=${call.id}');
+    if (call.status != 'ringing') _ringTimer?.cancel();
     switch (call.status) {
       case 'accepted':
         // Событие приходит обеим сторонам; подключаемся идемпотентно.
@@ -222,7 +252,14 @@ class CallsNotifier extends Notifier<CallState> {
       final data = await _fetchToken(call.chatId);
       debugPrint('calls: токен получен serverUrl=${data.serverUrl}');
       final room = Room();
-      await room.connect(data.serverUrl, data.token);
+      try {
+        await room
+            .connect(data.serverUrl, data.token)
+            .timeout(const Duration(seconds: 20));
+      } catch (e) {
+        room.dispose();
+        rethrow;
+      }
       debugPrint('calls: room.connect OK');
       final local = room.localParticipant;
       await _publishSafe(local, camera: false);
@@ -274,7 +311,9 @@ class CallsNotifier extends Notifier<CallState> {
     final auth = _pb.authStore.token;
     final client = HttpClient();
     try {
-      final request = await client.postUrl(Uri.parse(kLkTokenUrl));
+      final request = await client
+          .postUrl(Uri.parse(kLkTokenUrl))
+          .timeout(const Duration(seconds: 10));
       request.headers.contentType = ContentType.json;
       request.headers.set('Authorization', 'Bearer $auth');
       // Явный contentLength: без него Dart шлёт chunked-тело,
@@ -282,8 +321,13 @@ class CallsNotifier extends Notifier<CallState> {
       final payload = utf8.encode(jsonEncode({'chat': chatId}));
       request.contentLength = payload.length;
       request.add(payload);
-      final response = await request.close();
-      final body = await response.transform(utf8.decoder).join();
+      final response = await request
+          .close()
+          .timeout(const Duration(seconds: 10));
+      final body = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 10));
       if (response.statusCode != 200) {
         throw Exception('Токен-сервис: HTTP ${response.statusCode}');
       }
@@ -326,6 +370,7 @@ class CallsNotifier extends Notifier<CallState> {
   /// Ответить на входящий вызов: accepted → событие подключит обе стороны.
   /// Статус обновляется сразу (оверлей исчезает, экран показывает «Подключение…»).
   Future<void> accept(CallInfo call) async {
+    _ringTimer?.cancel();
     state = CallState(pending: call, connecting: true);
     try {
       await _pb
@@ -339,6 +384,7 @@ class CallsNotifier extends Notifier<CallState> {
 
   /// Отклонить входящий вызов.
   Future<void> decline(CallInfo call) async {
+    _ringTimer?.cancel();
     state = const CallState();
     try {
       await _pb
@@ -357,6 +403,7 @@ class CallsNotifier extends Notifier<CallState> {
         state.outgoing ??
         state.incoming ??
         state.pending;
+    _ringTimer?.cancel();
     _endSession();
     state = const CallState();
     if (call != null) {
