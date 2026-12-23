@@ -45,6 +45,11 @@ kotlin {
     }
 }
 
+dependencies {
+    // FileProvider — передача скачанных APK системному установщику (in-app обновления).
+    implementation("androidx.core:core-ktx:1.13.1")
+}
+
 flutter {
     source = "../.."
 }

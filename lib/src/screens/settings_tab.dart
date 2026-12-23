@@ -1,7 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../auth_controller.dart';
+import '../update_service.dart';
 
 /// Вкладка «Настройки»: профиль, информация, выход.
 class SettingsTab extends ConsumerWidget {
@@ -100,6 +103,11 @@ class SettingsTab extends ConsumerWidget {
                         title: const Text('О приложении'),
                         subtitle: const Text('Meshcall 0.1.0 (dev)'),
                       ),
+                      // In-app обновления — только Android (APK с сервера + системный установщик).
+                      if (Platform.isAndroid) ...[
+                        const Divider(height: 1, indent: 16, endIndent: 16),
+                        const _UpdateTile(),
+                      ],
                     ],
                   ),
                 ),
@@ -270,5 +278,143 @@ class _EditProfileSheetState extends ConsumerState<_EditProfileSheet> {
         ),
       ),
     );
+  }
+}
+
+/// Тайл «Проверить обновления» (только Android):
+/// проверка → диалог «Новая версия» → скачивание с прогрессом → системный установщик.
+class _UpdateTile extends StatefulWidget {
+  const _UpdateTile();
+
+  @override
+  State<_UpdateTile> createState() => _UpdateTileState();
+}
+
+class _UpdateTileState extends State<_UpdateTile> {
+  late final Future<InstalledVersion> _installed = UpdateService.installed();
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<InstalledVersion>(
+      future: _installed,
+      builder: (context, snapshot) {
+        final version = snapshot.data;
+        return ListTile(
+          leading: const Icon(Icons.system_update_alt),
+          title: const Text('Проверить обновления'),
+          subtitle: Text(version != null
+              ? 'Текущая версия ${version.versionName}'
+              : 'Проверка…'),
+          onTap: () => _check(context),
+        );
+      },
+    );
+  }
+
+  Future<void> _check(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.showSnackBar(
+      const SnackBar(content: Text('Проверяю обновления…')),
+    );
+    try {
+      final update = await UpdateService.check();
+      if (!context.mounted) return;
+      if (update == null) {
+        final current = await UpdateService.installed();
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text('У вас последняя версия (${current.versionName})'),
+          ),
+        );
+        return;
+      }
+      await _showUpdateDialog(context, update);
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(content: Text('Не удалось проверить обновления: $e')),
+      );
+    }
+  }
+
+  Future<void> _showUpdateDialog(BuildContext context, AppUpdate update) async {
+    final install = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('Новая версия ${update.versionName}'),
+        content: Text(update.notes.isNotEmpty
+            ? update.notes
+            : 'Доступно обновление приложения.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Не сейчас'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Установить'),
+          ),
+        ],
+      ),
+    );
+    if (install != true || !context.mounted) return;
+    await _downloadAndInstall(context, update);
+  }
+
+  Future<void> _downloadAndInstall(
+      BuildContext context, AppUpdate update) async {
+    StateSetter? setProgress;
+    var progress = 0.0;
+    var downloaded = 0;
+    var total = -1;
+
+    final dialog = showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setState) {
+          setProgress = setState;
+          return AlertDialog(
+            title: const Text('Загрузка обновления'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: .start,
+              children: [
+                LinearProgressIndicator(value: total > 0 ? progress : null),
+                const SizedBox(height: 8),
+                Text(
+                  total > 0
+                      ? '${(progress * 100).round()}% — '
+                          '${(downloaded / 1048576).toStringAsFixed(1)} из '
+                          '${(total / 1048576).toStringAsFixed(1)} МБ'
+                      : '${(downloaded / 1048576).toStringAsFixed(1)} МБ',
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+
+    try {
+      final file = await UpdateService.download(
+        update,
+        onProgress: (p, d, t) {
+          progress = p;
+          downloaded = d;
+          total = t;
+          setProgress?.call(() {});
+        },
+      );
+      if (context.mounted) Navigator.of(context).pop(); // закрыть прогресс-диалог
+      await UpdateService.install(file);
+    } catch (e) {
+      if (context.mounted) Navigator.of(context).pop();
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Не удалось скачать обновление: $e')),
+        );
+      }
+    }
+    await dialog;
   }
 }
