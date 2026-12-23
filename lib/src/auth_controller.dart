@@ -185,7 +185,8 @@ class AuthController extends Notifier<AuthState> {
     try {
       final auth = await _pb
           .collection('users')
-          .authWithPassword(username.trim(), password);
+          .authWithPassword(username.trim(), password)
+          .timeout(const Duration(seconds: 20));
       state = _fromRecord(auth.record);
     } on ClientException catch (e) {
       state = AuthState(
@@ -212,11 +213,13 @@ class AuthController extends Notifier<AuthState> {
               'passwordConfirm': password,
               'name': name.trim(),
             },
-          );
+          )
+          .timeout(const Duration(seconds: 20));
       // Регистрация не логинит автоматически — авторизуемся явно.
       final auth = await _pb
           .collection('users')
-          .authWithPassword(username.trim(), password);
+          .authWithPassword(username.trim(), password)
+          .timeout(const Duration(seconds: 20));
       state = _fromRecord(auth.record);
     } on ClientException catch (e) {
       state = AuthState(
