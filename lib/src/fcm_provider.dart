@@ -25,6 +25,8 @@ class FcmController {
   /// Идемпотентная регистрация: безопасно вызывать при каждом входе.
   /// Порядок: разрешение на уведомления → токен → сохранение в PB.
   Future<void> register() async {
+    // FCM доступен только на Android (см. main.dart).
+    if (defaultTargetPlatform != TargetPlatform.android) return;
     if (_registered || !_pb.authStore.isValid) return;
     try {
       final settings = await FirebaseMessaging.instance.requestPermission();
