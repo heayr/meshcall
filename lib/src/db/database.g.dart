@@ -839,11 +839,316 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
   }
 }
 
+class $CachedContactsTable extends CachedContacts
+    with TableInfo<$CachedContactsTable, CachedContact> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $CachedContactsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<String> id = GeneratedColumn<String>(
+    'id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _userIdMeta = const VerificationMeta('userId');
+  @override
+  late final GeneratedColumn<String> userId = GeneratedColumn<String>(
+    'user_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _nameMeta = const VerificationMeta('name');
+  @override
+  late final GeneratedColumn<String> name = GeneratedColumn<String>(
+    'name',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _emailMeta = const VerificationMeta('email');
+  @override
+  late final GeneratedColumn<String> email = GeneratedColumn<String>(
+    'email',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [id, userId, name, email];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'cached_contacts';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<CachedContact> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    } else if (isInserting) {
+      context.missing(_idMeta);
+    }
+    if (data.containsKey('user_id')) {
+      context.handle(
+        _userIdMeta,
+        userId.isAcceptableOrUnknown(data['user_id']!, _userIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_userIdMeta);
+    }
+    if (data.containsKey('name')) {
+      context.handle(
+        _nameMeta,
+        name.isAcceptableOrUnknown(data['name']!, _nameMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_nameMeta);
+    }
+    if (data.containsKey('email')) {
+      context.handle(
+        _emailMeta,
+        email.isAcceptableOrUnknown(data['email']!, _emailMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_emailMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  CachedContact map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return CachedContact(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}id'],
+      )!,
+      userId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}user_id'],
+      )!,
+      name: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}name'],
+      )!,
+      email: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}email'],
+      )!,
+    );
+  }
+
+  @override
+  $CachedContactsTable createAlias(String alias) {
+    return $CachedContactsTable(attachedDatabase, alias);
+  }
+}
+
+class CachedContact extends DataClass implements Insertable<CachedContact> {
+  final String id;
+  final String userId;
+  final String name;
+  final String email;
+  const CachedContact({
+    required this.id,
+    required this.userId,
+    required this.name,
+    required this.email,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<String>(id);
+    map['user_id'] = Variable<String>(userId);
+    map['name'] = Variable<String>(name);
+    map['email'] = Variable<String>(email);
+    return map;
+  }
+
+  CachedContactsCompanion toCompanion(bool nullToAbsent) {
+    return CachedContactsCompanion(
+      id: Value(id),
+      userId: Value(userId),
+      name: Value(name),
+      email: Value(email),
+    );
+  }
+
+  factory CachedContact.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return CachedContact(
+      id: serializer.fromJson<String>(json['id']),
+      userId: serializer.fromJson<String>(json['userId']),
+      name: serializer.fromJson<String>(json['name']),
+      email: serializer.fromJson<String>(json['email']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<String>(id),
+      'userId': serializer.toJson<String>(userId),
+      'name': serializer.toJson<String>(name),
+      'email': serializer.toJson<String>(email),
+    };
+  }
+
+  CachedContact copyWith({
+    String? id,
+    String? userId,
+    String? name,
+    String? email,
+  }) => CachedContact(
+    id: id ?? this.id,
+    userId: userId ?? this.userId,
+    name: name ?? this.name,
+    email: email ?? this.email,
+  );
+  CachedContact copyWithCompanion(CachedContactsCompanion data) {
+    return CachedContact(
+      id: data.id.present ? data.id.value : this.id,
+      userId: data.userId.present ? data.userId.value : this.userId,
+      name: data.name.present ? data.name.value : this.name,
+      email: data.email.present ? data.email.value : this.email,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CachedContact(')
+          ..write('id: $id, ')
+          ..write('userId: $userId, ')
+          ..write('name: $name, ')
+          ..write('email: $email')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(id, userId, name, email);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is CachedContact &&
+          other.id == this.id &&
+          other.userId == this.userId &&
+          other.name == this.name &&
+          other.email == this.email);
+}
+
+class CachedContactsCompanion extends UpdateCompanion<CachedContact> {
+  final Value<String> id;
+  final Value<String> userId;
+  final Value<String> name;
+  final Value<String> email;
+  final Value<int> rowid;
+  const CachedContactsCompanion({
+    this.id = const Value.absent(),
+    this.userId = const Value.absent(),
+    this.name = const Value.absent(),
+    this.email = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  CachedContactsCompanion.insert({
+    required String id,
+    required String userId,
+    required String name,
+    required String email,
+    this.rowid = const Value.absent(),
+  }) : id = Value(id),
+       userId = Value(userId),
+       name = Value(name),
+       email = Value(email);
+  static Insertable<CachedContact> custom({
+    Expression<String>? id,
+    Expression<String>? userId,
+    Expression<String>? name,
+    Expression<String>? email,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (userId != null) 'user_id': userId,
+      if (name != null) 'name': name,
+      if (email != null) 'email': email,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  CachedContactsCompanion copyWith({
+    Value<String>? id,
+    Value<String>? userId,
+    Value<String>? name,
+    Value<String>? email,
+    Value<int>? rowid,
+  }) {
+    return CachedContactsCompanion(
+      id: id ?? this.id,
+      userId: userId ?? this.userId,
+      name: name ?? this.name,
+      email: email ?? this.email,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<String>(id.value);
+    }
+    if (userId.present) {
+      map['user_id'] = Variable<String>(userId.value);
+    }
+    if (name.present) {
+      map['name'] = Variable<String>(name.value);
+    }
+    if (email.present) {
+      map['email'] = Variable<String>(email.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CachedContactsCompanion(')
+          ..write('id: $id, ')
+          ..write('userId: $userId, ')
+          ..write('name: $name, ')
+          ..write('email: $email, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppDatabase extends GeneratedDatabase {
   _$AppDatabase(QueryExecutor e) : super(e);
   $AppDatabaseManager get managers => $AppDatabaseManager(this);
   late final $CachedChatsTable cachedChats = $CachedChatsTable(this);
   late final $CachedMessagesTable cachedMessages = $CachedMessagesTable(this);
+  late final $CachedContactsTable cachedContacts = $CachedContactsTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -851,6 +1156,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   List<DatabaseSchemaEntity> get allSchemaEntities => [
     cachedChats,
     cachedMessages,
+    cachedContacts,
   ];
 }
 
@@ -1318,6 +1624,198 @@ typedef $$CachedMessagesTableProcessedTableManager =
       CachedMessage,
       PrefetchHooks Function()
     >;
+typedef $$CachedContactsTableCreateCompanionBuilder =
+    CachedContactsCompanion Function({
+      required String id,
+      required String userId,
+      required String name,
+      required String email,
+      Value<int> rowid,
+    });
+typedef $$CachedContactsTableUpdateCompanionBuilder =
+    CachedContactsCompanion Function({
+      Value<String> id,
+      Value<String> userId,
+      Value<String> name,
+      Value<String> email,
+      Value<int> rowid,
+    });
+
+class $$CachedContactsTableFilterComposer
+    extends Composer<_$AppDatabase, $CachedContactsTable> {
+  $$CachedContactsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get name => $composableBuilder(
+    column: $table.name,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get email => $composableBuilder(
+    column: $table.email,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$CachedContactsTableOrderingComposer
+    extends Composer<_$AppDatabase, $CachedContactsTable> {
+  $$CachedContactsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get name => $composableBuilder(
+    column: $table.name,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get email => $composableBuilder(
+    column: $table.email,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$CachedContactsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $CachedContactsTable> {
+  $$CachedContactsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get userId =>
+      $composableBuilder(column: $table.userId, builder: (column) => column);
+
+  GeneratedColumn<String> get name =>
+      $composableBuilder(column: $table.name, builder: (column) => column);
+
+  GeneratedColumn<String> get email =>
+      $composableBuilder(column: $table.email, builder: (column) => column);
+}
+
+class $$CachedContactsTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $CachedContactsTable,
+          CachedContact,
+          $$CachedContactsTableFilterComposer,
+          $$CachedContactsTableOrderingComposer,
+          $$CachedContactsTableAnnotationComposer,
+          $$CachedContactsTableCreateCompanionBuilder,
+          $$CachedContactsTableUpdateCompanionBuilder,
+          (
+            CachedContact,
+            BaseReferences<_$AppDatabase, $CachedContactsTable, CachedContact>,
+          ),
+          CachedContact,
+          PrefetchHooks Function()
+        > {
+  $$CachedContactsTableTableManager(
+    _$AppDatabase db,
+    $CachedContactsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$CachedContactsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$CachedContactsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$CachedContactsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> id = const Value.absent(),
+                Value<String> userId = const Value.absent(),
+                Value<String> name = const Value.absent(),
+                Value<String> email = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => CachedContactsCompanion(
+                id: id,
+                userId: userId,
+                name: name,
+                email: email,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String id,
+                required String userId,
+                required String name,
+                required String email,
+                Value<int> rowid = const Value.absent(),
+              }) => CachedContactsCompanion.insert(
+                id: id,
+                userId: userId,
+                name: name,
+                email: email,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$CachedContactsTable, CachedContact>(table),
+                  BaseReferences<
+                    _$AppDatabase,
+                    $CachedContactsTable,
+                    CachedContact
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$CachedContactsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $CachedContactsTable,
+      CachedContact,
+      $$CachedContactsTableFilterComposer,
+      $$CachedContactsTableOrderingComposer,
+      $$CachedContactsTableAnnotationComposer,
+      $$CachedContactsTableCreateCompanionBuilder,
+      $$CachedContactsTableUpdateCompanionBuilder,
+      (
+        CachedContact,
+        BaseReferences<_$AppDatabase, $CachedContactsTable, CachedContact>,
+      ),
+      CachedContact,
+      PrefetchHooks Function()
+    >;
 
 class $AppDatabaseManager {
   final _$AppDatabase _db;
@@ -1326,4 +1824,6 @@ class $AppDatabaseManager {
       $$CachedChatsTableTableManager(_db, _db.cachedChats);
   $$CachedMessagesTableTableManager get cachedMessages =>
       $$CachedMessagesTableTableManager(_db, _db.cachedMessages);
+  $$CachedContactsTableTableManager get cachedContacts =>
+      $$CachedContactsTableTableManager(_db, _db.cachedContacts);
 }

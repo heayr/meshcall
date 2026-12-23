@@ -5,20 +5,20 @@ import 'package:meshcall2/src/models.dart';
 import 'package:meshcall2/src/palette.dart';
 
 RecordModel chatRecord({bool withExpand = true}) => RecordModel.fromJson({
-      'id': 'chat1',
-      'name': '',
-      'last_message': 'Привет!',
-      'last_sender': 'user2',
-      'created': '2026-12-22 17:40:00.000Z',
-      'updated': '2026-12-22 17:41:23.051Z',
-      if (withExpand)
-        'expand': {
-          'members': [
-            {'id': 'user1', 'name': 'Тест 1', 'email': 'test1@meshcall.local'},
-            {'id': 'user2', 'name': 'Тест 2', 'email': 'test2@meshcall.local'},
-          ],
-        },
-    });
+  'id': 'chat1',
+  'name': '',
+  'last_message': 'Привет!',
+  'last_sender': 'user2',
+  'created': '2026-12-22 17:40:00.000Z',
+  'updated': '2026-12-22 17:41:23.051Z',
+  if (withExpand)
+    'expand': {
+      'members': [
+        {'id': 'user1', 'name': 'Тест 1', 'email': 'test1@meshcall.local'},
+        {'id': 'user2', 'name': 'Тест 2', 'email': 'test2@meshcall.local'},
+      ],
+    },
+});
 
 void main() {
   group('Chat.fromRecord', () {
@@ -67,6 +67,39 @@ void main() {
       expect(message.authorId, 'user1');
       expect(message.text, 'Привет!');
       expect(message.createdAt.isUtc, isNot(isTrue)); // локальное время
+    });
+  });
+
+  group('Contact.fromRecord', () {
+    test('имя и email из expand.contact', () {
+      final record = RecordModel.fromJson({
+        'id': 'c1',
+        'owner': 'user1',
+        'contact': 'user2',
+        'expand': {
+          'contact': {
+            'id': 'user2',
+            'name': 'Тест 2',
+            'email': 'test2@meshcall.local',
+          },
+        },
+      });
+      final contact = Contact.fromRecord(record);
+      expect(contact.id, 'c1');
+      expect(contact.userId, 'user2');
+      expect(contact.name, 'Тест 2');
+      expect(contact.email, 'test2@meshcall.local');
+    });
+
+    test('без expand — имя из email до @', () {
+      final record = RecordModel.fromJson({
+        'id': 'c2',
+        'owner': 'user1',
+        'contact': 'user3',
+      });
+      final contact = Contact.fromRecord(record);
+      expect(contact.userId, 'user3');
+      expect(contact.name, 'Контакт'); // email пуст — запасное имя
     });
   });
 

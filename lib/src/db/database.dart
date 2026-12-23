@@ -38,12 +38,23 @@ class CachedMessages extends Table {
   Set<Column> get primaryKey => {id};
 }
 
-@DriftDatabase(tables: [CachedChats, CachedMessages])
+/// Кэш контактов (список офлайн).
+class CachedContacts extends Table {
+  TextColumn get id => text()();
+  TextColumn get userId => text()();
+  TextColumn get name => text()();
+  TextColumn get email => text()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+@DriftDatabase(tables: [CachedChats, CachedMessages, CachedContacts])
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'meshcall'));
 
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   /// v3: самовосстанавливающая миграция — гарантируем колонку `read`.
   ///
@@ -56,6 +67,7 @@ class AppDatabase extends _$AppDatabase {
   MigrationStrategy get migration => MigrationStrategy(
     onUpgrade: (m, from, to) async {
       await _ensureReadColumn(m);
+      await _ensureContactsTable(m);
     },
   );
 
@@ -77,6 +89,33 @@ class AppDatabase extends _$AppDatabase {
     } catch (e) {
       // Колонка уже есть — это не ошибка.
       if (!e.toString().contains('duplicate column')) rethrow;
+    }
+  }
+
+  /// v4: самовосстанавливающая миграция — гарантируем таблицу контактов.
+  ///
+  /// Промежуточные dev-сборки могли создать таблицу иначе, поэтому
+  /// проверяем фактическую схему через sqlite_master и создаём, только
+  /// если её нет (ошибка «table already exists» будет проглочена).
+  Future<void> _ensureContactsTable(Migrator m) async {
+    try {
+      final rows = await m.database
+          .customSelect(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='cached_contacts'",
+          )
+          .get();
+      if (rows.isNotEmpty) return;
+    } catch (_) {
+      // Если сама проверка не сработала — падаем ниже в CREATE:
+      // ошибка «table already exists» будет проглочена.
+    }
+
+    final t = cachedContacts;
+    try {
+      await m.createTable(t);
+    } catch (e) {
+      // Таблица уже есть — это не ошибка.
+      if (!e.toString().contains('already exists')) rethrow;
     }
   }
 
@@ -158,6 +197,36 @@ class AppDatabase extends _$AppDatabase {
 
   Future<void> deleteMessage(String id) async {
     await (delete(cachedMessages)..where((t) => t.id.equals(id))).go();
+  }
+
+  // --- Контакты ----------------------------------------------------------
+
+  Future<List<Contact>> contacts() async {
+    final rows = await (select(
+      cachedContacts,
+    )..orderBy([(t) => OrderingTerm.asc(t.name)])).get();
+    return [
+      for (final r in rows)
+        Contact(id: r.id, userId: r.userId, name: r.name, email: r.email),
+    ];
+  }
+
+  Future<void> saveContacts(List<Contact> contacts) {
+    return batch((b) {
+      for (final c in contacts) {
+        final row = CachedContactsCompanion(
+          id: Value(c.id),
+          userId: Value(c.userId),
+          name: Value(c.name),
+          email: Value(c.email),
+        );
+        b.insert(cachedContacts, row, onConflict: DoUpdate((_) => row));
+      }
+    });
+  }
+
+  Future<void> deleteContact(String id) async {
+    await (delete(cachedContacts)..where((t) => t.id.equals(id))).go();
   }
 }
 

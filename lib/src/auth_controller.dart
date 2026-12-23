@@ -7,7 +7,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 enum AuthStatus { unknown, unauthenticated, pending, active }
 
 class AuthState {
-  const AuthState({required this.status, this.email, this.busy = false, this.error});
+  const AuthState({
+    required this.status,
+    this.email,
+    this.busy = false,
+    this.error,
+  });
 
   final AuthStatus status;
   final String? email;
@@ -17,10 +22,14 @@ class AuthState {
 
 /// Клиент PocketBase; переопределяется в main() (создание асинхронное).
 final pocketBaseProvider = Provider<PocketBase>(
-  (ref) => throw UnimplementedError('pocketBaseProvider должен быть overridden в main()'),
+  (ref) => throw UnimplementedError(
+    'pocketBaseProvider должен быть overridden в main()',
+  ),
 );
 
-final authControllerProvider = NotifierProvider<AuthController, AuthState>(AuthController.new);
+final authControllerProvider = NotifierProvider<AuthController, AuthState>(
+  AuthController.new,
+);
 
 class AuthController extends Notifier<AuthState> {
   PocketBase get _pb => ref.read(pocketBaseProvider);
@@ -110,8 +119,7 @@ class AuthController extends Notifier<AuthState> {
     final prefs = await SharedPreferences.getInstance();
     final cached = prefs.getString(_statusKey);
     if (cached == null) return false;
-    final status =
-        AuthStatus.values.firstWhere((s) => s.name == cached);
+    final status = AuthStatus.values.firstWhere((s) => s.name == cached);
     state = AuthState(status: status, email: prefs.getString(_emailKey));
     return true;
   }
@@ -119,13 +127,18 @@ class AuthController extends Notifier<AuthState> {
   Future<void> login(String email, String password) async {
     state = AuthState(status: AuthStatus.unauthenticated, busy: true);
     try {
-      final auth = await _pb.collection('users').authWithPassword(email.trim(), password);
+      final auth = await _pb
+          .collection('users')
+          .authWithPassword(email.trim(), password);
       state = AuthState(
         status: _statusOf(auth.record),
         email: auth.record.getStringValue('email'),
       );
     } on ClientException catch (e) {
-      state = AuthState(status: AuthStatus.unauthenticated, error: _messageFor(e, login: true));
+      state = AuthState(
+        status: AuthStatus.unauthenticated,
+        error: _messageFor(e, login: true),
+      );
     } catch (_) {
       state = const AuthState(
         status: AuthStatus.unauthenticated,
@@ -137,18 +150,22 @@ class AuthController extends Notifier<AuthState> {
   Future<void> register(String email, String password) async {
     state = AuthState(status: AuthStatus.unauthenticated, busy: true);
     try {
-      await _pb.collection('users').create(body: {
-        'email': email.trim(),
-        'password': password,
-      });
+      await _pb
+          .collection('users')
+          .create(body: {'email': email.trim(), 'password': password});
       // Регистрация не логинит автоматически — авторизуемся явно.
-      final auth = await _pb.collection('users').authWithPassword(email.trim(), password);
+      final auth = await _pb
+          .collection('users')
+          .authWithPassword(email.trim(), password);
       state = AuthState(
         status: _statusOf(auth.record),
         email: auth.record.getStringValue('email'),
       );
     } on ClientException catch (e) {
-      state = AuthState(status: AuthStatus.unauthenticated, error: _messageFor(e, login: false));
+      state = AuthState(
+        status: AuthStatus.unauthenticated,
+        error: _messageFor(e, login: false),
+      );
     } catch (_) {
       state = const AuthState(
         status: AuthStatus.unauthenticated,

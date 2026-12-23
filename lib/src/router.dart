@@ -6,6 +6,7 @@ import 'auth_controller.dart';
 import 'screens/call_screen.dart';
 import 'screens/chat_screen.dart';
 import 'screens/chats_tab.dart';
+import 'screens/contacts_tab.dart';
 import 'screens/login_screen.dart';
 import 'screens/pending_screen.dart';
 import 'screens/placeholders.dart';
@@ -47,23 +48,39 @@ final routerProvider = Provider<GoRouter>((ref) {
       // Экран звонка — поверх оболочки.
       GoRoute(
         path: '/call/:chatId',
-        builder: (_, state) => CallScreen(chatId: state.pathParameters['chatId']!),
+        builder: (_, state) =>
+            CallScreen(chatId: state.pathParameters['chatId']!),
       ),
       StatefulShellRoute.indexedStack(
-        builder: (_, _, navigationShell) => MeshcallShell(navigationShell: navigationShell),
+        builder: (_, _, navigationShell) =>
+            MeshcallShell(navigationShell: navigationShell),
         branches: [
-          StatefulShellBranch(routes: [
-            GoRoute(path: '/chats', builder: (_, _) => const ChatsTab()),
-          ]),
-          StatefulShellBranch(routes: [
-            GoRoute(path: '/contacts', builder: (_, _) => const ContactsTab()),
-          ]),
-          StatefulShellBranch(routes: [
-            GoRoute(path: '/calls', builder: (_, _) => const CallsTab()),
-          ]),
-          StatefulShellBranch(routes: [
-            GoRoute(path: '/settings', builder: (_, _) => const SettingsTab()),
-          ]),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(path: '/chats', builder: (_, _) => const ChatsTab()),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/contacts',
+                builder: (_, _) => const ContactsTab(),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(path: '/calls', builder: (_, _) => const CallsTab()),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/settings',
+                builder: (_, _) => const SettingsTab(),
+              ),
+            ],
+          ),
         ],
       ),
     ],

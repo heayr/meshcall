@@ -86,3 +86,14 @@ Python stdlib HTTP-сервис без зависимостей (JWT HS256 вр�
 - Цепочка проверена на A06 (Wi-Fi): исходящий звонок → запись в `calls` (status=ringing) → экран «Вызов…» → при `accepted` клиент запрашивает токен (`/lk/token`, Bearer PB) → `wss://ms.nologs.website:11443` → LiveKit-комната `chat-<chatId>` → participant active (UDP, ~1.1 c) → публикация микрофона и камеры VP8 1280×720 simulcast (3 слоя) → PiP-себявид с живым изображением, таймер идёт → «Завершить» → status=ended, participant closing (CLIENT_REQUEST_LEAVE), возврат в чат.
 - Ответ test2 засимулирован через superuser API (status=accepted) — второго устройства с клиентом нет; удалённая сторона (подписка на чужой поток) пока не проверена живьём.
 - Замечание: авто-поворот включён, экран звонка ориентацию не фиксирует — UI может повернуться; при желании зафиксировать landscape в call_screen.
+
+## Контакты (23.12.2026)
+
+- PB-коллекция `contacts` (`pbc_1930317162`): relation `owner`/`contact` на `users` (cascade delete), unique-индекс на пару, правила только для владельца (`owner = @request.auth.id`). Создана через superuser API (`/tmp/opencode/create_contacts.py`); PB 0.40.6 — flat-свойства поля (`collectionId`/`cascadeDelete`/`minSelect`/`maxSelect`), вложенный `options` даёт 400.
+- Клиент: `contacts_provider.dart` (зеркало chats_provider — Drift-кэш + realtime-подписка, add/remove), `screens/contacts_tab.dart` (список с поиском, FAB «Добавить» → `screens/user_picker.dart`, тап по контакту → открыть/создать чат, удаление с подтверждением), `openChatWith(UserOption)` в `chats_provider.dart` (общий для тапа по контакту и FAB «Новый чат» во вкладке Чаты).
+- Drift: таб `CachedContacts` + миграция v4 с самовосстановлением (PRAGMA-проверка + addColumn в try/catch) — логин и данные сохраняются, сломанные БД чинятся на месте.
+- PocketBase скрывает `email` других пользователей (emailVisibility выключен) — подзаголовок контакта/пикера показывается, только если email пришёл; иначе пустая строка не рисуется.
+- Realtime-хендлер устойчив: сохранение в кэш по `indexWhere` (не `firstWhere` — не падает на гонке update/delete).
+- Проверено на A06 (Wi-Fi): вкладка «Контакты» открывается, пикер показывает Тест 2/Тест 3 (себя исключает), контакт добавляется и виден в списке, тап по контакту открывает чат, FAB «Новый чат» → Тест 3 создаёт чат и сообщение отправляется (✓).
+- Про «краш» (диалог «Процесс website.nologs.meshcall2 перестал работать»): процесс не падал — диалог был от убийства старого процесса при `adb install -r`. В `logcat -b crash`/dropbox записей нет, приложение живо и работает.
+- Прочее: `dart format` прогнан по всему репо (большая часть диффа — форматирование); тесты 11/11, `flutter analyze` без замечаний.

@@ -3,11 +3,12 @@ import 'package:material_ui/material_ui.dart';
 /// Seed-цвет Meshcall (teal из мокапов FigCraft).
 const Color kSeedColor = Color(0xFF2E7D7A);
 
-ThemeData buildLightTheme() => _buildTheme(ColorScheme.fromSeed(seedColor: kSeedColor));
+ThemeData buildLightTheme() =>
+    _buildTheme(ColorScheme.fromSeed(seedColor: kSeedColor));
 
 ThemeData buildDarkTheme() => _buildTheme(
-      ColorScheme.fromSeed(seedColor: kSeedColor, brightness: Brightness.dark),
-    );
+  ColorScheme.fromSeed(seedColor: kSeedColor, brightness: Brightness.dark),
+);
 
 ThemeData _buildTheme(ColorScheme scheme) {
   return ThemeData(

@@ -32,12 +32,12 @@ class CallInfo {
   final String status;
 
   factory CallInfo.fromRecord(RecordModel record) => CallInfo(
-        id: record.id,
-        chatId: record.getStringValue('chat'),
-        caller: record.getStringValue('caller'),
-        callee: record.getStringValue('callee'),
-        status: record.getStringValue('status'),
-      );
+    id: record.id,
+    chatId: record.getStringValue('chat'),
+    caller: record.getStringValue('caller'),
+    callee: record.getStringValue('callee'),
+    status: record.getStringValue('status'),
+  );
 }
 
 /// Активная сессия LiveKit: комната + вызов.
@@ -87,7 +87,9 @@ class CallState {
   }
 }
 
-final callsProvider = NotifierProvider<CallsNotifier, CallState>(CallsNotifier.new);
+final callsProvider = NotifierProvider<CallsNotifier, CallState>(
+  CallsNotifier.new,
+);
 
 class CallsNotifier extends Notifier<CallState> {
   PocketBase get _pb => ref.read(pocketBaseProvider);
@@ -129,9 +131,11 @@ class CallsNotifier extends Notifier<CallState> {
     final myId = _pb.authStore.record?.id ?? '';
     if (myId.isEmpty) return;
     try {
-      final records = await _pb.collection('calls').getFullList(
-        filter: 'status="ringing" && (caller="$myId" || callee="$myId")',
-      );
+      final records = await _pb
+          .collection('calls')
+          .getFullList(
+            filter: 'status="ringing" && (caller="$myId" || callee="$myId")',
+          );
       for (final record in records) {
         _applyRinging(CallInfo.fromRecord(record));
       }
@@ -191,13 +195,19 @@ class CallsNotifier extends Notifier<CallState> {
     _connecting = true;
     debugPrint('calls: _connect start chat=${call.chatId}');
     try {
-      final statuses = await [Permission.camera, Permission.microphone].request();
+      final statuses = await [
+        Permission.camera,
+        Permission.microphone,
+      ].request();
       final camOk = statuses[Permission.camera]?.isGranted ?? false;
       final micOk = statuses[Permission.microphone]?.isGranted ?? false;
       if (!camOk || !micOk) {
         _connecting = false;
         debugPrint('calls: нет доступа cam=$camOk mic=$micOk');
-        state = CallState(pending: call, error: 'Нет доступа к камере или микрофону');
+        state = CallState(
+          pending: call,
+          error: 'Нет доступа к камере или микрофону',
+        );
         return;
       }
 
@@ -226,7 +236,10 @@ class CallsNotifier extends Notifier<CallState> {
       _connecting = false;
       debugPrint('calls: ОШИБКА подключения: $e');
       debugPrintStack(stackTrace: s, label: 'calls connect');
-      state = CallState(pending: call, error: 'Не удалось подключиться к звонку');
+      state = CallState(
+        pending: call,
+        error: 'Не удалось подключиться к звонку',
+      );
     }
   }
 
@@ -263,13 +276,19 @@ class CallsNotifier extends Notifier<CallState> {
     final myId = _pb.authStore.record?.id ?? '';
     debugPrint('calls: startCall chat=$chatId callee=$calleeId my=$myId');
     try {
-      final record = await _pb.collection('calls').create(body: {
-        'chat': chatId,
-        'caller': myId,
-        'callee': calleeId,
-        'status': 'ringing',
-      });
-      debugPrint('calls: запись создана ${record.id} status=${record.getStringValue('status')}');
+      final record = await _pb
+          .collection('calls')
+          .create(
+            body: {
+              'chat': chatId,
+              'caller': myId,
+              'callee': calleeId,
+              'status': 'ringing',
+            },
+          );
+      debugPrint(
+        'calls: запись создана ${record.id} status=${record.getStringValue('status')}',
+      );
       state = CallState(outgoing: CallInfo.fromRecord(record));
     } catch (e, s) {
       debugPrint('calls: startCall ОШИБКА: $e');
@@ -283,7 +302,9 @@ class CallsNotifier extends Notifier<CallState> {
   Future<void> accept(CallInfo call) async {
     state = CallState(pending: call, connecting: true);
     try {
-      await _pb.collection('calls').update(call.id, body: {'status': 'accepted'});
+      await _pb
+          .collection('calls')
+          .update(call.id, body: {'status': 'accepted'});
     } catch (_) {
       // Сервер недоступен — событие не придёт, но попытка подключения
       // будет повторена при следующем update-событии.
@@ -294,7 +315,9 @@ class CallsNotifier extends Notifier<CallState> {
   Future<void> decline(CallInfo call) async {
     state = const CallState();
     try {
-      await _pb.collection('calls').update(call.id, body: {'status': 'declined'});
+      await _pb
+          .collection('calls')
+          .update(call.id, body: {'status': 'declined'});
     } catch (_) {
       // Сервер недоступен — локально вызов уже закрыт.
     }
@@ -304,12 +327,17 @@ class CallsNotifier extends Notifier<CallState> {
   /// Состояние сбрасывается сразу — повторный вызов идемпотентен.
   Future<void> endCall() async {
     final call =
-        state.session?.call ?? state.outgoing ?? state.incoming ?? state.pending;
+        state.session?.call ??
+        state.outgoing ??
+        state.incoming ??
+        state.pending;
     _endSession();
     state = const CallState();
     if (call != null) {
       try {
-        await _pb.collection('calls').update(call.id, body: {'status': 'ended'});
+        await _pb
+            .collection('calls')
+            .update(call.id, body: {'status': 'ended'});
       } catch (_) {
         // Сервер недоступен — локально мы уже отключились.
       }

@@ -54,10 +54,9 @@ class FcmController {
   Future<void> _saveToken(String token) async {
     if (!_pb.authStore.isValid) return;
     try {
-      await _pb.collection('users').update(
-        _pb.authStore.record!.id,
-        body: {'fcm_token': token},
-      );
+      await _pb
+          .collection('users')
+          .update(_pb.authStore.record!.id, body: {'fcm_token': token});
       debugPrint('fcm: токен сохранён в PocketBase');
     } catch (e) {
       debugPrint('fcm: не удалось сохранить токен: $e');

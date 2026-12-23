@@ -73,6 +73,66 @@ class Chat {
   }
 }
 
+/// Контакт из коллекции `contacts` (с раскрытым `expand.contact`).
+class Contact {
+  const Contact({
+    required this.id,
+    required this.userId,
+    required this.name,
+    required this.email,
+  });
+
+  /// Id записи контакта (не пользователя).
+  final String id;
+
+  /// Id пользователя-контакта.
+  final String userId;
+  final String name;
+  final String email;
+
+  factory Contact.fromRecord(RecordModel record) {
+    // expand.contact — одиночная relation; без него имя берём из email.
+    final expand = record.data['expand'];
+    RecordModel? user;
+    if (expand is Map && expand['contact'] is Map) {
+      user = RecordModel.fromJson(
+        Map<String, dynamic>.from(expand['contact'] as Map),
+      );
+    }
+    var name = user?.getStringValue('name') ?? '';
+    final email = user?.getStringValue('email') ?? '';
+    if (name.isEmpty) {
+      final at = email.indexOf('@');
+      name = at > 0 ? email.substring(0, at) : email;
+    }
+    return Contact(
+      id: record.id,
+      userId: record.getStringValue('contact'),
+      name: name.isEmpty ? 'Контакт' : name,
+      email: email,
+    );
+  }
+}
+
+/// Пользователь для выбора в списке (поиск контактов / новый чат).
+class UserOption {
+  const UserOption({required this.id, required this.name, required this.email});
+
+  final String id;
+  final String name;
+  final String email;
+
+  factory UserOption.fromRecord(RecordModel record) {
+    var name = record.getStringValue('name');
+    final email = record.getStringValue('email');
+    if (name.isEmpty) {
+      final at = email.indexOf('@');
+      name = at > 0 ? email.substring(0, at) : email;
+    }
+    return UserOption(id: record.id, name: name, email: email);
+  }
+}
+
 /// Сообщение из коллекции `messages`.
 class Message {
   const Message({

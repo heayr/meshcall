@@ -24,8 +24,10 @@ class MeshcallShell extends ConsumerWidget {
 
   static const _endRed = Color(0xFFE53935);
 
-  void _go(int index) =>
-      navigationShell.goBranch(index, initialLocation: index == navigationShell.currentIndex);
+  void _go(int index) => navigationShell.goBranch(
+    index,
+    initialLocation: index == navigationShell.currentIndex,
+  );
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -33,7 +35,8 @@ class MeshcallShell extends ConsumerWidget {
       children: [
         _shellBody(),
         // Входящий вызов — поверх оболочки (нижняя зона большого пальца).
-        if (ref.watch(callsProvider).incoming != null) _incomingOverlay(context, ref),
+        if (ref.watch(callsProvider).incoming != null)
+          _incomingOverlay(context, ref),
       ],
     );
   }
@@ -53,7 +56,11 @@ class MeshcallShell extends ConsumerWidget {
                   destinations: [
                     for (var i = 0; i < _destinations.length; i++)
                       NavigationRailDestination(
-                        icon: Icon(i == index ? _destinations[i].$1 : _destinations[i].$2),
+                        icon: Icon(
+                          i == index
+                              ? _destinations[i].$1
+                              : _destinations[i].$2,
+                        ),
                         label: Text(_destinations[i].$3),
                       ),
                   ],
@@ -72,7 +79,9 @@ class MeshcallShell extends ConsumerWidget {
             destinations: [
               for (var i = 0; i < _destinations.length; i++)
                 NavigationDestination(
-                  icon: Icon(i == index ? _destinations[i].$1 : _destinations[i].$2),
+                  icon: Icon(
+                    i == index ? _destinations[i].$1 : _destinations[i].$2,
+                  ),
                   label: _destinations[i].$3,
                 ),
             ],

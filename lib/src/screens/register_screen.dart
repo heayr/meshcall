@@ -29,7 +29,9 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
   Future<void> _submit() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
     FocusScope.of(context).unfocus();
-    await ref.read(authControllerProvider.notifier).register(_email.text, _password.text);
+    await ref
+        .read(authControllerProvider.notifier)
+        .register(_email.text, _password.text);
   }
 
   @override
@@ -61,12 +63,18 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                 ),
               ),
               const SizedBox(height: 24),
-              Text('Создать аккаунт', textAlign: .center, style: theme.textTheme.headlineMedium),
+              Text(
+                'Создать аккаунт',
+                textAlign: .center,
+                style: theme.textTheme.headlineMedium,
+              ),
               const SizedBox(height: 8),
               Text(
                 'После регистрации аккаунт нужно одобрить администратор',
                 textAlign: .center,
-                style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
               ),
               const SizedBox(height: 32),
               TextFormField(
@@ -77,7 +85,9 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                 validator: (v) {
                   final s = (v ?? '').trim();
                   if (s.isEmpty) return 'Введите email';
-                  if (!s.contains('@') || !s.contains('.')) return 'Некорректный email';
+                  if (!s.contains('@') || !s.contains('.')) {
+                    return 'Некорректный email';
+                  }
                   return null;
                 },
               ),
@@ -90,7 +100,11 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                   labelText: 'Пароль',
                   suffixIcon: IconButton(
                     onPressed: () => setState(() => _obscure = !_obscure),
-                    icon: Icon(_obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                    icon: Icon(
+                      _obscure
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                    ),
                   ),
                 ),
                 validator: (v) {
@@ -104,7 +118,9 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                 obscureText: _obscure,
                 textInputAction: TextInputAction.done,
                 onFieldSubmitted: (_) => _submit(),
-                decoration: const InputDecoration(labelText: 'Повторите пароль'),
+                decoration: const InputDecoration(
+                  labelText: 'Повторите пароль',
+                ),
                 validator: (v) {
                   if (v != _password.text) return 'Пароли не совпадают';
                   return null;
@@ -115,7 +131,9 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                 Text(
                   auth.error!,
                   textAlign: .center,
-                  style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.error),
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.error,
+                  ),
                 ),
               ],
               const SizedBox(height: 24),

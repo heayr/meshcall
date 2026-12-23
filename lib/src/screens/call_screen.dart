@@ -44,7 +44,8 @@ class _CallScreenState extends ConsumerState<CallScreen> {
     _dismiss?.cancel();
     // Выход с экрана = завершение вызова (жест «назад» или поп).
     final st = ref.read(callsProvider);
-    final active = st.session != null ||
+    final active =
+        st.session != null ||
         st.outgoing != null ||
         (st.pending != null && st.error == null);
     if (active) {
@@ -154,7 +155,9 @@ class _CallScreenState extends ConsumerState<CallScreen> {
                         title,
                         style: theme.textTheme.titleLarge?.copyWith(
                           color: Colors.white,
-                          shadows: const [Shadow(color: Colors.black54, blurRadius: 8)],
+                          shadows: const [
+                            Shadow(color: Colors.black54, blurRadius: 8),
+                          ],
                         ),
                       ),
                       const SizedBox(height: 4),
@@ -162,7 +165,9 @@ class _CallScreenState extends ConsumerState<CallScreen> {
                         statusText,
                         style: theme.textTheme.bodyMedium?.copyWith(
                           color: Colors.white70,
-                          shadows: const [Shadow(color: Colors.black54, blurRadius: 8)],
+                          shadows: const [
+                            Shadow(color: Colors.black54, blurRadius: 8),
+                          ],
                         ),
                       ),
                     ],
@@ -175,9 +180,7 @@ class _CallScreenState extends ConsumerState<CallScreen> {
             bottom: 0,
             left: 0,
             right: 0,
-            child: SafeArea(
-              child: _controls(state, connected, theme),
-            ),
+            child: SafeArea(child: _controls(state, connected, theme)),
           ),
         ],
       ),
@@ -194,7 +197,12 @@ class _CallScreenState extends ConsumerState<CallScreen> {
     return 'Собеседник';
   }
 
-  String _statusText(ThemeData theme, CallState state, CallInfo? call, bool connected) {
+  String _statusText(
+    ThemeData theme,
+    CallState state,
+    CallInfo? call,
+    bool connected,
+  ) {
     if (connected) {
       final started = state.session!.startedAt;
       final d = DateTime.now().difference(started);
@@ -210,7 +218,9 @@ class _CallScreenState extends ConsumerState<CallScreen> {
 
   VideoTrack? _remoteVideoTrack(CallSession session) {
     for (final participant in session.room.remoteParticipants.values) {
-      final track = participant.getTrackPublicationBySource(TrackSource.camera)?.track;
+      final track = participant
+          .getTrackPublicationBySource(TrackSource.camera)
+          ?.track;
       // `is` по миксину VideoTrack не промоутит — явное приведение.
       if (track is VideoTrack) return track as VideoTrack;
     }
@@ -239,8 +249,14 @@ class _CallScreenState extends ConsumerState<CallScreen> {
         onPanUpdate: (details) {
           setState(() {
             _pipOffset = Offset(
-              (pos.dx + details.delta.dx).clamp(8.0, screen.width - _pipSize.width - 8),
-              (pos.dy + details.delta.dy).clamp(8.0, screen.height - _pipSize.height - 8),
+              (pos.dx + details.delta.dx).clamp(
+                8.0,
+                screen.width - _pipSize.width - 8,
+              ),
+              (pos.dy + details.delta.dy).clamp(
+                8.0,
+                screen.height - _pipSize.height - 8,
+              ),
             );
           });
         },
@@ -293,7 +309,9 @@ class _CallScreenState extends ConsumerState<CallScreen> {
             ),
             const SizedBox(width: 28),
             _toggleButton(
-              icon: _speakerOn ? Icons.surround_sound_rounded : Icons.hearing_rounded,
+              icon: _speakerOn
+                  ? Icons.surround_sound_rounded
+                  : Icons.hearing_rounded,
               active: connected,
               danger: false,
               tooltip: _speakerOn ? 'Динамик' : 'Earpiece',
@@ -315,8 +333,13 @@ class _CallScreenState extends ConsumerState<CallScreen> {
             style: FilledButton.styleFrom(
               backgroundColor: _endRed,
               foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
-              textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(26),
+              ),
+              textStyle: const TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         ),
@@ -338,8 +361,8 @@ class _CallScreenState extends ConsumerState<CallScreen> {
     final iconColor = !active
         ? Colors.white38
         : danger
-            ? const Color(0xFFFF8A80)
-            : Colors.white;
+        ? const Color(0xFFFF8A80)
+        : Colors.white;
     return Semantics(
       button: true,
       label: tooltip,

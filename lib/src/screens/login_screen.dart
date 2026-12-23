@@ -27,7 +27,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   Future<void> _submit() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
     FocusScope.of(context).unfocus();
-    await ref.read(authControllerProvider.notifier).login(_email.text, _password.text);
+    await ref
+        .read(authControllerProvider.notifier)
+        .login(_email.text, _password.text);
   }
 
   @override
@@ -59,12 +61,18 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 ),
               ),
               const SizedBox(height: 24),
-              Text('Meshcall', textAlign: .center, style: theme.textTheme.headlineMedium),
+              Text(
+                'Meshcall',
+                textAlign: .center,
+                style: theme.textTheme.headlineMedium,
+              ),
               const SizedBox(height: 8),
               Text(
                 'Войдите в свой аккаунт',
                 textAlign: .center,
-                style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
               ),
               const SizedBox(height: 32),
               TextFormField(
@@ -76,7 +84,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 validator: (v) {
                   final s = (v ?? '').trim();
                   if (s.isEmpty) return 'Введите email';
-                  if (!s.contains('@') || !s.contains('.')) return 'Некорректный email';
+                  if (!s.contains('@') || !s.contains('.')) {
+                    return 'Некорректный email';
+                  }
                   return null;
                 },
               ),
@@ -91,7 +101,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   labelText: 'Пароль',
                   suffixIcon: IconButton(
                     onPressed: () => setState(() => _obscure = !_obscure),
-                    icon: Icon(_obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                    icon: Icon(
+                      _obscure
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                    ),
                   ),
                 ),
                 validator: (v) {
@@ -104,7 +118,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 Text(
                   auth.error!,
                   textAlign: .center,
-                  style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.error),
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.error,
+                  ),
                 ),
               ],
               const SizedBox(height: 24),

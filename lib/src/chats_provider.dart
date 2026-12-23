@@ -105,6 +105,41 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
       _db.saveChats([toSave]);
     }
   }
+
+  /// Открыть (или создать) 1-на-1 чат с пользователем; возвращает id чата.
+  ///
+  /// Использование: FAB «Новый чат» и тап по контакту. Новый чат
+  /// приходит в список своим realtime-событием `chats/*`.
+  Future<String> openChatWith(UserOption user) async {
+    final myId = _pb.authStore.record?.id ?? '';
+    final chats = state.value ?? const <Chat>[];
+    for (final chat in chats) {
+      if (chat.memberIds.contains(user.id)) {
+        return chat.id;
+      }
+    }
+
+    // Правило create: members.id ?= @request.auth.id.
+    final record = await _pb
+        .collection('chats')
+        .create(
+          body: {
+            'members': [myId, user.id],
+          },
+        );
+
+    // Кэш пишем сразу — чат виден до realtime-события.
+    final chat = Chat(
+      id: record.id,
+      title: user.name,
+      memberIds: [myId, user.id],
+      lastMessage: '',
+      lastSenderId: '',
+      updatedAt: DateTime.now(),
+    );
+    _db.saveChats([chat]);
+    return chat.id;
+  }
 }
 
 /// Сообщения одного чата (autoDispose: живёт, пока открыт экран чата).

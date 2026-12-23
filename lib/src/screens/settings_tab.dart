@@ -45,7 +45,10 @@ class SettingsTab extends ConsumerWidget {
                         crossAxisAlignment: .start,
                         spacing: 4,
                         children: [
-                          Text(auth.email ?? '', style: theme.textTheme.titleMedium),
+                          Text(
+                            auth.email ?? '',
+                            style: theme.textTheme.titleMedium,
+                          ),
                           Text(
                             'Meshcall — разработка',
                             style: theme.textTheme.bodySmall?.copyWith(
@@ -77,10 +80,13 @@ class SettingsTab extends ConsumerWidget {
                 ),
                 const SizedBox(height: 24),
                 OutlinedButton.icon(
-                  onPressed: () => ref.read(authControllerProvider.notifier).logout(),
+                  onPressed: () =>
+                      ref.read(authControllerProvider.notifier).logout(),
                   icon: const Icon(Icons.logout),
                   label: const Text('Выйти'),
-                  style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(48),
+                  ),
                 ),
               ],
             ),

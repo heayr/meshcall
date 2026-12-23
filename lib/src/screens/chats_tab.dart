@@ -6,6 +6,7 @@ import '../auth_controller.dart';
 import '../chats_provider.dart';
 import '../models.dart';
 import '../widgets/avatar.dart';
+import 'user_picker.dart';
 
 /// Вкладка «Чаты»: заголовок, поиск, список чатов, FAB «Новый чат».
 class ChatsTab extends ConsumerStatefulWidget {
@@ -62,15 +63,48 @@ class _ChatsTabState extends ConsumerState<ChatsTab> {
         ),
       ),
       floatingActionButton: FloatingActionButton.extended(
-        // Создание чатов — следующим инкрементом (выбор собеседника).
-        onPressed: null,
+        onPressed: _newChat,
         icon: const Icon(Icons.add_comment_rounded),
         label: const Text('Новый чат'),
       ),
     );
   }
 
-  Widget _list(BuildContext context, ThemeData theme, List<Chat> chats, String myId) {
+  /// FAB «Новый чат»: bottom-sheet с поиском пользователей,
+  /// выбор → открыть/создать чат 1-на-1.
+  void _newChat() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) => UserPickerSheet(
+        title: 'Новый чат',
+        onPick: (user) {
+          Navigator.of(sheetContext).pop();
+          final messenger = ScaffoldMessenger.of(context);
+          ref
+              .read(chatsProvider.notifier)
+              .openChatWith(user)
+              .then((chatId) {
+                if (!mounted) return;
+                context.push('/chat/$chatId');
+              })
+              .catchError((_) {
+                if (!mounted) return;
+                messenger.showSnackBar(
+                  const SnackBar(content: Text('Не удалось создать чат')),
+                );
+              });
+        },
+      ),
+    );
+  }
+
+  Widget _list(
+    BuildContext context,
+    ThemeData theme,
+    List<Chat> chats,
+    String myId,
+  ) {
     if (chats.isEmpty) {
       return _empty(theme);
     }
@@ -101,7 +135,9 @@ class _ChatsTabState extends ConsumerState<ChatsTab> {
   Widget _tile(BuildContext context, ThemeData theme, Chat chat, String myId) {
     final preview = chat.lastMessage.isEmpty
         ? 'Нет сообщений'
-        : (chat.lastSenderId == myId ? 'Вы: ${chat.lastMessage}' : chat.lastMessage);
+        : (chat.lastSenderId == myId
+              ? 'Вы: ${chat.lastMessage}'
+              : chat.lastMessage);
 
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -111,7 +147,9 @@ class _ChatsTabState extends ConsumerState<ChatsTab> {
         chat.title,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+        style: theme.textTheme.titleMedium?.copyWith(
+          fontWeight: FontWeight.w600,
+        ),
       ),
       subtitle: Text(
         preview,

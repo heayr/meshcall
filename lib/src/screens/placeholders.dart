@@ -1,19 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-class ContactsTab extends ConsumerWidget {
-  const ContactsTab({super.key});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    return const _SoonTab(
-      icon: Icons.people_outline_rounded,
-      title: 'Контакты',
-      hint: 'Список контактов появится следующим инкрементом.',
-    );
-  }
-}
-
 class CallsTab extends ConsumerWidget {
   const CallsTab({super.key});
 
@@ -51,7 +38,11 @@ class _SoonTab extends StatelessWidget {
                 mainAxisAlignment: .center,
                 spacing: 12,
                 children: [
-                  Icon(icon, size: 64, color: theme.colorScheme.onSurfaceVariant),
+                  Icon(
+                    icon,
+                    size: 64,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
                   Text(
                     hint,
                     textAlign: .center,

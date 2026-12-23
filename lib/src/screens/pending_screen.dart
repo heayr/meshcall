@@ -55,12 +55,18 @@ class _PendingScreenState extends ConsumerState<PendingScreen> {
                 ),
               ),
               const SizedBox(height: 24),
-              Text('Ожидайте одобрения', textAlign: .center, style: theme.textTheme.headlineSmall),
+              Text(
+                'Ожидайте одобрения',
+                textAlign: .center,
+                style: theme.textTheme.headlineSmall,
+              ),
               const SizedBox(height: 12),
               Text(
                 'Аккаунт создан. Администратор должен одобрить его — доступ откроется автоматически, закрыть приложение не нужно.',
                 textAlign: .center,
-                style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
               ),
               const SizedBox(height: 24),
               const SizedBox(
@@ -70,10 +76,13 @@ class _PendingScreenState extends ConsumerState<PendingScreen> {
               ),
               const SizedBox(height: 32),
               OutlinedButton.icon(
-                onPressed: () => ref.read(authControllerProvider.notifier).logout(),
+                onPressed: () =>
+                    ref.read(authControllerProvider.notifier).logout(),
                 icon: const Icon(Icons.logout),
                 label: const Text('Выйти'),
-                style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(48),
+                ),
               ),
             ],
           ),
