@@ -62,10 +62,10 @@ Python stdlib HTTP-сервис без зависимостей (JWT HS256 вр�
 
 ## Вход по логину (username) и одобрение (23.12.2026)
 
-- PB-схема `users`: поле `username` (text, required, min 3 / max 32, pattern `^[a-z0-9_]{3,32}$`), unique partial-индекс `idx_username__pb_users_auth_`, `passwordAuth.identityFields: ["username"]`, `email` опционален — миграция `/opt/meshcall/pb_migrations/1798024186_updated_users.js`. Регистрация без email/PII.
+- PB-схема `users`: поле `username` (text, required, min 4 / max 32, pattern `^[a-z0-9_]{4,32}$`; 23.12 мин raised с 3 до 4), unique partial-индекс `idx_username__pb_users_auth_`, `passwordAuth.identityFields: ["username"]`, `email` опционален — миграция `/opt/meshcall/pb_migrations/1798024186_updated_users.js`. Регистрация без email/PII.
 - Клиент: формы входа/регистрации по логину (`validateUsername` в `auth_controller.dart` — тот же pattern), `AuthState.username`, ключ prefs `auth_username`.
 - Одобрение (pending → active) — только superuser: `PATCH /api/collections/users/records/<id>` с `{"status":"active"}` (dashboard `/_/` или API). В приложении — экран «Ожидайте одобрения» с поллингом refresh каждые 5 с; после одобрения доступ открывается сам, приложение не закрывать.
-- Founder: запись `founder` (name `Y`, status `active`). Логин/пароль фаундера **не в репо** — см. `~/.config/meshcall-secrets/`.
+- Founder: запись `founder` (name «Егор», status `active`). Логин/пароль фаундера **не в репо** — см. `~/.config/meshcall-secrets/`.
 - Drift v7: `cached_contacts.email` → `username` через `ALTER TABLE … RENAME COLUMN` + самовосстановление (PRAGMA-проверка + try/catch); старые кэши на устройствах чинятся на месте.
 - Подзаголовок контакта и пикера: логин, иначе телефон (телефон — легаси-данные тестовых юзеров).
 - Проверено: телефон — вход `founder`, tile «Логин» в настройках; десктоп (:99) — `nicktest` (pending) → экран ожидания → PATCH active → авто-переход в «Чаты»; контакты показывают `test2`; 12/12 тестов, analyze чистый.
@@ -184,3 +184,21 @@ Python stdlib HTTP-сервис без зависимостей (JWT HS256 вр�
 - LiveKit (`/opt/meshcall/livekit.yml`): `turn.enabled: true`, `domain: turn.nologs.website`, `tls_port: 5349`, `udp_port: 3478`, `cert_file/key_file` — сертификат `turn.nologs.website`, `proxy_protocol: true`, `relay_range 51000–52000`; в compose смонтирован `/etc/letsencrypt:/etc/letsencrypt:ro`.
 - UFW: `3478/udp` (TURN UDP), `51000:52000/udp` (TURN relay), `80/tcp` (redirect + ACME); прямой `5349/tcp` закрыт (Traefik ходит на loopback).
 - Проверено: LiveKit отдаёт ICE `turn:48.102.213.193:3478?transport=udp` и `turns:turn.nologs.website:443?transport=tcp`; TLS-сертификат на 443/SNI turn валиден; реальные TURN-аллокации успешны и по TLS (443, `mapped` = реальный IP клиента, PROXY protocol работает), и по UDP (3478).
+
+## Аватары и сторис (23.12.2026)
+
+- **Аватары**: поле `users.avatar` (file, maxSize 2MB, jpeg/png/webp, maxSelect 1) — патч через superuser PATCH. Файлы отдаются **публично** (HTTP 200 без токена) → `userFileUrl` в `lib/src/pb.dart` без `?token=`. Загрузка в профиле (Настройки), фолбэк — инициалы; в prefs кэш `auth_avatar`/`auth_id` для офлайна.
+- **Сторис**: PB-коллекция `stories` (id `pbc_232317621`): `author` (relation→users, cascadeDelete, required), `file` (maxSize 8MB, jpeg/png/webp), autodate `created`. Правила: view/list — аутентифицированные, create/update/delete — только автор. `storyFileUrl` с `?token=` (как голосовые).
+- **Истечение 24 ч**: systemd timer `meshcall-story-expire.timer` (каждую минуту) → `/opt/meshcall/scripts/story_expire.py`; TTL env `MESHCALL_STORY_TTL` (default 86400). Проверено: TTL=0 удалил тестовые записи.
+- Клиент: `stories_provider.dart` (загрузка/группировка/seen-ids, `publish`), `widgets/story_bar.dart` (кружки с кольцом прочитано + кнопка «Сторис»), `widgets/stories_viewer.dart` (полноэкранный просмотр, автопереход 5 с, свайп вниз — выход). Seen-ids в prefs `flutter.stories_seen` (не Drift), чистятся при logout; `SeenTick` (Notifier) — перерисовка кольца.
+- Загрузка: `image_picker` → `http.MultipartFile.fromBytes` (в этой версии http нет `fromFile`); на десктопе пикер недоступен → snackbar «Выбор изображений недоступен на этом устройстве».
+- Проверено на телефоне: аватар-фото в Настройках и в кружке сторис; публикация из галереи («Сторис опубликована», запись на сервере), просмотрщик показывает image.
+
+## Требования регистрации (23.12.2026)
+
+- Логин: `^[a-z0-9_]{4,32}$` — серверный min поднят с 3 до 4 (superuser PATCH fields). Пароль: серверный min **6** (было 8 — системное поле `password`).
+- Клиент: `validateUsername` (4–32) в `auth_controller.dart`; валидаторы пароля «Минимум 6 символов» на экранах входа и регистрации.
+- **Фикс бага**: регистрация не отправляла `passwordConfirm` — PB требует его при создании записи с паролем → 400 `validation_required`, регистрация не работала вообще. Добавлено в `register()` (`auth_controller.dart`).
+- Superuser-API через curl: **обязательно** `-H "Content-Type: application/json"` (иначе 400 `validation_required` пустой); `?token=` для superuser игнорируется — только заголовок `Authorization`.
+- Новый пользователь: статус пустой/pending → экран «Ожидайте одобрения» с поллингом; одобрение только superuser PATCH `{"status":"active"}`.
+- Проверено API: `zxcv`/`aa1234` (4+6) → 201, запись создана и удалена; 3-символьный логин → 400 `validation_min_text_constraint` (min 4).

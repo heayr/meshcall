@@ -101,7 +101,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   ),
                 ),
                 validator: (v) {
-                  if ((v ?? '').length < 8) return 'Минимум 8 символов';
+                  if ((v ?? '').length < 6) return 'Минимум 6 символов';
                   return null;
                 },
               ),

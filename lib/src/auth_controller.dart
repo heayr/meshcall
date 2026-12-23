@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 import 'package:pocketbase/pocketbase.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -8,13 +10,13 @@ import 'db/database.dart';
 
 enum AuthStatus { unknown, unauthenticated, pending, active }
 
-/// Валидация логина: строчные латинские буквы, цифры и `_` (3–32 символа).
+/// Валидация логина: строчные латинские буквы, цифры и `_` (4–32 символа).
 /// Совпадает с pattern-полем `username` на сервере.
 String? validateUsername(String? v) {
   final s = (v ?? '').trim();
   if (s.isEmpty) return 'Введите логин';
-  if (!RegExp(r'^[a-z0-9_]{3,32}$').hasMatch(s)) {
-    return 'Логин: a-z, 0-9 и _ (3–32 символа)';
+  if (!RegExp(r'^[a-z0-9_]{4,32}$').hasMatch(s)) {
+    return 'Логин: a-z, 0-9 и _ (4–32 символа)';
   }
   return null;
 }
@@ -22,14 +24,19 @@ String? validateUsername(String? v) {
 class AuthState {
   const AuthState({
     required this.status,
+    this.id = '',
     this.username,
     this.name,
     this.phone,
+    this.avatarFile = '',
     this.busy = false,
     this.error,
   });
 
   final AuthStatus status;
+
+  /// Id записи пользователя (для URL аватара, сторис, звонков).
+  final String id;
 
   /// Логин (username) — вместо email, персональные данные не собираем.
   final String? username;
@@ -37,6 +44,9 @@ class AuthState {
   /// Имя и телефон профиля — для настроек и отображения имени.
   final String? name;
   final String? phone;
+
+  /// Имя файла аватара (поле PB `avatar`); '' — нет аватара.
+  final String avatarFile;
   final bool busy;
   final String? error;
 }
@@ -60,6 +70,8 @@ class AuthController extends Notifier<AuthState> {
   static const _usernameKey = 'auth_username';
   static const _nameKey = 'auth_name';
   static const _phoneKey = 'auth_phone';
+  static const _avatarKey = 'auth_avatar';
+  static const _idKey = 'auth_id';
 
   Timer? _retry;
   Timer? _watchdog;
@@ -101,17 +113,22 @@ class AuthController extends Notifier<AuthState> {
       final username = auth.record.getStringValue('username');
       final name = auth.record.getStringValue('name');
       final phone = auth.record.getStringValue('phone');
+      final avatar = auth.record.getStringValue('avatar');
       // Кэшируем статус — офлайн-вход по кэшу без сети.
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_statusKey, status.name);
       await prefs.setString(_usernameKey, username);
       await prefs.setString(_nameKey, name);
       await prefs.setString(_phoneKey, phone);
+      await prefs.setString(_avatarKey, avatar);
+      await prefs.setString(_idKey, auth.record.id);
       state = AuthState(
         status: status,
+        id: auth.record.id,
         username: username,
         name: name,
         phone: phone,
+        avatarFile: avatar,
       );
     } on ClientException catch (e) {
       if (e.statusCode == 401 || e.statusCode == 403) {
@@ -154,9 +171,11 @@ class AuthController extends Notifier<AuthState> {
     final status = AuthStatus.values.firstWhere((s) => s.name == cached);
     state = AuthState(
       status: status,
+      id: prefs.getString(_idKey) ?? '',
       username: prefs.getString(_usernameKey),
       name: prefs.getString(_nameKey),
       phone: prefs.getString(_phoneKey),
+      avatarFile: prefs.getString(_avatarKey) ?? '',
     );
     return true;
   }
@@ -190,6 +209,7 @@ class AuthController extends Notifier<AuthState> {
             body: {
               'username': username.trim(),
               'password': password,
+              'passwordConfirm': password,
               'name': name.trim(),
             },
           );
@@ -235,6 +255,37 @@ class AuthController extends Notifier<AuthState> {
     }
   }
 
+  /// Загрузить аватар (поле PB `users.avatar`, maxSize 2MB, jpeg/png/webp).
+  /// Возвращает true при успехе; false — ошибка сети/сервера/поддержка.
+  Future<bool> uploadAvatar(File image) async {
+    final myId = _pb.authStore.record?.id ?? '';
+    if (myId.isEmpty) return false;
+    try {
+      final bytes = await image.readAsBytes();
+      final record = await _pb.collection('users').update(
+        myId,
+        body: {},
+        files: [
+          http.MultipartFile.fromBytes('avatar', bytes, filename: 'avatar.jpg'),
+        ],
+      );
+      final avatar = record.getStringValue('avatar');
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_avatarKey, avatar);
+      state = AuthState(
+        status: _statusOf(record),
+        id: record.id,
+        username: record.getStringValue('username'),
+        name: record.getStringValue('name'),
+        phone: record.getStringValue('phone'),
+        avatarFile: avatar,
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   void logout() {
     final myId = _pb.authStore.record?.id ?? '';
     // Снимаем FCM-токен с аккаунта (best-effort), пока сессия ещё валидна:
@@ -257,6 +308,9 @@ class AuthController extends Notifier<AuthState> {
       prefs.remove(_usernameKey);
       prefs.remove(_nameKey);
       prefs.remove(_phoneKey);
+      prefs.remove(_avatarKey);
+      prefs.remove(_idKey);
+      prefs.remove('stories_seen');
     });
     state = const AuthState(status: AuthStatus.unauthenticated);
   }
@@ -268,9 +322,11 @@ class AuthController extends Notifier<AuthState> {
 
   AuthState _fromRecord(RecordModel record) => AuthState(
     status: _statusOf(record),
+    id: record.id,
     username: record.getStringValue('username'),
     name: record.getStringValue('name'),
     phone: record.getStringValue('phone'),
+    avatarFile: record.getStringValue('avatar'),
   );
 
   String _messageFor(ClientException e, {required bool login}) {
@@ -282,7 +338,7 @@ class AuthController extends Notifier<AuthState> {
       if (data is Map && data.containsKey('username')) {
         return 'Этот логин уже занят';
       }
-      return 'Проверьте логин и пароль (минимум 8 символов)';
+      return 'Проверьте логин и пароль (пароль от 6 символов)';
     }
     return 'Ошибка сервера (${e.statusCode}). Попробуйте позже';
   }
