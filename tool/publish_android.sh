@@ -39,7 +39,10 @@ if [ -z "$VERSION_CODE" ]; then
   exit 1
 fi
 
-FILE="meshcall2-${VERSION_CODE}.apk"
+# Постоянная ссылка: APK всегда под одним именем meshcall2.apk (обновляется
+# при каждом релизе), версию отслеживает update.json. Старые версионные файлы
+# на сервере остаются для отката.
+FILE="meshcall2.apk"
 echo "Публикую Meshcall ${VERSION_NAME} (versionCode=${VERSION_CODE}) → ${FILE}"
 scp "$APK" "ms:/opt/meshcall/pb_public/${FILE}"
 
