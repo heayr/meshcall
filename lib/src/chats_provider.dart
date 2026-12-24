@@ -170,6 +170,36 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> with WidgetsBindingObserve
     _db.saveChats([chat]);
     return chat.id;
   }
+
+  /// Добавить пользователей в существующий чат (основатель или пользователь
+  /// с `can_invite`; серверная updateRule это проверяет). 1-на-1 чат становится
+  /// групповым. Возвращает true при успехе.
+  Future<bool> addMembers(String chatId, List<String> ids) async {
+    if (ids.isEmpty) return false;
+    final chats = state.value ?? const <Chat>[];
+    Chat? chat;
+    for (final c in chats) {
+      if (c.id == chatId) {
+        chat = c;
+        break;
+      }
+    }
+    if (chat == null) return false;
+
+    // Лимит 250 участников (maxSelect на сервере).
+    final merged = {...chat.memberIds}..addAll(ids);
+    if (merged.length > 250) return false;
+
+    try {
+      // Правило update: members менять может основатель/can_invite-участник.
+      await _pb.collection('chats').update(chatId, body: {
+        'members': merged.toList(),
+      });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 }
 
 /// Состояние сообщений чата: список (старые → новые) + пагинация.

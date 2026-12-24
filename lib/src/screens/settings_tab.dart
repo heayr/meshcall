@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -120,6 +121,20 @@ class SettingsTab extends ConsumerWidget {
                   ),
                 ),
                 const SizedBox(height: 24),
+                // Панель основателя — только для аккаунта основателя.
+                if (auth.isFounder) ...[
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.admin_panel_settings_outlined),
+                      title: const Text('Панель основателя'),
+                      subtitle: const Text(
+                        'Заявки на регистрацию и право приглашать',
+                      ),
+                      onTap: () => context.push('/founder'),
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                ],
                 OutlinedButton.icon(
                   onPressed: () =>
                       ref.read(authControllerProvider.notifier).logout(),

@@ -16,6 +16,7 @@ import '../chats_provider.dart';
 import '../models.dart';
 import '../pb.dart';
 import '../widgets/avatar.dart';
+import 'user_picker.dart';
 
 /// Экран чата: сообщения (свои справа), поле ввода, отправка.
 /// ListView(reverse: true) — новые сообщения автоматически у низа.
@@ -251,6 +252,36 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
   }
 
+  /// Приглашение пользователей в чат (основатель / can_invite):
+  /// мульти-выбор из списка пользователей, затем addMembers.
+  Future<void> _inviteToChat(BuildContext context, Chat chat) async {
+    final messenger = ScaffoldMessenger.of(context);
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => UserPickerSheet(
+        title: 'Пригласить в чат',
+        multiSelect: true,
+        excludeIds: chat.memberIds.toSet(),
+        onPickMulti: (users) async {
+          final ok = await ref
+              .read(chatsProvider.notifier)
+              .addMembers(chat.id, [for (final u in users) u.id]);
+          if (!mounted) return;
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text(
+                ok
+                    ? 'Пользователи добавлены в чат'
+                    : 'Не удалось добавить — проверьте связь с сервером',
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -277,6 +308,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       }
     }
 
+    // Приглашение в чат: основатель или пользователь с can_invite;
+    // пока в чате меньше 250 участников (лимит сервера).
+    final auth = ref.watch(authControllerProvider);
+    final canInviteChat =
+        (auth.isFounder || auth.canInvite) &&
+        chat != null &&
+        chat.memberIds.length < 250;
+
     return Scaffold(
       // На Android 15 окно не ресайзится под клавиатуру; панель ввода
       // поднимаем вручную (см. _inputBar), поэтому авто-резайз отключаем.
@@ -291,6 +330,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               )
             : null,
         actions: [
+          if (canInviteChat)
+            IconButton(
+              icon: const Icon(Icons.person_add_alt_rounded),
+              tooltip: 'Пригласить в чат',
+              onPressed: () => _inviteToChat(context, chat!),
+            ),
           IconButton(
             icon: const Icon(Icons.call_rounded),
             tooltip: 'Позвонить',

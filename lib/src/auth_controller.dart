@@ -10,6 +10,10 @@ import 'db/database.dart';
 
 enum AuthStatus { unknown, unauthenticated, pending, active }
 
+/// Id аккаунта основателя: подтверждает регистрации из приложения и
+/// выдаёт пользователям право приглашать (can_invite).
+const founderUserId = 'rm0nhq77s1c6qtr';
+
 /// Валидация логина: кириллица и латиница (любой регистр), цифры и `_`
 /// (4–32 символа). Совпадает с pattern-полем `username` на сервере
 /// `^[A-Za-zА-Яа-яЁё0-9_]{4,32}$`.
@@ -30,6 +34,7 @@ class AuthState {
     this.name,
     this.phone,
     this.avatarFile = '',
+    this.canInvite = false,
     this.busy = false,
     this.error,
   });
@@ -48,6 +53,14 @@ class AuthState {
 
   /// Имя файла аватара (поле PB `avatar`); '' — нет аватара.
   final String avatarFile;
+
+  /// Право приглашать пользователей в чаты (PB `can_invite`);
+  /// выдаёт только основатель.
+  final bool canInvite;
+
+  /// Основатель — подтверждает регистрации и управляет правами.
+  bool get isFounder => id == founderUserId;
+
   final bool busy;
   final String? error;
 }
@@ -73,6 +86,7 @@ class AuthController extends Notifier<AuthState> {
   static const _phoneKey = 'auth_phone';
   static const _avatarKey = 'auth_avatar';
   static const _idKey = 'auth_id';
+  static const _canInviteKey = 'auth_can_invite';
 
   Timer? _retry;
   Timer? _watchdog;
@@ -115,6 +129,7 @@ class AuthController extends Notifier<AuthState> {
       final name = auth.record.getStringValue('name');
       final phone = auth.record.getStringValue('phone');
       final avatar = auth.record.getStringValue('avatar');
+      final canInvite = auth.record.getBoolValue('can_invite');
       // Кэшируем статус — офлайн-вход по кэшу без сети.
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_statusKey, status.name);
@@ -123,6 +138,7 @@ class AuthController extends Notifier<AuthState> {
       await prefs.setString(_phoneKey, phone);
       await prefs.setString(_avatarKey, avatar);
       await prefs.setString(_idKey, auth.record.id);
+      await prefs.setBool(_canInviteKey, canInvite);
       state = AuthState(
         status: status,
         id: auth.record.id,
@@ -130,6 +146,7 @@ class AuthController extends Notifier<AuthState> {
         name: name,
         phone: phone,
         avatarFile: avatar,
+        canInvite: canInvite,
       );
     } on ClientException catch (e) {
       if (e.statusCode == 401 || e.statusCode == 403) {
@@ -177,6 +194,7 @@ class AuthController extends Notifier<AuthState> {
       name: prefs.getString(_nameKey),
       phone: prefs.getString(_phoneKey),
       avatarFile: prefs.getString(_avatarKey) ?? '',
+      canInvite: prefs.getBool(_canInviteKey) ?? false,
     );
     return true;
   }
@@ -283,6 +301,7 @@ class AuthController extends Notifier<AuthState> {
         name: record.getStringValue('name'),
         phone: record.getStringValue('phone'),
         avatarFile: avatar,
+        canInvite: record.getBoolValue('can_invite'),
       );
       return true;
     } catch (_) {
@@ -314,6 +333,7 @@ class AuthController extends Notifier<AuthState> {
       prefs.remove(_phoneKey);
       prefs.remove(_avatarKey);
       prefs.remove(_idKey);
+      prefs.remove(_canInviteKey);
       prefs.remove('stories_seen');
     });
     state = const AuthState(status: AuthStatus.unauthenticated);
@@ -331,6 +351,7 @@ class AuthController extends Notifier<AuthState> {
     name: record.getStringValue('name'),
     phone: record.getStringValue('phone'),
     avatarFile: record.getStringValue('avatar'),
+    canInvite: record.getBoolValue('can_invite'),
   );
 
   /// Категоризация ошибок сервера: парсим field-ошибки PocketBase

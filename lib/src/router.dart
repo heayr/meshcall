@@ -7,6 +7,7 @@ import 'screens/call_screen.dart';
 import 'screens/chat_screen.dart';
 import 'screens/chats_tab.dart';
 import 'screens/contacts_tab.dart';
+import 'screens/founder_screen.dart';
 import 'screens/login_screen.dart';
 import 'screens/pending_screen.dart';
 import 'screens/placeholders.dart';
@@ -46,6 +47,8 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: '/chat/:id',
         builder: (_, state) => ChatScreen(chatId: state.pathParameters['id']!),
       ),
+      // Панель основателя — поверх оболочки (заявки и права can_invite).
+      GoRoute(path: '/founder', builder: (_, _) => const FounderScreen()),
       // Экран звонка — поверх оболочки.
       GoRoute(
         path: '/call/:chatId',
