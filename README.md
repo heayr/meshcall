@@ -15,7 +15,8 @@
 - **Управление чатами**: переименовать и покинуть групповой чат, удалить чат,
   удалить своё сообщение (долгое нажатие), приглашение участников
   (основатель или `can_invite`).
-- **Звонки**: LiveKit (аудио/видео), история звонков, пуши FCM (Android).
+- **Звонки**: LiveKit (аудио/видео), пуши FCM (Android). Вкладка «Звонки» —
+  пока заглушка (история звонков планируется).
 - **Настройки**: профиль (имя, телефон, аватар), тема (системная/светлая/
   тёмная), проверка обновлений.
 - **Обновления**: Android — постоянная ссылка `meshcall2.apk` по `update.json`;
@@ -41,10 +42,11 @@ tool/
   publish_android.sh        сборка APK и публикация update.json (Android)
   publish_desktop_ci.sh     публикация desktop-архивов из GitHub Release
   build_deb.sh              сборка .deb (Ubuntu/Debian)
-pb_migrations/              миграции PocketBase (правила доступа, поля)
 test/                       unit/widget-тесты
 .github/workflows/          CI: check (analyze+test) и сборка desktop + release
 ```
+
+Миграции и правила PocketBase живут на сервере (см. [DEPLOY.md](DEPLOY.md)).
 
 ## Быстрый старт
 
