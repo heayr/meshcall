@@ -1,12 +1,17 @@
 name: build-desktop
 
+# Триггер — push в ветку meshcall2 (workflow-файл берётся из пуша; на
+# default-ветке master его держать нельзя). Диспетчизация вручную с
+# не-default ветки не работает (GitHub регистрирует workflow только
+# с default-ветки), поэтому строим автоматически при изменениях кода.
 on:
-  workflow_dispatch:
-    inputs:
-      notes:
-        description: 'Заметки релиза (для update.json)'
-        required: false
-        default: 'Обновление Meshcall'
+  push:
+    branches: [meshcall2]
+    paths:
+      - 'lib/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - '.github/workflows/build_desktop.yml'
 
 jobs:
   windows:
