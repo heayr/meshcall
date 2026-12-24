@@ -84,6 +84,12 @@ jobs:
         with:
           name: meshcall2-linux
           path: meshcall2-linux.tar.gz
+      - name: .deb (системный установщик Ubuntu/Debian)
+        run: bash tool/build_deb.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: meshcall2-deb
+          path: build/meshcall2_*_amd64.deb
 
   release:
     needs: [linux, windows, macos]
@@ -99,6 +105,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: meshcall2-linux
+      - uses: actions/download-artifact@v4
+        with:
+          name: meshcall2-deb
       - name: version
         id: ver
         run: |
@@ -108,8 +117,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="desktop-v${{ steps.ver.outputs.v }}"
+          DEB=$(ls meshcall2_*_amd64.deb 2>/dev/null | head -1)
+          ASSETS="meshcall2-windows.zip meshcall2-macos.zip meshcall2-linux.tar.gz"
+          [ -n "$DEB" ] && ASSETS="$ASSETS $DEB"
           gh release delete "$TAG" --cleanup-tag -y 2>/dev/null || true
-          gh release create "$TAG" meshcall2-windows.zip meshcall2-macos.zip meshcall2-linux.tar.gz \
+          gh release create "$TAG" $ASSETS \
             --target meshcall2 \
             --title "Meshcall ${{ steps.ver.outputs.v }} — Windows/macOS/Linux" \
-            --notes "Автосборка десктопа. Windows: meshcall2-windows.zip, macOS: meshcall2-macos.zip, Linux: meshcall2-linux.tar.gz. Для in-app update версии должны совпадать с version.txt внутри архивов."
+            --notes "Автосборка десктопа. Windows: meshcall2-windows.zip, macOS: meshcall2-macos.zip, Linux: meshcall2-linux.tar.gz, Ubuntu/Debian: meshcall2_*_amd64.deb. Для in-app update версии должны совпадать с version.txt внутри архивов."
