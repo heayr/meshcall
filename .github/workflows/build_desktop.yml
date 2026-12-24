@@ -91,6 +91,7 @@ jobs:
           name: meshcall2-deb
           path: build/meshcall2_*_amd64.deb
 
+  # .deb добавляется в тот же release, что и архивы трёх ОС.
   release:
     needs: [linux, windows, macos]
     runs-on: ubuntu-latest
