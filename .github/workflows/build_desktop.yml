@@ -1,0 +1,52 @@
+name: build-desktop
+
+on:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: 'Заметки релиза (для update.json)'
+        required: false
+        default: 'Обновление Meshcall'
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: flutter pub get
+      - run: flutter build windows --release
+      - name: version.txt (версия рядом с exe для in-app update)
+        shell: bash
+        run: |
+          VER=$(sed -n 's/^version: \([0-9][0-9.]*\).*/\1/p' pubspec.yaml | head -1)
+          echo "$VER" > build/windows/x64/runner/Release/version.txt
+      - name: package
+        shell: pwsh
+        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath meshcall2-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: meshcall2-windows
+          path: meshcall2-windows.zip
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: flutter pub get
+      - run: flutter build macos --release
+      - name: package (version.txt внутри .app, zip через ditto)
+        run: |
+          VER=$(sed -n 's/^version: \([0-9][0-9.]*\).*/\1/p' pubspec.yaml | head -1)
+          APP=$(find build/macos -name "*.app" -type d | head -1)
+          echo "$VER" > "$APP/Contents/MacOS/version.txt"
+          ditto --keepParent "$APP" meshcall2-macos.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: meshcall2-macos
+          path: meshcall2-macos.zip

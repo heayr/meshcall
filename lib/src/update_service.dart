@@ -383,7 +383,7 @@ class UpdateService {
     }
 
     await Process.start(
-      '${app.path}/Contents/Meshcall/meshcall2',
+      '${app.path}/Contents/MacOS/meshcall2',
       const [],
       mode: ProcessStartMode.detached,
     );
