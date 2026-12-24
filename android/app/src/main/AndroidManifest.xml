@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Сеть: PocketBase + LiveKit. -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Мониторинг связи: авто-повтор недоставленных сообщений. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <!-- Звонки: камера/микрофон (livekit_client), маршрутизация звука. -->
     <uses-permission android:name="android.permission.CAMERA"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>

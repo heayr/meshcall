@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
@@ -222,6 +223,9 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
 
   UnsubscribeFunc? _unsubscribe;
 
+  /// Монитор связи: при возврате онлайна — авто-повтор недоставленных.
+  StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
+
   @override
   Future<MessagesState> build() async {
     // Возврат из фона — догружаем сообщения, пришедшие пока спали.
@@ -278,6 +282,7 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
       ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
 
     await _subscribe();
+    await _watchConnectivity();
     return MessagesState(messages: merged, hasMore: hasMore);
   }
 
@@ -346,7 +351,38 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(_resync());
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_resync());
+      unawaited(_retryFailed());
+    }
+  }
+
+  /// Слушаем связь: вернулась онлайн — автоматически повторяем все
+  /// недоставленные сообщения этого чата (крестик остаётся, если снова
+  /// не вышло).
+  Future<void> _watchConnectivity() async {
+    try {
+      _connectivitySub = Connectivity().onConnectivityChanged.listen((results) {
+        final online = results.any((r) => r != ConnectivityResult.none);
+        if (online) unawaited(_retryFailed());
+      });
+      ref.onDispose(() => _connectivitySub?.cancel());
+    } catch (_) {
+      // Монитор недоступен — работает ручной повтор по тапу.
+    }
+  }
+
+  /// Повторить все недоставленные сообщения чата (связь вернулась /
+  /// приложение resumed). Последовательно, через [_delivering] — без дублей.
+  Future<void> _retryFailed() async {
+    final current = state.value;
+    if (current == null) return;
+    final failed = current.messages
+        .where((m) => m.failed && m.isLocal && !_delivering.contains(m.id))
+        .toList();
+    for (final m in failed) {
+      await retry(m);
+    }
   }
 
   /// Вернулись из фона: забираем последнюю страницу с сервера и сливаем с

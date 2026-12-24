@@ -135,9 +135,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       }
     }
     try {
-      final dir = await getTemporaryDirectory();
+      // Постоянная директория: файл голосового переживает перезапуск —
+      // недоставленное сообщение можно повторить и после рестарта.
+      final docs = await getApplicationDocumentsDirectory();
+      final voiceDir = Directory('${docs.path}${Platform.pathSeparator}voice');
+      if (!await voiceDir.exists()) {
+        await voiceDir.create(recursive: true);
+      }
       final name = 'voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
-      final path = '${dir.path}${Platform.pathSeparator}$name';
+      final path = '${voiceDir.path}${Platform.pathSeparator}$name';
       await _recorder.start(
         const RecordConfig(
           encoder: AudioEncoder.aacLc,
