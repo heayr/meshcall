@@ -210,6 +210,13 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
   final String chatId;
   static const int _pageSize = 50;
 
+  /// Сколько ждём сервер при отправке; по истечении — крестик недоставки.
+  static const Duration _sendTimeout = Duration(seconds: 20);
+
+  /// Id сообщений, которые сейчас отправляются/повторяются (защита от
+  /// повторного тапа по крестику и дублей).
+  final Set<String> _delivering = {};
+
   PocketBase get _pb => ref.read(pocketBaseProvider);
   AppDatabase get _db => ref.read(appDatabaseProvider);
 
@@ -261,8 +268,17 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
       rethrow;
     }
 
+    // К кэшу прилипают локальные недоставленные сообщения (крестик
+    // переживает перезапуск): серверный список их не содержит.
+    final serverIds = {for (final m in messages) m.id};
+    final locals = cachedAll.where(
+      (m) => m.isLocal && !serverIds.contains(m.id),
+    );
+    final merged = [...messages, ...locals]
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+
     await _subscribe();
-    return MessagesState(messages: messages, hasMore: hasMore);
+    return MessagesState(messages: merged, hasMore: hasMore);
   }
 
   /// Догрузка предыдущей страницы (более старых сообщений) при прокрутке.
@@ -392,13 +408,20 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
           markRead(messageId: message.id);
         } else {
           // Эхо своего сообщения: убираем локальную копию (если она ещё в
-          // списке), чтобы не было дубля.
-          next.removeWhere(
-            (m) =>
-                m.isLocal &&
-                m.text == message.text &&
-                m.voiceSec == message.voiceSec,
-          );
+          // списке), чтобы не было дубля. Кэш локальной копии тоже чистим.
+          final locals =
+              next
+                  .where(
+                    (m) =>
+                        m.isLocal &&
+                        m.text == message.text &&
+                        m.voiceSec == message.voiceSec,
+                  )
+                  .toList();
+          next.removeWhere((m) => locals.contains(m));
+          for (final m in locals) {
+            _db.deleteMessage(m.id);
+          }
         }
         if (!next.any((m) => m.id == message.id)) next.add(message);
       case 'update':
@@ -440,6 +463,8 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
       server,
     ]..sort((a, b) => a.createdAt.compareTo(b.createdAt));
     _setMessages(next);
+    // Локальная копия больше не нужна: серверное сообщение уже в кэше.
+    _db.deleteMessage(localId);
   }
 
   void _updateLocal(String id, Message Function(Message) update) {
@@ -462,6 +487,13 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
     await _deliverText(local);
   }
 
+  /// Пометить локальное сообщение недоставленным и сохранить в кэш
+  /// (крестик переживёт перезапуск приложения).
+  void _markFailed(Message local) {
+    _updateLocal(local.id, (m) => m.copyWith(failed: true));
+    _db.saveMessages([local.copyWith(failed: true)]);
+  }
+
   Future<void> _deliverText(Message local) async {
     try {
       final record = await _pb
@@ -473,13 +505,14 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
               'author': _pb.authStore.record?.id ?? '',
               'text': local.text,
             },
-          );
+          )
+          .timeout(_sendTimeout);
       final message = Message.fromRecord(record);
       _db.saveMessages([message]);
       _replaceLocal(local.id, message);
       await _touchChatPreview(local.text);
     } catch (_) {
-      _updateLocal(local.id, (m) => m.copyWith(failed: true));
+      _markFailed(local);
     }
   }
 
@@ -521,7 +554,8 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
               'voice_sec': local.voiceSec,
             },
             files: [http.MultipartFile.fromBytes('voice', bytes, filename: name)],
-          );
+          )
+          .timeout(_sendTimeout);
       final message = Message.fromRecord(record);
       _db.saveMessages([message]);
       _replaceLocal(local.id, message);
@@ -534,20 +568,27 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
       }
       await _touchChatPreview('Голосовое сообщение');
     } catch (_) {
-      // Файл оставляем — понадобится для повтора отправки.
-      _updateLocal(local.id, (m) => m.copyWith(failed: true));
+      // Файл оставляем (localPath в кэше) — понадобится для повтора.
+      _markFailed(local);
     }
   }
 
   /// Повторить отправку недоставленного сообщения (тап по крестику).
+  /// Пока идёт попытка — повторные тапы игнорируются (без дублей).
   Future<void> retry(Message message) async {
     if (!message.failed || !message.isLocal) return;
-    _updateLocal(message.id, (m) => m.copyWith(failed: false));
-    final updated = message.copyWith(failed: false);
-    if (updated.isVoice) {
-      await _deliverVoice(updated);
-    } else {
-      await _deliverText(updated);
+    if (_delivering.contains(message.id)) return;
+    _delivering.add(message.id);
+    try {
+      _updateLocal(message.id, (m) => m.copyWith(failed: false));
+      final updated = message.copyWith(failed: false);
+      if (updated.isVoice) {
+        await _deliverVoice(updated);
+      } else {
+        await _deliverText(updated);
+      }
+    } finally {
+      _delivering.remove(message.id);
     }
   }
 

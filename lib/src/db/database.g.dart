@@ -517,6 +517,31 @@ class $CachedMessagesTable extends CachedMessages
     requiredDuringInsert: false,
     defaultValue: const Constant(0),
   );
+  static const VerificationMeta _failedMeta = const VerificationMeta('failed');
+  @override
+  late final GeneratedColumn<bool> failed = GeneratedColumn<bool>(
+    'failed',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("failed" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _localPathMeta = const VerificationMeta(
+    'localPath',
+  );
+  @override
+  late final GeneratedColumn<String> localPath = GeneratedColumn<String>(
+    'local_path',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -527,6 +552,8 @@ class $CachedMessagesTable extends CachedMessages
     read,
     voiceFile,
     voiceSec,
+    failed,
+    localPath,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -598,6 +625,18 @@ class $CachedMessagesTable extends CachedMessages
         voiceSec.isAcceptableOrUnknown(data['voice_sec']!, _voiceSecMeta),
       );
     }
+    if (data.containsKey('failed')) {
+      context.handle(
+        _failedMeta,
+        failed.isAcceptableOrUnknown(data['failed']!, _failedMeta),
+      );
+    }
+    if (data.containsKey('local_path')) {
+      context.handle(
+        _localPathMeta,
+        localPath.isAcceptableOrUnknown(data['local_path']!, _localPathMeta),
+      );
+    }
     return context;
   }
 
@@ -639,6 +678,14 @@ class $CachedMessagesTable extends CachedMessages
         DriftSqlType.int,
         data['${effectivePrefix}voice_sec'],
       )!,
+      failed: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}failed'],
+      )!,
+      localPath: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}local_path'],
+      )!,
     );
   }
 
@@ -665,6 +712,12 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
 
   /// Длительность голосового в секундах; DEFAULT 0.
   final int voiceSec;
+
+  /// Не доставлено на сервер — кэшируем, чтобы крестик пережил перезапуск.
+  final bool failed;
+
+  /// Локальный файл голосового (нужен для повтора недоставленного).
+  final String localPath;
   const CachedMessage({
     required this.id,
     required this.chatId,
@@ -674,6 +727,8 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
     required this.read,
     required this.voiceFile,
     required this.voiceSec,
+    required this.failed,
+    required this.localPath,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -686,6 +741,8 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
     map['read'] = Variable<bool>(read);
     map['voice_file'] = Variable<String>(voiceFile);
     map['voice_sec'] = Variable<int>(voiceSec);
+    map['failed'] = Variable<bool>(failed);
+    map['local_path'] = Variable<String>(localPath);
     return map;
   }
 
@@ -699,6 +756,8 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
       read: Value(read),
       voiceFile: Value(voiceFile),
       voiceSec: Value(voiceSec),
+      failed: Value(failed),
+      localPath: Value(localPath),
     );
   }
 
@@ -716,6 +775,8 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
       read: serializer.fromJson<bool>(json['read']),
       voiceFile: serializer.fromJson<String>(json['voiceFile']),
       voiceSec: serializer.fromJson<int>(json['voiceSec']),
+      failed: serializer.fromJson<bool>(json['failed']),
+      localPath: serializer.fromJson<String>(json['localPath']),
     );
   }
   @override
@@ -730,6 +791,8 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
       'read': serializer.toJson<bool>(read),
       'voiceFile': serializer.toJson<String>(voiceFile),
       'voiceSec': serializer.toJson<int>(voiceSec),
+      'failed': serializer.toJson<bool>(failed),
+      'localPath': serializer.toJson<String>(localPath),
     };
   }
 
@@ -742,6 +805,8 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
     bool? read,
     String? voiceFile,
     int? voiceSec,
+    bool? failed,
+    String? localPath,
   }) => CachedMessage(
     id: id ?? this.id,
     chatId: chatId ?? this.chatId,
@@ -751,6 +816,8 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
     read: read ?? this.read,
     voiceFile: voiceFile ?? this.voiceFile,
     voiceSec: voiceSec ?? this.voiceSec,
+    failed: failed ?? this.failed,
+    localPath: localPath ?? this.localPath,
   );
   CachedMessage copyWithCompanion(CachedMessagesCompanion data) {
     return CachedMessage(
@@ -764,6 +831,8 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
       read: data.read.present ? data.read.value : this.read,
       voiceFile: data.voiceFile.present ? data.voiceFile.value : this.voiceFile,
       voiceSec: data.voiceSec.present ? data.voiceSec.value : this.voiceSec,
+      failed: data.failed.present ? data.failed.value : this.failed,
+      localPath: data.localPath.present ? data.localPath.value : this.localPath,
     );
   }
 
@@ -777,7 +846,9 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
           ..write('createdAt: $createdAt, ')
           ..write('read: $read, ')
           ..write('voiceFile: $voiceFile, ')
-          ..write('voiceSec: $voiceSec')
+          ..write('voiceSec: $voiceSec, ')
+          ..write('failed: $failed, ')
+          ..write('localPath: $localPath')
           ..write(')'))
         .toString();
   }
@@ -792,6 +863,8 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
     read,
     voiceFile,
     voiceSec,
+    failed,
+    localPath,
   );
   @override
   bool operator ==(Object other) =>
@@ -804,7 +877,9 @@ class CachedMessage extends DataClass implements Insertable<CachedMessage> {
           other.createdAt == this.createdAt &&
           other.read == this.read &&
           other.voiceFile == this.voiceFile &&
-          other.voiceSec == this.voiceSec);
+          other.voiceSec == this.voiceSec &&
+          other.failed == this.failed &&
+          other.localPath == this.localPath);
 }
 
 class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
@@ -816,6 +891,8 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
   final Value<bool> read;
   final Value<String> voiceFile;
   final Value<int> voiceSec;
+  final Value<bool> failed;
+  final Value<String> localPath;
   final Value<int> rowid;
   const CachedMessagesCompanion({
     this.id = const Value.absent(),
@@ -826,6 +903,8 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
     this.read = const Value.absent(),
     this.voiceFile = const Value.absent(),
     this.voiceSec = const Value.absent(),
+    this.failed = const Value.absent(),
+    this.localPath = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   CachedMessagesCompanion.insert({
@@ -837,6 +916,8 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
     this.read = const Value.absent(),
     this.voiceFile = const Value.absent(),
     this.voiceSec = const Value.absent(),
+    this.failed = const Value.absent(),
+    this.localPath = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id),
        chatId = Value(chatId),
@@ -852,6 +933,8 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
     Expression<bool>? read,
     Expression<String>? voiceFile,
     Expression<int>? voiceSec,
+    Expression<bool>? failed,
+    Expression<String>? localPath,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -863,6 +946,8 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
       if (read != null) 'read': read,
       if (voiceFile != null) 'voice_file': voiceFile,
       if (voiceSec != null) 'voice_sec': voiceSec,
+      if (failed != null) 'failed': failed,
+      if (localPath != null) 'local_path': localPath,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -876,6 +961,8 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
     Value<bool>? read,
     Value<String>? voiceFile,
     Value<int>? voiceSec,
+    Value<bool>? failed,
+    Value<String>? localPath,
     Value<int>? rowid,
   }) {
     return CachedMessagesCompanion(
@@ -887,6 +974,8 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
       read: read ?? this.read,
       voiceFile: voiceFile ?? this.voiceFile,
       voiceSec: voiceSec ?? this.voiceSec,
+      failed: failed ?? this.failed,
+      localPath: localPath ?? this.localPath,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -918,6 +1007,12 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
     if (voiceSec.present) {
       map['voice_sec'] = Variable<int>(voiceSec.value);
     }
+    if (failed.present) {
+      map['failed'] = Variable<bool>(failed.value);
+    }
+    if (localPath.present) {
+      map['local_path'] = Variable<String>(localPath.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -935,6 +1030,8 @@ class CachedMessagesCompanion extends UpdateCompanion<CachedMessage> {
           ..write('read: $read, ')
           ..write('voiceFile: $voiceFile, ')
           ..write('voiceSec: $voiceSec, ')
+          ..write('failed: $failed, ')
+          ..write('localPath: $localPath, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -1553,6 +1650,8 @@ typedef $$CachedMessagesTableCreateCompanionBuilder =
       Value<bool> read,
       Value<String> voiceFile,
       Value<int> voiceSec,
+      Value<bool> failed,
+      Value<String> localPath,
       Value<int> rowid,
     });
 typedef $$CachedMessagesTableUpdateCompanionBuilder =
@@ -1565,6 +1664,8 @@ typedef $$CachedMessagesTableUpdateCompanionBuilder =
       Value<bool> read,
       Value<String> voiceFile,
       Value<int> voiceSec,
+      Value<bool> failed,
+      Value<String> localPath,
       Value<int> rowid,
     });
 
@@ -1614,6 +1715,16 @@ class $$CachedMessagesTableFilterComposer
 
   ColumnFilters<int> get voiceSec => $composableBuilder(
     column: $table.voiceSec,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get failed => $composableBuilder(
+    column: $table.failed,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get localPath => $composableBuilder(
+    column: $table.localPath,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -1666,6 +1777,16 @@ class $$CachedMessagesTableOrderingComposer
     column: $table.voiceSec,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<bool> get failed => $composableBuilder(
+    column: $table.failed,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get localPath => $composableBuilder(
+    column: $table.localPath,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$CachedMessagesTableAnnotationComposer
@@ -1702,6 +1823,12 @@ class $$CachedMessagesTableAnnotationComposer
 
   GeneratedColumn<int> get voiceSec =>
       $composableBuilder(column: $table.voiceSec, builder: (column) => column);
+
+  GeneratedColumn<bool> get failed =>
+      $composableBuilder(column: $table.failed, builder: (column) => column);
+
+  GeneratedColumn<String> get localPath =>
+      $composableBuilder(column: $table.localPath, builder: (column) => column);
 }
 
 class $$CachedMessagesTableTableManager
@@ -1745,6 +1872,8 @@ class $$CachedMessagesTableTableManager
                 Value<bool> read = const Value.absent(),
                 Value<String> voiceFile = const Value.absent(),
                 Value<int> voiceSec = const Value.absent(),
+                Value<bool> failed = const Value.absent(),
+                Value<String> localPath = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => CachedMessagesCompanion(
                 id: id,
@@ -1755,6 +1884,8 @@ class $$CachedMessagesTableTableManager
                 read: read,
                 voiceFile: voiceFile,
                 voiceSec: voiceSec,
+                failed: failed,
+                localPath: localPath,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -1767,6 +1898,8 @@ class $$CachedMessagesTableTableManager
                 Value<bool> read = const Value.absent(),
                 Value<String> voiceFile = const Value.absent(),
                 Value<int> voiceSec = const Value.absent(),
+                Value<bool> failed = const Value.absent(),
+                Value<String> localPath = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => CachedMessagesCompanion.insert(
                 id: id,
@@ -1777,6 +1910,8 @@ class $$CachedMessagesTableTableManager
                 read: read,
                 voiceFile: voiceFile,
                 voiceSec: voiceSec,
+                failed: failed,
+                localPath: localPath,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0

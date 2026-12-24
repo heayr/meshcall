@@ -40,6 +40,12 @@ class CachedMessages extends Table {
   /// Длительность голосового в секундах; DEFAULT 0.
   IntColumn get voiceSec => integer().withDefault(const Constant(0))();
 
+  /// Не доставлено на сервер — кэшируем, чтобы крестик пережил перезапуск.
+  BoolColumn get failed => boolean().withDefault(const Constant(false))();
+
+  /// Локальный файл голосового (нужен для повтора недоставленного).
+  TextColumn get localPath => text().withDefault(const Constant(''))();
+
   @override
   Set<Column> get primaryKey => {id};
 }
@@ -66,7 +72,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'meshcall'));
 
   @override
-  int get schemaVersion => 7;
+  int get schemaVersion => 8;
 
   /// v3: самовосстанавливающая миграция — гарантируем колонку `read`.
   ///
@@ -83,6 +89,7 @@ class AppDatabase extends _$AppDatabase {
       await _ensurePhoneColumn(m);
       await _ensureVoiceColumns(m);
       await _ensureUsernameColumn(m);
+      await _ensureFailedColumns(m);
     },
   );
 
@@ -220,6 +227,37 @@ class AppDatabase extends _$AppDatabase {
     }
   }
 
+  /// v8: самовосстанавливающая миграция — колонки `failed`/`localPath`
+  /// в кэше сообщений (недоставленные сообщения переживают перезапуск).
+  Future<void> _ensureFailedColumns(Migrator m) async {
+    final t = cachedMessages;
+    Set<String> existing = {};
+    try {
+      final rows = await m.database
+          .customSelect('PRAGMA table_info(cached_messages)')
+          .get();
+      existing = {for (final row in rows) row.data['name'] as String};
+    } catch (_) {
+      // Если проверка не сработала — падаем ниже в ALTER:
+      // ошибка «duplicate column» будет проглочена.
+    }
+
+    if (!existing.contains('failed')) {
+      try {
+        await m.addColumn(t, t.failed);
+      } catch (e) {
+        if (!e.toString().contains('duplicate column')) rethrow;
+      }
+    }
+    if (!existing.contains('localPath')) {
+      try {
+        await m.addColumn(t, t.localPath);
+      } catch (e) {
+        if (!e.toString().contains('duplicate column')) rethrow;
+      }
+    }
+  }
+
   // --- Чаты ---------------------------------------------------------------
 
   Future<List<Chat>> chats() async {
@@ -278,6 +316,8 @@ class AppDatabase extends _$AppDatabase {
           read: r.read,
           voiceFile: r.voiceFile,
           voiceSec: r.voiceSec,
+          failed: r.failed,
+          localPath: r.localPath,
         ),
     ];
   }
@@ -294,6 +334,8 @@ class AppDatabase extends _$AppDatabase {
           read: Value(m.read),
           voiceFile: Value(m.voiceFile),
           voiceSec: Value(m.voiceSec),
+          failed: Value(m.failed),
+          localPath: Value(m.localPath),
         );
         b.insert(cachedMessages, row, onConflict: DoUpdate((_) => row));
       }
