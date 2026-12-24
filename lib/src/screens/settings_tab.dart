@@ -110,8 +110,9 @@ class SettingsTab extends ConsumerWidget {
                           },
                         ),
                       ),
-                      // In-app обновления — только Android (APK с сервера + системный установщик).
-                      if (Platform.isAndroid) ...[
+                      // In-app обновления — Android (APK + системный установщик)
+                      // и desktop (архив + замена файлов + перезапуск).
+                      if (updateSupported) ...[
                         const Divider(height: 1, indent: 16, endIndent: 16),
                         const _UpdateTile(),
                       ],
@@ -402,8 +403,8 @@ class _EditProfileSheetState extends ConsumerState<_EditProfileSheet> {
   }
 }
 
-/// Тайл «Проверить обновления» (только Android):
-/// проверка → диалог «Новая версия» → скачивание с прогрессом → системный установщик.
+/// Тайл «Проверить обновления» (Android + desktop):
+/// проверка → диалог «Новая версия» → скачивание с прогрессом → установка.
 class _UpdateTile extends StatefulWidget {
   const _UpdateTile();
 

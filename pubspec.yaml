@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.0.11+15
+version: 1.0.12+16
 
 environment:
   sdk: ^3.14.4
@@ -51,6 +51,9 @@ dependencies:
   record: ^7.2.0
   audioplayers: ^6.8.1
   http: ^1.7.0
+
+  # Распаковка zip-обновлений на Windows (desktop in-app update).
+  archive: ^4.0.0
 
   # Выбор изображений (аватар, сторис). На desktop Linux не поддерживается —
   # вызовы обёрнуты в try/catch и показывают вежливое сообщение.

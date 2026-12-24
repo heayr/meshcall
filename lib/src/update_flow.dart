@@ -4,8 +4,9 @@ import 'package:material_ui/material_ui.dart';
 
 import 'update_service.dart';
 
-/// Общий поток in-app обновления (Android): проверка → диалог «Новая версия»
-/// → скачивание с прогрессом → системный установщик.
+/// Общий поток in-app обновления (Android и desktop): проверка → диалог
+/// «Новая версия» → скачивание с прогрессом → установка (на Android —
+/// системный установщик APK, на desktop — замена файлов и перезапуск).
 /// Используется и из настроек, и с экрана входа (где пользователь не может
 /// добраться до настроек без входа).
 ///
@@ -36,14 +37,19 @@ Future<bool> checkAndUpdate(BuildContext context) async {
   }
 }
 
-/// Автопроверка при открытии экрана (только Android). Тихая: если обновление
+/// Обновления поддерживаются на Android и desktop (Linux/Windows/macOS).
+/// На iOS обновления только через App Store / TestFlight — там нет смысла.
+bool get updateSupported =>
+    Platform.isAndroid || Platform.isLinux || Platform.isWindows || Platform.isMacOS;
+
+/// Автопроверка при открытии экрана (Android и desktop). Тихая: если обновление
 /// доступно — показывает диалог, иначе ничего не делает; ошибки глотает,
 /// чтобы не мешать входу/регистрации. Показывает диалог не чаще раза за
 /// запуск приложения (после «Не сейчас» не навязывает).
 bool _autoPromptShown = false;
 
 Future<void> maybeAutoUpdate(BuildContext context) async {
-  if (!Platform.isAndroid || _autoPromptShown) return;
+  if (!updateSupported || _autoPromptShown) return;
   try {
     final update = await UpdateService.check();
     if (update == null || !context.mounted) return;
@@ -114,8 +120,21 @@ Future<void> _downloadAndInstall(BuildContext context, AppUpdate update) async {
   );
 
   try {
+    final url = update.downloadUrl();
+    if (url == null) {
+      if (context.mounted) Navigator.of(context).pop();
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Для вашей платформы нет обновления на сервере'),
+          ),
+        );
+      }
+      await dialog;
+      return;
+    }
     final file = await UpdateService.download(
-      update,
+      url,
       onProgress: (p, d, t) {
         progress = p;
         downloaded = d;

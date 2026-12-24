@@ -1,35 +1,92 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive_io.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import 'pb.dart';
 
+/// Релиз для одной платформы в секции `platforms` манифеста update.json.
+class PlatformRelease {
+  const PlatformRelease({required this.versionName, required this.url});
+
+  final String versionName;
+  final String url;
+}
+
 /// Манифест обновления на сервере: `update.json` в `pb_public` PocketBase.
+///
+/// Поля верхнего уровня (versionCode/versionName/url/notes) — для Android;
+/// старые Android-клиенты игнорируют неизвестное поле `platforms`.
+/// `platforms` — записи для desktop: {"linux": {...}, "windows": {...},
+/// "macos": {...}} с versionName и url архива.
 class AppUpdate {
   const AppUpdate({
     required this.versionCode,
     required this.versionName,
     required this.url,
     required this.notes,
+    this.platforms = const {},
   });
 
   final int versionCode;
   final String versionName;
   final String url;
   final String notes;
+  final Map<String, PlatformRelease> platforms;
 
-  factory AppUpdate.fromJson(Map<String, dynamic> json) => AppUpdate(
-        versionCode: (json['versionCode'] as num?)?.toInt() ?? 0,
-        versionName: (json['versionName'] ?? '').toString(),
-        url: (json['url'] ?? '').toString(),
-        notes: (json['notes'] ?? '').toString(),
-      );
+  factory AppUpdate.fromJson(Map<String, dynamic> json) {
+    final platforms = <String, PlatformRelease>{};
+    final raw = json['platforms'];
+    if (raw is Map) {
+      for (final entry in raw.entries) {
+        if (entry.value is Map) {
+          final m = entry.value as Map;
+          platforms[entry.key.toString()] = PlatformRelease(
+            versionName: (m['versionName'] ?? '').toString(),
+            url: (m['url'] ?? '').toString(),
+          );
+        }
+      }
+    }
+    return AppUpdate(
+      versionCode: (json['versionCode'] as num?)?.toInt() ?? 0,
+      versionName: (json['versionName'] ?? '').toString(),
+      url: (json['url'] ?? '').toString(),
+      notes: (json['notes'] ?? '').toString(),
+      platforms: platforms,
+    );
+  }
+
+  /// URL для скачивания обновления текущей платформы:
+  /// Android → url (APK), desktop → url архива из platforms, иначе null.
+  String? downloadUrl() {
+    if (Platform.isAndroid) return url.isEmpty ? null : url;
+    return desktopRelease()?.url;
+  }
+
+  /// Релиз для текущей desktop-платформы или null, если его нет.
+  PlatformRelease? desktopRelease() {
+    final key = Platform.isLinux
+        ? 'linux'
+        : Platform.isWindows
+            ? 'windows'
+            : Platform.isMacOS
+                ? 'macos'
+                : null;
+    if (key == null) return null;
+    final release = platforms[key];
+    if (release == null || release.url.isEmpty) return null;
+    return release;
+  }
 }
 
-/// Установленная версия (Android — из PackageInfo, прочие платформы — 0/dev).
+/// Установленная версия.
+/// - Android: из PackageInfo (versionCode/versionName)
+/// - Desktop (Linux/Windows/macOS): из файла `version.txt` рядом с бинарником
+///   (создаётся при сборке), иначе "dev".
 class InstalledVersion {
   const InstalledVersion({
     required this.versionCode,
@@ -40,30 +97,44 @@ class InstalledVersion {
   final String versionName;
 }
 
-/// In-app обновления (Android, без Google Play):
-/// 1. GET `$kPocketBaseUrl/update.json` — сравнение versionCode с установленным;
-/// 2. скачивание APK в кэш (с прогрессом);
-/// 3. передача системному установщику через MethodChannel (FileProvider URI).
+/// In-app обновления:
+/// - Android: APK с сервера + системный установщик (MethodChannel)
+/// - Desktop (Linux/Windows/macOS): архив с сервера + замена файлов
+///   рядом с бинарником + перезапуск
+/// - iOS: вне скоупа (App Store / TestFlight)
 class UpdateService {
   static const _channel = MethodChannel('meshcall/update');
 
-  static Future<InstalledVersion> installed() async {
-    if (!Platform.isAndroid) {
-      return const InstalledVersion(versionCode: 0, versionName: 'dev');
-    }
+  /// Версия для desktop: из файла `version.txt` рядом с бинарником.
+  static String _desktopVersion() {
     try {
-      final map =
-          await _channel.invokeMethod<Map<dynamic, dynamic>>('getVersion');
-      if (map == null) {
+      final dir = File(Platform.resolvedExecutable).parent;
+      final versionFile = File('${dir.path}/version.txt');
+      if (versionFile.existsSync()) {
+        return versionFile.readAsStringSync().trim();
+      }
+    } catch (_) {}
+    return 'dev';
+  }
+
+  static Future<InstalledVersion> installed() async {
+    if (Platform.isAndroid) {
+      try {
+        final map =
+            await _channel.invokeMethod<Map<dynamic, dynamic>>('getVersion');
+        if (map == null) {
+          return const InstalledVersion(versionCode: 0, versionName: '?');
+        }
+        return InstalledVersion(
+          versionCode: (map['versionCode'] as num?)?.toInt() ?? 0,
+          versionName: (map['versionName'] ?? '?').toString(),
+        );
+      } on PlatformException {
         return const InstalledVersion(versionCode: 0, versionName: '?');
       }
-      return InstalledVersion(
-        versionCode: (map['versionCode'] as num?)?.toInt() ?? 0,
-        versionName: (map['versionName'] ?? '?').toString(),
-      );
-    } on PlatformException {
-      return const InstalledVersion(versionCode: 0, versionName: '?');
     }
+    // Desktop: versionCode=0, versionName из файла или "dev".
+    return InstalledVersion(versionCode: 0, versionName: _desktopVersion());
   }
 
   /// null — уже последняя версия, иначе — доступное обновление.
@@ -81,15 +152,45 @@ class UpdateService {
       throw StateError('update.json: неверный формат');
     }
     final update = AppUpdate.fromJson(json);
-    if (update.versionCode <= current.versionCode || update.url.isEmpty) {
+
+    if (Platform.isAndroid) {
+      if (update.versionCode <= current.versionCode || update.url.isEmpty) {
+        return null;
+      }
+      return update;
+    }
+    if (Platform.isIOS) {
+      // iPhone: обновления только через App Store / TestFlight.
+      return null;
+    }
+
+    final release = update.desktopRelease();
+    if (release == null) return null;
+    // Dev-сборка (без version.txt) — всегда «есть обновление».
+    if (current.versionName == 'dev') return update;
+    if (_compareVersions(release.versionName, current.versionName) <= 0) {
       return null;
     }
     return update;
   }
 
-  /// Скачивание APK в кэш; onProgress — 0..1, байт, всего (-1 если неизвестно).
+  /// Сравнение semver-подобных строк «1.2.3»: числовая посимвольная.
+  /// При равных частях короче = старше. Нечитаемые части = 0.
+  static int _compareVersions(String a, String b) {
+    final pa = a.split('.').map((p) => int.tryParse(p.trim()) ?? 0).toList();
+    final pb = b.split('.').map((p) => int.tryParse(p.trim()) ?? 0).toList();
+    for (var i = 0; i < 3; i++) {
+      final va = i < pa.length ? pa[i] : 0;
+      final vb = i < pb.length ? pb[i] : 0;
+      if (va != vb) return va - vb;
+    }
+    return 0;
+  }
+
+  /// Скачивание файла обновления в кэш; onProgress — 0..1, байт, всего
+  /// (-1 если неизвестно). Имя файла берётся из url.
   static Future<File> download(
-    AppUpdate update, {
+    String url, {
     void Function(double progress, int downloaded, int total)? onProgress,
   }) async {
     final dir = await getTemporaryDirectory();
@@ -97,15 +198,18 @@ class UpdateService {
     if (!updatesDir.existsSync()) {
       updatesDir.createSync(recursive: true);
     }
-    final file = File('${updatesDir.path}/meshcall2-${update.versionCode}.apk');
+    final name = Uri.parse(url).pathSegments.last;
+    final file = File(
+      '${updatesDir.path}/${name.isEmpty ? 'meshcall2-update' : name}',
+    );
 
     final client = http.Client();
     try {
       final resp = await client
-          .send(http.Request('GET', Uri.parse(update.url)))
+          .send(http.Request('GET', Uri.parse(url)))
           .timeout(const Duration(seconds: 30));
       if (resp.statusCode != 200) {
-        throw StateError('APK: HTTP ${resp.statusCode}');
+        throw StateError('HTTP ${resp.statusCode}');
       }
       final total = resp.contentLength ?? -1;
       var downloaded = 0;
@@ -114,7 +218,11 @@ class UpdateService {
         await for (final chunk in resp.stream) {
           sink.add(chunk);
           downloaded += chunk.length;
-          onProgress?.call(total > 0 ? downloaded / total : 0, downloaded, total);
+          onProgress?.call(
+            total > 0 ? downloaded / total : 0,
+            downloaded,
+            total,
+          );
         }
       } finally {
         await sink.close();
@@ -125,9 +233,160 @@ class UpdateService {
     }
   }
 
-  /// Передача APK системному установщику (только Android).
-  static Future<void> install(File apk) async {
-    if (!Platform.isAndroid) return;
-    await _channel.invokeMethod<bool>('installApk', {'path': apk.path});
+  /// Установка: Android — системный установщик; desktop — замена файлов
+  /// и перезапуск (процесс завершается сам).
+  static Future<void> install(File archive) async {
+    if (Platform.isAndroid) {
+      await _channel.invokeMethod<bool>('installApk', {'path': archive.path});
+      return;
+    }
+    if (Platform.isWindows) {
+      await _installWindows(archive);
+    } else if (Platform.isMacOS) {
+      await _installMacOS(archive);
+    } else if (Platform.isLinux) {
+      await _installLinux(archive);
+    }
+  }
+
+  static Future<Directory> _stagingDir(String tag) async {
+    final dir = await getTemporaryDirectory();
+    final staging = Directory(
+      '${dir.path}/updates/staging-$tag-${DateTime.now().millisecondsSinceEpoch}',
+    );
+    if (staging.existsSync()) {
+      staging.deleteSync(recursive: true);
+    }
+    staging.createSync(recursive: true);
+    return staging;
+  }
+
+  /// Linux: tar.gz архив с содержимым bundle. Заменяем файлы рядом с
+  /// бинарником (запущенный exe/.so нельзя перезаписать на месте — сначала
+  /// удаляем (unlink разрешён), потом копируем новый), перезапускаем.
+  static Future<void> _installLinux(File archive) async {
+    final exe = Platform.resolvedExecutable;
+    final installDir = File(exe).parent;
+    final staging = await _stagingDir('linux');
+
+    final res = await Process.run(
+      'tar',
+      ['-xzf', archive.path, '-C', staging.path],
+    );
+    if (res.exitCode != 0) {
+      throw StateError('Не удалось распаковать обновление: ${res.stderr}');
+    }
+
+    await for (final entity in Directory(staging.path).list(recursive: true)) {
+      if (entity is! File) continue;
+      final rel = entity.path.substring(staging.path.length + 1);
+      final target = File('${installDir.path}/$rel');
+      if (target.existsSync()) {
+        await target.delete();
+      }
+      await target.parent.create(recursive: true);
+      await entity.copy(target.path);
+      // Copy не переносит права — восстанавливаем (бинарник должен быть +x).
+      final mode = await Process.run('stat', ['-c', '%a', entity.path]);
+      if (mode.exitCode == 0) {
+        await Process.run('chmod', [(mode.stdout as String).trim(), target.path]);
+      }
+    }
+
+    // Новый процесс переживает выход старого (detached).
+    await Process.start(exe, const [], mode: ProcessStartMode.detached);
+    exit(0);
+  }
+
+  /// Windows: zip архив с содержимым папки Release. Запущенный exe нельзя
+  /// перезаписать — вспомогательный PowerShell-скрипт дожидаётся выхода
+  /// процесса, копирует файлы и запускает новое приложение.
+  static Future<void> _installWindows(File archive) async {
+    final exe = Platform.resolvedExecutable;
+    final installDir = File(exe).parent.path;
+    final staging = await _stagingDir('windows');
+
+    final bytes = await File(archive.path).readAsBytes();
+    final zip = ZipDecoder().decodeBytes(bytes);
+    extractArchiveToDisk(zip, staging.path);
+
+    String psQuote(String s) => s.replaceAll("'", "''");
+    final script = File(
+      '${Directory.systemTemp.path}/meshcall2-update-$pid.ps1',
+    );
+    await script.writeAsString(
+      '\$ErrorActionPreference = "Stop"\n'
+      'Wait-Process -Id $pid -ErrorAction SilentlyContinue\n'
+      'Start-Sleep -Milliseconds 500\n'
+      "Copy-Item -Path '${psQuote(staging.path)}\\*' "
+      "-Destination '${psQuote(installDir)}' -Recurse -Force\n"
+      "Remove-Item -Path '${psQuote(staging.path)}' -Recurse -Force\n"
+      "Remove-Item -Path '${psQuote(script.path)}' -Force\n"
+      "Start-Process -FilePath '${psQuote(exe)}'\n",
+    );
+
+    await Process.start(
+      'powershell',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script.path],
+      mode: ProcessStartMode.detached,
+    );
+    exit(0);
+  }
+
+  /// macOS: zip с .app (создан ditto --keepParent). Стараый .app
+  /// переименовываем (_rename_ запущенного разрешён), распаковываем новый
+  /// через системный ditto (сохраняет симлинки/права), запускаем, выходим.
+  static Future<void> _installMacOS(File archive) async {
+    final exe = Platform.resolvedExecutable;
+    // .../meshcall2.app/Contents/Meshcall/meshcall2 → ищем .app выше.
+    var dir = Directory(File(exe).parent.path);
+    Directory? app;
+    while (true) {
+      if (dir.path.split(Platform.pathSeparator).last.endsWith('.app')) {
+        app = dir;
+        break;
+      }
+      final parent = dir.parent;
+      if (parent.path == dir.path) {
+        throw StateError('Приложение запущено не внутри .app');
+      }
+      dir = parent;
+    }
+
+    final staging = await _stagingDir('macos');
+    final res = await Process.run(
+      'ditto',
+      ['-x', '-k', archive.path, staging.path],
+    );
+    if (res.exitCode != 0) {
+      throw StateError('Не удалось распаковать обновление: ${res.stderr}');
+    }
+    final newApp = Directory('${staging.path}/meshcall2.app');
+    if (!newApp.existsSync()) {
+      throw StateError('В архиве обновления нет meshcall2.app');
+    }
+
+    final old = '${app.path}.old';
+    final oldDir = Directory(old);
+    if (oldDir.existsSync()) {
+      await oldDir.delete(recursive: true);
+    }
+    final rename = await Process.run('mv', [app.path, old]);
+    if (rename.exitCode != 0) {
+      throw StateError('Не удалось заменить приложение: ${rename.stderr}');
+    }
+    final copy = await Process.run('ditto', [newApp.path, app.path]);
+    if (copy.exitCode != 0) {
+      // Откат: возвращаем старую версию.
+      await Process.run('mv', [old, app.path]);
+      throw StateError('Не удалось распаковать новую версию: ${copy.stderr}');
+    }
+
+    await Process.start(
+      '${app.path}/Contents/Meshcall/meshcall2',
+      const [],
+      mode: ProcessStartMode.detached,
+    );
+    exit(0);
   }
 }
