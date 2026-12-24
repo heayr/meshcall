@@ -62,7 +62,7 @@ Python stdlib HTTP-сервис без зависимостей (JWT HS256 вр�
 
 ## Вход по логину (username) и одобрение (23.12.2026)
 
-- PB-схема `users`: поле `username` (text, required, min 4 / max 32, pattern `^[a-z0-9_]{4,32}$`; 23.12 мин raised с 3 до 4), unique partial-индекс `idx_username__pb_users_auth_`, `passwordAuth.identityFields: ["username"]`, `email` опционален — миграция `/opt/meshcall/pb_migrations/1798024186_updated_users.js`. Регистрация без email/PII.
+- PB-схема `users`: поле `username` (text, required, min 4 / max 32, pattern `^[A-Za-zА-Яа-яЁё0-9_]{4,32}$` — 24.12 кириллица; раньше `^[a-z0-9_]{4,32}$`, 23.12 мин raised с 3 до 4), unique partial-индекс `idx_username__pb_users_auth_`, `passwordAuth.identityFields: ["username"]`, `email` опционален — миграции `/opt/meshcall/pb_migrations/1798024186_updated_users.js`, `1798100500_updated_users_both.js`. Регистрация без email/PII. Чистый кириллический диапазон `^[а-яё0-9_]{4,32}$` ломал латиницу (Go-валидатор PB) — поэтому паттерн перечисляет оба алфавита явно.
 - Клиент: формы входа/регистрации по логину (`validateUsername` в `auth_controller.dart` — тот же pattern), `AuthState.username`, ключ prefs `auth_username`.
 - Одобрение (pending → active) — только superuser: `PATCH /api/collections/users/records/<id>` с `{"status":"active"}` (dashboard `/_/` или API). В приложении — экран «Ожидайте одобрения» с поллингом refresh каждые 5 с; после одобрения доступ открывается сам, приложение не закрывать.
 - Founder: запись `founder` (name «Егор», status `active`). Логин/пароль фаундера **не в репо** — см. `~/.config/meshcall-secrets/`.
@@ -196,7 +196,7 @@ Python stdlib HTTP-сервис без зависимостей (JWT HS256 вр�
 
 ## Требования регистрации (23.12.2026)
 
-- Логин: `^[a-z0-9_]{4,32}$` — серверный min поднят с 3 до 4 (superuser PATCH fields). Пароль: серверный min **6** (было 8 — системное поле `password`).
+- Логин: `^[A-Za-zА-Яа-яЁё0-9_]{4,32}$` — 24.12 разрешена кириллица (и латиница, и смешанные); серверный min поднят с 3 до 4 (superuser PATCH fields). Пароль: серверный min **6** (было 8 — системное поле `password`).
 - Клиент: `validateUsername` (4–32) в `auth_controller.dart`; валидаторы пароля «Минимум 6 символов» на экранах входа и регистрации.
 - **Фикс бага**: регистрация не отправляла `passwordConfirm` — PB требует его при создании записи с паролем → 400 `validation_required`, регистрация не работала вообще. Добавлено в `register()` (`auth_controller.dart`).
 - Superuser-API через curl: **обязательно** `-H "Content-Type: application/json"` (иначе 400 `validation_required` пустой); `?token=` для superuser игнорируется — только заголовок `Authorization`.
