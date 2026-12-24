@@ -485,7 +485,11 @@ class _CallScreenState extends ConsumerState<CallScreen> {
         : !local.isCameraEnabled();
     try {
       if (source == TrackSource.microphone) {
-        await local.setMicrophoneEnabled(enabled);
+        final publication = await local.setMicrophoneEnabled(enabled);
+        if (enabled) {
+          // Трек пересоздан с дефолтами — эхоподавление нужно вернуть.
+          await applyEchoCancellation(publication?.track);
+        }
       } else {
         await local.setCameraEnabled(enabled);
       }

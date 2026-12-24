@@ -294,32 +294,25 @@ class CallsNotifier extends Notifier<CallState> {
     _connecting = true;
     debugPrint('calls: _connect start chat=${call.chatId}');
     try {
-      // Runtime-разрешения осмысленны только на мобильных/macOS: у plugin нет
-      // реализации для Linux/Windows, и request() бросает MissingPluginException.
-      // Тогда пропускаем гейт и публикуем медиа best-effort (нет устройств →
-      // звонок всё равно conectится, просто без соответствующего трека).
-      try {
-        final statuses = await [
-          Permission.camera,
-          Permission.microphone,
-        ].request();
-        final camOk = statuses[Permission.camera]?.isGranted ?? false;
-        final micOk = statuses[Permission.microphone]?.isGranted ?? false;
-        if (!camOk || !micOk) {
-          _connecting = false;
-          debugPrint('calls: нет доступа cam=$camOk mic=$micOk');
-          state = CallState(
-            pending: call,
-            error: 'Нет доступа к камере или микрофону',
-          );
-          return;
-        }
-      } catch (_) {
-        debugPrint('calls: гейт разрешений пропущен (нет плагина на десктопе)');
-      }
-
-      final data = await _fetchToken(call.chatId);
+      // Разрешения и токен независимы → запрашиваем параллельно, чтобы
+      // звонок соединялся быстрее. Runtime-разрешения осмысленны только на
+      // мобильных/macOS: у plugin нет реализации для Linux/Windows, и
+      // request() бросает MissingPluginException — тогда пропускаем гейт и
+      // публикуем медиа best-effort (нет устройств → звонок всё равно
+      // conectится, просто без соответствующего трека).
+      final permFuture = _checkMediaPermissions();
+      final tokenFuture = _fetchToken(call.chatId);
+      final permOk = await permFuture;
+      final data = await tokenFuture;
       debugPrint('calls: токен получен serverUrl=${data.serverUrl}');
+      if (!permOk) {
+        _connecting = false;
+        state = CallState(
+          pending: call,
+          error: 'Нет доступа к камере или микрофону',
+        );
+        return;
+      }
       final room = Room();
       try {
         await room
@@ -355,6 +348,27 @@ class CallsNotifier extends Notifier<CallState> {
     }
   }
 
+  /// Запрашивает разрешения камеры/микрофона. false — если доступ не дан;
+  /// если plugin недоступен (десктоп) — гейт пропускается (true).
+  Future<bool> _checkMediaPermissions() async {
+    try {
+      final statuses = await [
+        Permission.camera,
+        Permission.microphone,
+      ].request();
+      final camOk = statuses[Permission.camera]?.isGranted ?? false;
+      final micOk = statuses[Permission.microphone]?.isGranted ?? false;
+      if (!camOk || !micOk) {
+        debugPrint('calls: нет доступа cam=$camOk mic=$micOk');
+        return false;
+      }
+      return true;
+    } catch (_) {
+      debugPrint('calls: гейт разрешений пропущен (нет плагина на десктопе)');
+      return true;
+    }
+  }
+
   /// Публикует микрофон/камеру, не роняя весь звонок: если устройства нет
   /// (или платформа его не поддерживает), просто логируем и продолжаем —
   /// соединение с комнатой остаётся.
@@ -365,10 +379,15 @@ class CallsNotifier extends Notifier<CallState> {
     if (local == null) return;
     final label = camera ? 'камеры' : 'микрофона';
     try {
-      final future = camera
-          ? local.setCameraEnabled(true)
-          : local.setMicrophoneEnabled(true);
-      await future.timeout(const Duration(seconds: 5));
+      if (camera) {
+        await local.setCameraEnabled(true).timeout(const Duration(seconds: 5));
+      } else {
+        final publication =
+            await local.setMicrophoneEnabled(true).timeout(const Duration(seconds: 5));
+        // Громкая связь включена по умолчанию → без аппаратного эхоподавления
+        // звук из динамика просачивается в микрофон (эхо).
+        await applyEchoCancellation(publication?.track);
+      }
       debugPrint('calls: $label опубликован(а)');
     } catch (e) {
       debugPrint('calls: публикация $label не удалась (нет устройства?): $e');
@@ -498,5 +517,48 @@ class CallsNotifier extends Notifier<CallState> {
       }
       session.room.dispose();
     }());
+  }
+}
+
+/// Эхоподавление (AEC) микрофона.
+///
+/// На Android дефолтный режим SDK `automatic` часто не задействует
+/// аппаратный эхоподавитель, поэтому при громкой связи микрофон ловит
+/// звук из динамика (эхо). Принудительно включаем `platform` (аппаратный
+/// AEC); если устройство его не поддерживает — откат на `automatic`.
+/// Применяется после каждой публикации микрофона (в т.ч. при re-toggle).
+Future<void> applyEchoCancellation(LocalTrack? track) async {
+  if (track is! LocalAudioTrack) return;
+  try {
+    await track
+        // ignore: experimental_member_use
+        .setAudioProcessingOptions(const AudioProcessingOptions(
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          highPassFilter: false,
+          // ignore: experimental_member_use
+          echoCancellationMode: AudioProcessingMode.platform,
+        ))
+        .timeout(const Duration(seconds: 3));
+    debugPrint('calls: AEC включён (аппаратный, platform)');
+    // ignore: experimental_member_use
+  } on AudioProcessingException catch (e) {
+    debugPrint('calls: AEC hardware недоступен ($e) → фоллбэк automatic');
+    try {
+      await track
+          // ignore: experimental_member_use
+          .setAudioProcessingOptions(const AudioProcessingOptions(
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            highPassFilter: false,
+          ))
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {
+      // Обработка остаётся дефолтной — звонок всё равно работает.
+    }
+  } catch (e) {
+    debugPrint('calls: AEC не применён (не критично): $e');
   }
 }
