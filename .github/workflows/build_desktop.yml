@@ -72,7 +72,8 @@ jobs:
           name: meshcall2-macos
       - name: version
         id: ver
-        run: echo "v=$(sed -n 's/^version: \([0-9][0-9.]*\).*/\1/p' pubspec.yaml | head -1)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "v=$(sed -n 's/^version: \([0-9][0-9.]*\).*/\1/p' pubspec.yaml | head -1)" >> "$GITHUB_OUTPUT"
       - name: GitHub Release (постоянные ссылки на zip)
         env:
           GH_TOKEN: ${{ github.token }}
