@@ -10,13 +10,14 @@ import 'db/database.dart';
 
 enum AuthStatus { unknown, unauthenticated, pending, active }
 
-/// Валидация логина: строчные латинские буквы, цифры и `_` (4–32 символа).
-/// Совпадает с pattern-полем `username` на сервере.
+/// Валидация логина: кириллица и латиница (любой регистр), цифры и `_`
+/// (4–32 символа). Совпадает с pattern-полем `username` на сервере
+/// `^[A-Za-zА-Яа-яЁё0-9_]{4,32}$`.
 String? validateUsername(String? v) {
   final s = (v ?? '').trim();
   if (s.isEmpty) return 'Введите логин';
-  if (!RegExp(r'^[a-z0-9_]{4,32}$').hasMatch(s)) {
-    return 'Логин: a-z, 0-9 и _ (4–32 символа)';
+  if (!RegExp(r'^[A-Za-zА-Яа-яЁё0-9_]{4,32}$').hasMatch(s)) {
+    return 'Логин: буквы (рус/англ), цифры и _ (4–32 символа)';
   }
   return null;
 }
@@ -355,7 +356,7 @@ class AuthController extends Notifier<AuthState> {
             if (msg.contains('min') ||
                 msg.contains('character') ||
                 msg.contains('символ')) {
-              return 'Логин: минимум 4 символа (a-z, 0-9 и _)';
+              return 'Логин: минимум 4 символа (буквы, цифры и _)';
             }
             return 'Некорректный логин';
           case 'password':
