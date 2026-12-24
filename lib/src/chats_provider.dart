@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:pocketbase/pocketbase.dart';
@@ -16,7 +17,7 @@ final chatsProvider = AsyncNotifierProvider<ChatsNotifier, List<Chat>>(
   ChatsNotifier.new,
 );
 
-class ChatsNotifier extends AsyncNotifier<List<Chat>> {
+class ChatsNotifier extends AsyncNotifier<List<Chat>> with WidgetsBindingObserver {
   PocketBase get _pb => ref.read(pocketBaseProvider);
   AppDatabase get _db => ref.read(appDatabaseProvider);
 
@@ -29,6 +30,10 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
     if (auth.status != AuthStatus.active) {
       return const <Chat>[];
     }
+
+    // Возврат из фона — догружаем чаты, пропущенные пока приложение спало.
+    WidgetsBinding.instance.addObserver(this);
+    ref.onDispose(() => WidgetsBinding.instance.removeObserver(this));
 
     // Кэш показываем сразу — быстрый холодный старт и офлайн-режим.
     final cached = await _db.chats();
@@ -53,6 +58,28 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> {
 
     await _subscribe(myId);
     return chats;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(refresh());
+  }
+
+  /// Перечитать список чатов с сервера (без экрана загрузки).
+  Future<void> refresh() async {
+    final myId = _pb.authStore.record?.id ?? '';
+    if (myId.isEmpty) return;
+    try {
+      final records = await _pb
+          .collection('chats')
+          .getFullList(expand: 'members', sort: '-updated');
+      final chats = [for (final r in records) Chat.fromRecord(r, myId)]
+        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      await _db.saveChats(chats);
+      state = AsyncData(chats);
+    } catch (_) {
+      // Офлайн — остаёмся на текущем списке (кэш уже показан).
+    }
   }
 
   Future<void> _subscribe(String myId) async {
@@ -176,7 +203,8 @@ final messagesProvider = AsyncNotifierProvider.autoDispose
       (chatId) => MessagesNotifier(chatId),
     );
 
-class MessagesNotifier extends AsyncNotifier<MessagesState> {
+class MessagesNotifier extends AsyncNotifier<MessagesState>
+    with WidgetsBindingObserver {
   MessagesNotifier(this.chatId);
 
   final String chatId;
@@ -189,6 +217,10 @@ class MessagesNotifier extends AsyncNotifier<MessagesState> {
 
   @override
   Future<MessagesState> build() async {
+    // Возврат из фона — догружаем сообщения, пришедшие пока спали.
+    WidgetsBinding.instance.addObserver(this);
+    ref.onDispose(() => WidgetsBinding.instance.removeObserver(this));
+
     // Кэш показываем сразу — история чата видна до ответа сервера
     // (последняя страница, чтобы не грузить весь кэш в список).
     final cachedAll = await _db.messagesForChat(chatId);
@@ -296,6 +328,41 @@ class MessagesNotifier extends AsyncNotifier<MessagesState> {
     );
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_resync());
+  }
+
+  /// Вернулись из фона: забираем последнюю страницу с сервера и сливаем с
+  /// текущим списком (не теряя локальные/недоставленные сообщения).
+  Future<void> _resync() async {
+    final current = state.value;
+    if (current == null) return;
+    try {
+      final page = await _pb
+          .collection('messages')
+          .getList(
+            page: 1,
+            perPage: _pageSize,
+            filter: 'chat="$chatId"',
+            sort: '-created',
+          );
+      final fetched = [for (final r in page.items) Message.fromRecord(r)];
+      final byId = {for (final m in current.messages) m.id: m};
+      for (final m in fetched) {
+        byId[m.id] = m;
+      }
+      final merged = byId.values.toList()
+        ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+      await _db.saveMessages(fetched);
+      _setMessages(merged);
+      // Открытый чат — входящие сразу прочитаны.
+      markRead();
+    } catch (_) {
+      // Офлайн — остаёмся на текущем списке.
+    }
+  }
+
   Future<void> _subscribe() async {
     try {
       _unsubscribe = await _pb
@@ -323,6 +390,15 @@ class MessagesNotifier extends AsyncNotifier<MessagesState> {
         // Входящее сообщение при открытом чате — сразу прочитано.
         if (message.authorId != (_pb.authStore.record?.id ?? '')) {
           markRead(messageId: message.id);
+        } else {
+          // Эхо своего сообщения: убираем локальную копию (если она ещё в
+          // списке), чтобы не было дубля.
+          next.removeWhere(
+            (m) =>
+                m.isLocal &&
+                m.text == message.text &&
+                m.voiceSec == message.voiceSec,
+          );
         }
         if (!next.any((m) => m.id == message.id)) next.add(message);
       case 'update':
@@ -344,50 +420,66 @@ class MessagesNotifier extends AsyncNotifier<MessagesState> {
     }
   }
 
-  /// Отправка: сразу добавляем сообщение в список (оптимистично),
-  /// realtime-событие затем заменит запись по id.
-  /// Превью чата обновляется best-effort (список чатов отразит его
-  /// своим realtime-событием `chats/*`).
-  Future<void> send(String text) async {
-    final record = await _pb
-        .collection('messages')
-        .create(
-          body: {
-            'chat': chatId,
-            // Правило create требует author = @request.auth.id.
-            'author': _pb.authStore.record?.id ?? '',
-            'text': text,
-          },
-        );
-    final message = Message.fromRecord(record);
+  // --- Отправка: оптимистично, с индикатором недоставки ---------------------
 
-    // Кэш: сразу сохраняем отправленное сообщение.
-    _db.saveMessages([message]);
+  String _newLocalId() => 'local-${DateTime.now().microsecondsSinceEpoch}';
 
+  void _addLocal(Message message) {
     final current = state.value?.messages ?? const <Message>[];
-    final next = [...current];
-    final i = next.indexWhere((m) => m.id == message.id);
-    if (i >= 0) {
-      next[i] = message;
-    } else {
-      next.add(message);
-    }
-    next.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    final next = [...current, message]
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
     _setMessages(next);
+  }
 
+  /// Заменить локальную копию подтверждённым серверным сообщением.
+  void _replaceLocal(String localId, Message server) {
+    final current = state.value?.messages ?? const <Message>[];
+    final next = [
+      for (final m in current)
+        if (m.id != localId && m.id != server.id) m,
+      server,
+    ]..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    _setMessages(next);
+  }
+
+  void _updateLocal(String id, Message Function(Message) update) {
+    final current = state.value?.messages ?? const <Message>[];
+    _setMessages([for (final m in current) if (m.id == id) update(m) else m]);
+  }
+
+  /// Отправка: сразу добавляем сообщение в список (оптимистично).
+  /// При ошибке помечаем `failed` — в пузыре красный крестик (тап = повтор).
+  Future<void> send(String text) async {
+    final myId = _pb.authStore.record?.id ?? '';
+    final local = Message(
+      id: _newLocalId(),
+      chatId: chatId,
+      authorId: myId,
+      text: text,
+      createdAt: DateTime.now(),
+    );
+    _addLocal(local);
+    await _deliverText(local);
+  }
+
+  Future<void> _deliverText(Message local) async {
     try {
-      await _pb
-          .collection('chats')
-          .update(
-            chatId,
+      final record = await _pb
+          .collection('messages')
+          .create(
             body: {
-              'last_message': text,
-              'last_sender': _pb.authStore.record?.id ?? '',
-              'last_message_at': DateTime.now().toUtc().toIso8601String(),
+              'chat': chatId,
+              // Правило create требует author = @request.auth.id.
+              'author': _pb.authStore.record?.id ?? '',
+              'text': local.text,
             },
           );
+      final message = Message.fromRecord(record);
+      _db.saveMessages([message]);
+      _replaceLocal(local.id, message);
+      await _touchChatPreview(local.text);
     } catch (_) {
-      // Превью некритично: подтянется событием или при следующем входе.
+      _updateLocal(local.id, (m) => m.copyWith(failed: true));
     }
   }
 
@@ -399,51 +491,75 @@ class MessagesNotifier extends AsyncNotifier<MessagesState> {
     required String filePath,
     required int seconds,
   }) async {
-    final bytes = await File(filePath).readAsBytes();
-    final cut = filePath.lastIndexOf(Platform.pathSeparator);
-    final name = cut >= 0 ? filePath.substring(cut + 1) : filePath;
+    final myId = _pb.authStore.record?.id ?? '';
+    final local = Message(
+      id: _newLocalId(),
+      chatId: chatId,
+      authorId: myId,
+      text: '',
+      createdAt: DateTime.now(),
+      voiceSec: seconds,
+      localPath: filePath,
+    );
+    _addLocal(local);
+    await _deliverVoice(local);
+  }
 
-    final record = await _pb
-        .collection('messages')
-        .create(
-          body: {
-            'chat': chatId,
-            // Правило create требует author = @request.auth.id.
-            'author': _pb.authStore.record?.id ?? '',
-            'voice_sec': seconds,
-          },
-          files: [http.MultipartFile.fromBytes('voice', bytes, filename: name)],
-        );
-    final message = Message.fromRecord(record);
-
-    // Кэш: сразу сохраняем отправленное сообщение.
-    _db.saveMessages([message]);
-
-    final current = state.value?.messages ?? const <Message>[];
-    final next = [...current];
-    final i = next.indexWhere((m) => m.id == message.id);
-    if (i >= 0) {
-      next[i] = message;
-    } else {
-      next.add(message);
-    }
-    next.sort((a, b) => a.createdAt.compareTo(b.createdAt));
-    _setMessages(next);
-
-    // Временный файл больше не нужен.
+  Future<void> _deliverVoice(Message local) async {
+    final path = local.localPath;
     try {
-      await File(filePath).delete();
-    } catch (_) {
-      // Некритично.
-    }
+      final bytes = await File(path).readAsBytes();
+      final cut = path.lastIndexOf(Platform.pathSeparator);
+      final name = cut >= 0 ? path.substring(cut + 1) : path;
+      final record = await _pb
+          .collection('messages')
+          .create(
+            body: {
+              'chat': chatId,
+              // Правило create требует author = @request.auth.id.
+              'author': _pb.authStore.record?.id ?? '',
+              'voice_sec': local.voiceSec,
+            },
+            files: [http.MultipartFile.fromBytes('voice', bytes, filename: name)],
+          );
+      final message = Message.fromRecord(record);
+      _db.saveMessages([message]);
+      _replaceLocal(local.id, message);
 
+      // Временный файл больше не нужен.
+      try {
+        await File(path).delete();
+      } catch (_) {
+        // Некритично.
+      }
+      await _touchChatPreview('Голосовое сообщение');
+    } catch (_) {
+      // Файл оставляем — понадобится для повтора отправки.
+      _updateLocal(local.id, (m) => m.copyWith(failed: true));
+    }
+  }
+
+  /// Повторить отправку недоставленного сообщения (тап по крестику).
+  Future<void> retry(Message message) async {
+    if (!message.failed || !message.isLocal) return;
+    _updateLocal(message.id, (m) => m.copyWith(failed: false));
+    final updated = message.copyWith(failed: false);
+    if (updated.isVoice) {
+      await _deliverVoice(updated);
+    } else {
+      await _deliverText(updated);
+    }
+  }
+
+  /// Превью чата в списке — best-effort (список обновится и realtime-событием).
+  Future<void> _touchChatPreview(String preview) async {
     try {
       await _pb
           .collection('chats')
           .update(
             chatId,
             body: {
-              'last_message': 'Голосовое сообщение',
+              'last_message': preview,
               'last_sender': _pb.authStore.record?.id ?? '',
               'last_message_at': DateTime.now().toUtc().toIso8601String(),
             },

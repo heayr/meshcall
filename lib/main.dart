@@ -9,6 +9,7 @@ import 'src/fcm_provider.dart';
 import 'src/pb.dart';
 import 'src/router.dart';
 import 'src/theme.dart';
+import 'src/widgets/incoming_call_layer.dart';
 
 /// Фоновые сообщения (приложение свёрнуто/убито): система сама показывает
 /// уведомление из notification-блока; здесь — только лог для отладки.
@@ -62,6 +63,10 @@ class MeshcallApp extends ConsumerWidget {
       darkTheme: buildDarkTheme(),
       themeMode: ThemeMode.system,
       routerConfig: router,
+      // Глобальный слой над всеми маршрутами: карточка входящего вызова
+      // с рингтоном (видна и внутри открытого чата/звонка).
+      builder: (context, child) =>
+          IncomingCallLayer(child: child ?? const SizedBox.shrink()),
     );
   }
 }

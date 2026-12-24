@@ -251,6 +251,8 @@ class Message {
     this.read = false,
     this.voiceFile = '',
     this.voiceSec = 0,
+    this.failed = false,
+    this.localPath = '',
   });
 
   final String id;
@@ -268,7 +270,29 @@ class Message {
   /// Длительность голосового сообщения в секундах.
   final int voiceSec;
 
-  bool get isVoice => voiceFile.isNotEmpty;
+  /// Не доставлено на сервер — показываем красный крестик (тап = повтор).
+  final bool failed;
+
+  /// Путь к локальному файлу голосового (у оптимистичной копии до отправки).
+  final String localPath;
+
+  /// Локальная оптимистичная копия (ещё не подтверждена сервером).
+  bool get isLocal => id.startsWith('local-');
+
+  bool get isVoice => voiceFile.isNotEmpty || localPath.isNotEmpty;
+
+  Message copyWith({bool? failed, bool? read}) => Message(
+    id: id,
+    chatId: chatId,
+    authorId: authorId,
+    text: text,
+    createdAt: createdAt,
+    read: read ?? this.read,
+    voiceFile: voiceFile,
+    voiceSec: voiceSec,
+    failed: failed ?? this.failed,
+    localPath: localPath,
+  );
 
   factory Message.fromRecord(RecordModel record) => Message(
     id: record.id,

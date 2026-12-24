@@ -25,6 +25,8 @@ android {
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
+        // Требуется flutter_local_notifications (core library desugaring).
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -76,6 +78,8 @@ kotlin {
 dependencies {
     // FileProvider — передача скачанных APK системному установщику (in-app обновления).
     implementation("androidx.core:core-ktx:1.13.1")
+    // flutter_local_notifications: desugaring для локальных уведомлений.
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }
 
 flutter {

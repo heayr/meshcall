@@ -225,7 +225,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         message.voiceFile,
       );
       await _voicePlayer.stop();
-      await _voicePlayer.play(UrlSource(url));
+      if (message.localPath.isNotEmpty) {
+        // Ещё не отправленное (или недоставленное) голосовое — играем файл.
+        await _voicePlayer.play(DeviceFileSource(message.localPath));
+      } else {
+        await _voicePlayer.play(UrlSource(url));
+      }
       if (!mounted) return;
       setState(() {
         _playingId = message.id;
@@ -426,16 +431,40 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 ),
                 if (mine) ...[
                   const SizedBox(width: 4),
-                  // ✓ — доставлено, ✓✓ — прочитано собеседником.
-                  Icon(
-                    message.read ? Icons.done_all : Icons.done,
-                    size: 15,
-                    color: scheme.onPrimary.withValues(alpha: 0.7),
-                  ),
+                  // ✓ — доставлено, ✓✓ — прочитано; ✕ — не дошло (тап = повтор).
+                  if (message.failed)
+                    _failedMark(message)
+                  else
+                    Icon(
+                      message.read ? Icons.done_all : Icons.done,
+                      size: 15,
+                      color: scheme.onPrimary.withValues(alpha: 0.7),
+                    ),
                 ],
               ],
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// Красный крестик у недоставленного сообщения; тап — повторить отправку.
+  Widget _failedMark(Message message) {
+    return Tooltip(
+      message: 'Не отправлено. Нажмите, чтобы повторить',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => ref
+            .read(messagesProvider(widget.chatId).notifier)
+            .retry(message),
+        child: const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 2),
+          child: Icon(
+            Icons.cancel_rounded,
+            size: 16,
+            color: Color(0xFFFFCDD2),
+          ),
         ),
       ),
     );
@@ -525,11 +554,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 ),
                 if (mine) ...[
                   const SizedBox(width: 4),
-                  Icon(
-                    message.read ? Icons.done_all : Icons.done,
-                    size: 15,
-                    color: scheme.onPrimary.withValues(alpha: 0.7),
-                  ),
+                  if (message.failed)
+                    _failedMark(message)
+                  else
+                    Icon(
+                      message.read ? Icons.done_all : Icons.done,
+                      size: 15,
+                      color: scheme.onPrimary.withValues(alpha: 0.7),
+                    ),
                 ],
               ],
             ),

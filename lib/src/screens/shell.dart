@@ -2,16 +2,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../calls_provider.dart';
-import '../chats_provider.dart';
-import '../models.dart';
-import '../pb.dart';
 import '../responsive.dart';
-import '../widgets/avatar.dart';
 
 /// Оболочка приложения: нижняя NavigationBar на телефоне,
 /// NavigationRail на широких экранах (десктоп).
-/// Поверх — оверлей входящего вызова (сигнализация через realtime).
+/// Оверлей входящего вызова — глобальный (см. IncomingCallLayer в main.dart),
+/// поэтому виден и поверх экранов чата/звонка.
 class MeshcallShell extends ConsumerWidget {
   const MeshcallShell({super.key, required this.navigationShell});
 
@@ -24,8 +20,6 @@ class MeshcallShell extends ConsumerWidget {
     (Icons.settings_rounded, Icons.settings_outlined, 'Настройки'),
   ];
 
-  static const _endRed = Color(0xFFE53935);
-
   void _go(int index) => navigationShell.goBranch(
     index,
     initialLocation: index == navigationShell.currentIndex,
@@ -33,17 +27,6 @@ class MeshcallShell extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    return Stack(
-      children: [
-        _shellBody(),
-        // Входящий вызов — поверх оболочки (нижняя зона большого пальца).
-        if (ref.watch(callsProvider).incoming != null)
-          _incomingOverlay(context, ref),
-      ],
-    );
-  }
-
-  Widget _shellBody() {
     final index = navigationShell.currentIndex;
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -90,100 +73,6 @@ class MeshcallShell extends ConsumerWidget {
           ),
         );
       },
-    );
-  }
-
-  /// Карточка входящего вызова: аватар, имя, «Отклонить» / «Ответить».
-  Widget _incomingOverlay(BuildContext context, WidgetRef ref) {
-    final call = ref.watch(callsProvider).incoming!;
-    final theme = Theme.of(context);
-    final chats = ref.watch(chatsProvider).value ?? const <Chat>[];
-    var title = 'Входящий вызов';
-    String? peerAvatar;
-    for (final chat in chats) {
-      if (chat.id == call.chatId) {
-        title = chat.title;
-        peerAvatar = avatarUrlFor(chat.otherId, chat.avatarFile);
-        break;
-      }
-    }
-    final notifier = ref.read(callsProvider.notifier);
-
-    return SafeArea(
-      child: Align(
-        alignment: Alignment.bottomCenter,
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Material(
-            color: theme.colorScheme.surfaceContainerHighest,
-            borderRadius: BorderRadius.circular(20),
-            elevation: 6,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    children: [
-                      Avatar(name: title, radius: 22, imageUrl: peerAvatar),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: .start,
-                          children: [
-                            Text(
-                              title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.titleMedium,
-                            ),
-                            Text(
-                              'Входящий вызов',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton.icon(
-                          onPressed: () => notifier.decline(call),
-                          icon: const Icon(Icons.call_end_rounded),
-                          label: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: const Text('Отклонить', maxLines: 1),
-                          ),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: _endRed,
-                            foregroundColor: Colors.white,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: FilledButton.icon(
-                          onPressed: () {
-                            context.push('/call/${call.chatId}');
-                            notifier.accept(call);
-                          },
-                          icon: const Icon(Icons.call_rounded),
-                          label: const Text('Ответить'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }
