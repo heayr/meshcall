@@ -152,7 +152,10 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>>
     final myId = _pb.authStore.record?.id ?? '';
     final chats = state.value ?? const <Chat>[];
     for (final chat in chats) {
-      if (chat.memberIds.contains(user.id)) {
+      // Только личный чат 1-на-1: группа с этим человеком — не он.
+      if (!chat.isGroup &&
+          chat.memberIds.length == 2 &&
+          chat.memberIds.contains(user.id)) {
         return chat.id;
       }
     }
@@ -176,6 +179,62 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>>
       updatedAt: DateTime.now(),
     );
     _db.saveChats([chat]);
+    return chat.id;
+  }
+
+  /// Создать групповой чат (создатель — владелец `owner`).
+  /// [memberIds] может быть пустым: участников можно добавить позже
+  /// кнопкой «Пригласить» в чате. Возвращает id созданного чата.
+  Future<String> createGroup({
+    required String name,
+    List<String> memberIds = const [],
+  }) async {
+    final myId = _pb.authStore.record?.id ?? '';
+    if (myId.isEmpty) throw StateError('Нет авторизации');
+    final members = <String>[myId];
+    for (final id in memberIds) {
+      if (id.isNotEmpty && id != myId && !members.contains(id)) {
+        members.add(id);
+      }
+    }
+    if (members.length > 250) {
+      throw StateError('Слишком много участников');
+    }
+    final title = name.trim();
+    // Правило create: members.id ?= auth, owner = auth.
+    final record = await _pb
+        .collection('chats')
+        .create(
+          body: {
+            'name': title,
+            'owner': myId,
+            'members': members,
+          },
+        );
+    String otherId = '';
+    for (final id in members) {
+      if (id != myId) {
+        otherId = id;
+        break;
+      }
+    }
+    final chat = Chat(
+      id: record.id,
+      title: title,
+      name: title,
+      ownerId: myId,
+      memberIds: members,
+      otherId: otherId,
+      lastMessage: '',
+      lastSenderId: '',
+      updatedAt: DateTime.now(),
+    );
+    if (state.value == null) {
+      state = AsyncData([chat]);
+      await _db.saveChats([chat]);
+    } else {
+      await _upsertChat(chat);
+    }
     return chat.id;
   }
 

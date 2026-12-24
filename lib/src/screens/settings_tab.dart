@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../auth_controller.dart';
+import '../models.dart';
 import '../pb.dart';
 import '../theme.dart';
 import '../update_flow.dart';
@@ -294,6 +295,11 @@ class _EditProfileSheetState extends ConsumerState<_EditProfileSheet> {
   }
 
   Future<void> _save() async {
+    final phoneError = validatePhone(_phone.text);
+    if (phoneError != null) {
+      setState(() => _error = phoneError);
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -423,6 +429,7 @@ class _EditProfileSheetState extends ConsumerState<_EditProfileSheet> {
                   labelText: 'Телефон',
                   helperText: 'По номеру вас смогут найти в поиске',
                 ),
+                validator: validatePhone,
               ),
               const SizedBox(height: 16),
               ListTile(

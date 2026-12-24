@@ -309,11 +309,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       }
     }
 
-    // Приглашение в чат: основатель или пользователь с can_invite;
-    // пока в чате меньше 250 участников (лимит сервера).
+    // Приглашение в чат: основатель, пользователь с can_invite или
+    // владелец группы (создатель); пока участников меньше 250 (лимит сервера).
     final auth = ref.watch(authControllerProvider);
+    final isChatOwner = chat != null && chat.ownerId.isNotEmpty && chat.ownerId == myId;
     final canInviteChat =
-        (auth.isFounder || auth.canInvite) &&
+        (auth.isFounder || auth.canInvite || isChatOwner) &&
         chat != null &&
         chat.memberIds.length < 250;
 

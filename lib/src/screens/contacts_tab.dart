@@ -71,7 +71,7 @@ class _ContactsTabState extends ConsumerState<ContactsTab> {
     );
   }
 
-  /// FAB «Добавить»: bottom-sheet с поиском пользователей.
+  /// FAB «Добавить»: поиск по точному логину/телефону или телефонной книге.
   void _add() {
     final context = this.context;
     showModalBottomSheet<void>(
@@ -79,10 +79,40 @@ class _ContactsTabState extends ConsumerState<ContactsTab> {
       isScrollControlled: true,
       builder: (sheetContext) => UserPickerSheet(
         title: 'Добавить контакт',
-        onPick: (user) {
-          ref.read(contactsProvider.notifier).add(user);
+        phonebook: true,
+        multiSelect: true,
+        confirmLabel: 'Добавить',
+        onPickMulti: (users) {
           Navigator.of(sheetContext).pop();
+          _addContacts(users);
         },
+      ),
+    );
+  }
+
+  Future<void> _addContacts(List<UserOption> users) async {
+    final messenger = ScaffoldMessenger.of(context);
+    var added = 0;
+    for (final user in users) {
+      try {
+        final before = ref.read(contactsProvider).value?.length ?? 0;
+        await ref.read(contactsProvider.notifier).add(user);
+        final after = ref.read(contactsProvider).value?.length ?? 0;
+        if (after > before) added++;
+      } catch (_) {
+        // Продолжаем добавлять остальных; ниже сообщим, если не вышло.
+      }
+    }
+    if (!mounted) return;
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          added == 0
+              ? 'Не удалось добавить контакты'
+              : added == 1
+              ? 'Контакт добавлен'
+              : 'Добавлено контактов: $added',
+        ),
       ),
     );
   }
@@ -229,7 +259,7 @@ class _ContactsTabState extends ConsumerState<ContactsTab> {
             ),
           ),
           Text(
-            'Нажмите «Добавить», чтобы найти собеседника',
+            'Нажмите «Добавить» и найдите собеседника по логину или телефону',
             textAlign: .center,
             style: theme.textTheme.bodyMedium?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,

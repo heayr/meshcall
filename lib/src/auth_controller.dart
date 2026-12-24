@@ -220,7 +220,12 @@ class AuthController extends Notifier<AuthState> {
     }
   }
 
-  Future<void> register(String username, String name, String password) async {
+  Future<void> register(
+    String username,
+    String name,
+    String password, {
+    String phone = '',
+  }) async {
     state = AuthState(status: AuthStatus.unauthenticated, busy: true);
     try {
       await _pb
@@ -231,6 +236,7 @@ class AuthController extends Notifier<AuthState> {
               'password': password,
               'passwordConfirm': password,
               'name': name.trim(),
+              if (phone.trim().isNotEmpty) 'phone': phone.trim(),
             },
           )
           .timeout(const Duration(seconds: 20));
@@ -386,6 +392,8 @@ class AuthController extends Notifier<AuthState> {
             return 'Пароли не совпадают';
           case 'name':
             return 'Введите имя';
+          case 'phone':
+            return 'Некорректный номер телефона';
         }
       }
       return 'Проверьте логин и пароль';

@@ -9,7 +9,7 @@ import '../responsive.dart';
 import '../widgets/avatar.dart';
 import '../widgets/story_bar.dart';
 import 'chat_screen.dart';
-import 'user_picker.dart';
+import 'new_chat_sheet.dart';
 
 /// Вкладка «Чаты»: заголовок, поиск, список чатов, FAB «Новый чат».
 /// Широкий экран (десктоп) — 2 панели: список + открытый чат [chatId].
@@ -99,33 +99,16 @@ class _ChatsTabState extends ConsumerState<ChatsTab> {
     );
   }
 
-  /// FAB «Новый чат»: bottom-sheet с поиском пользователей,
-  /// выбор → открыть/создать чат 1-на-1.
-  void _newChat() {
-    showModalBottomSheet<void>(
+  /// FAB «Новый чат»: личный чат 1-на-1 или группа (можно создать
+  /// группу без участников и добавить их позже в чате).
+  Future<void> _newChat() async {
+    final chatId = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
-      builder: (sheetContext) => UserPickerSheet(
-        title: 'Новый чат',
-        onPick: (user) {
-          Navigator.of(sheetContext).pop();
-          final messenger = ScaffoldMessenger.of(context);
-          ref
-              .read(chatsProvider.notifier)
-              .openChatWith(user)
-              .then((chatId) {
-                if (!mounted) return;
-                openChatRoute(context, chatId);
-              })
-              .catchError((_) {
-                if (!mounted) return;
-                messenger.showSnackBar(
-                  const SnackBar(content: Text('Не удалось создать чат')),
-                );
-              });
-        },
-      ),
+      builder: (_) => const NewChatSheet(),
     );
+    if (chatId == null || !mounted) return;
+    openChatRoute(context, chatId);
   }
 
   Widget _list(

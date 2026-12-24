@@ -9,6 +9,7 @@ import 'package:pocketbase/pocketbase.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'auth_controller.dart';
+import 'models.dart';
 
 /// URL сервиса выдачи LiveKit-токенов (роут Traefik `/lk` на VPS).
 const String kLkTokenUrl = 'https://ms.nologs.website/lk/token';
@@ -463,7 +464,13 @@ class CallsNotifier extends Notifier<CallState> {
     try {
       await _pb
           .collection('calls')
-          .update(call.id, body: {'status': 'accepted'});
+          .update(
+            call.id,
+            body: {
+              'status': 'accepted',
+              'accepted_at': formatPbDate(DateTime.now()),
+            },
+          );
     } catch (_) {
       // Сервер недоступен — событие не придёт, но попытка подключения
       // будет повторена при следующем update-событии.

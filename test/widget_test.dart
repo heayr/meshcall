@@ -1,3 +1,4 @@
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pocketbase/pocketbase.dart';
@@ -37,6 +38,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Создать аккаунт'), findsOneWidget);
+    // Форма длиннее тестового экрана — прокручиваем до кнопки.
+    await tester.scrollUntilVisible(
+      find.text('Зарегистрироваться'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.text('Зарегистрироваться'), findsOneWidget);
   });
 }

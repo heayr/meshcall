@@ -1,22 +1,25 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:permission_handler/permission_handler.dart';
 
-import '../auth_controller.dart';
 import '../models.dart';
+import '../auth_controller.dart';
 import '../pb.dart';
+import '../user_search.dart';
 import '../widgets/avatar.dart';
 
-/// Bottom-sheet: выбор пользователей.
+/// Bottom-sheet: поиск и выбор пользователей по точному логину или телефону.
 ///
-/// Одиночный режим (FAB «Новый чат», «Добавить контакт»): тап по строке —
-/// [onPick], sheet закрывается сам.
+/// Общий список пользователей на сервере закрыт (приватность): результаты
+/// появляются только после ввода точного логина (@username) или номера
+/// телефона. При [phonebook] = true (Android) можно найти пользователей
+/// по номерам из телефонной книги.
 ///
-/// Множественный режим ([multiSelect] = true, приглашение в чат): чекбоксы,
+/// Одиночный режим: тап по строке вызывает [onPick], sheet закрывает
+/// вызывающий код. Множественный режим ([multiSelect] = true): чекбоксы и
 /// кнопка «Пригласить» внизу — [onPickMulti] со списком выбранных.
-/// [excludeIds] — участников, которых не показываем (уже в чате).
-///
-/// Список всех пользователей подгружается один раз при открытии;
-/// фильтр — по имени/логину/телефону, клиентский (пользователей немного).
 class UserPickerSheet extends ConsumerStatefulWidget {
   const UserPickerSheet({
     super.key,
@@ -25,6 +28,8 @@ class UserPickerSheet extends ConsumerStatefulWidget {
     this.onPickMulti,
     this.multiSelect = false,
     this.excludeIds = const <String>{},
+    this.phonebook = false,
+    this.confirmLabel = 'Пригласить',
   }) : assert(
          multiSelect ? onPickMulti != null : onPick != null,
          'UserPickerSheet: нужен onPick (одиночный выбор) '
@@ -33,7 +38,7 @@ class UserPickerSheet extends ConsumerStatefulWidget {
 
   final String title;
 
-  /// Одиночный выбор: вызывается при тапе; sheet закрывается сам.
+  /// Одиночный выбор: вызывается при тапе; sheet закрывает вызывающий код.
   final void Function(UserOption)? onPick;
 
   /// Множественный выбор: вызывается кнопкой «Пригласить».
@@ -41,8 +46,14 @@ class UserPickerSheet extends ConsumerStatefulWidget {
 
   final bool multiSelect;
 
-  /// Id пользователей, скрытых из списка (уже в чате).
+  /// Id пользователей, скрытых из списка (уже в чате / уже контакт).
   final Set<String> excludeIds;
+
+  /// Показать кнопку импорта из телефонной книги (Android).
+  final bool phonebook;
+
+  /// Подпись кнопки подтверждения в множественном режиме.
+  final String confirmLabel;
 
   @override
   ConsumerState<UserPickerSheet> createState() => _UserPickerSheetState();
@@ -50,219 +61,376 @@ class UserPickerSheet extends ConsumerStatefulWidget {
 
 class _UserPickerSheetState extends ConsumerState<UserPickerSheet> {
   final _search = TextEditingController();
-  final _selected = <String>{};
-  late final Future<List<UserOption>> _users;
-  bool _busy = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _users = _load();
-  }
+  final _selected = <String, UserOption>{};
+  Timer? _debounce;
+  List<UserOption> _results = const [];
+  List<UserOption> _phonebookResults = const [];
+  bool _loading = false;
+  bool _phonebookBusy = false;
+  bool _searched = false;
+  String? _error;
+  String? _phonebookMessage;
 
   @override
   void dispose() {
+    _debounce?.cancel();
     _search.dispose();
     super.dispose();
   }
 
-  Future<List<UserOption>> _load() async {
-    final pb = ref.read(pocketBaseProvider);
-    final myId = pb.authStore.record?.id ?? '';
-    // Список пользователей открыт всем аутентифицированным (listRule);
-    // себя исключаем — писать себе чат бессмысленно.
-    final records = await pb
-        .collection('users')
-        .getFullList(filter: 'id != "$myId"', fields: 'id,name,username,phone');
-    return [
-      for (final r in records)
-        if (!widget.excludeIds.contains(r.id)) UserOption.fromRecord(r),
-    ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+  void _onChanged(String value) {
+    _debounce?.cancel();
+    final q = value.trim();
+    if (q.isEmpty) {
+      setState(() {
+        _results = const [];
+        _searched = false;
+        _error = null;
+        _loading = false;
+      });
+      return;
+    }
+    setState(() {});
+    if (!canSearchUsers(q)) {
+      setState(() {
+        _results = const [];
+        _searched = false;
+        _error = null;
+        _loading = false;
+      });
+      return;
+    }
+    _debounce = Timer(const Duration(milliseconds: 350), () => _searchNow());
   }
 
-  /// Множественный режим: пригласить выбранных и закрыть sheet.
-  Future<void> _invite() async {
-    if (_busy || _selected.isEmpty) return;
-    setState(() => _busy = true);
-    final options = (await _users)
-        .where((u) => _selected.contains(u.id))
-        .toList();
-    if (!mounted) return;
+  Future<void> _searchNow() async {
+    _debounce?.cancel();
+    final query = _search.text.trim();
+    if (!canSearchUsers(query)) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final users = await findUsers(ref.read(pocketBaseProvider), query: query);
+      if (!mounted || _search.text.trim() != query) return;
+      setState(() {
+        _results = [
+          for (final u in users)
+            if (!widget.excludeIds.contains(u.id)) u,
+        ];
+        _searched = true;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _results = const [];
+        _searched = true;
+        _loading = false;
+        _error = 'Не удалось выполнить поиск. Проверьте связь';
+      });
+    }
+  }
+
+  Future<void> _importPhonebook() async {
+    if (_phonebookBusy) return;
+    setState(() {
+      _phonebookBusy = true;
+      _phonebookMessage = null;
+    });
+    try {
+      final status = await Permission.contacts.request();
+      if (!status.isGranted) {
+        if (!mounted) return;
+        setState(() {
+          _phonebookBusy = false;
+          _phonebookMessage = 'Нет доступа к контактам';
+        });
+        return;
+      }
+      final users = await findUsersFromPhonebook(ref.read(pocketBaseProvider));
+      if (!mounted) return;
+      final filtered = [
+        for (final u in users)
+          if (!widget.excludeIds.contains(u.id)) u,
+      ];
+      setState(() {
+        _phonebookResults = filtered;
+        _phonebookBusy = false;
+        _phonebookMessage = filtered.isEmpty
+            ? 'В телефонной книге не найдено пользователей Meshcall'
+            : 'Найдено из телефонной книги: ${filtered.length}';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _phonebookBusy = false;
+        _phonebookMessage = 'Не удалось прочитать телефонную книгу';
+      });
+    }
+  }
+
+  void _toggle(UserOption user) {
+    setState(() {
+      if (_selected.containsKey(user.id)) {
+        _selected.remove(user.id);
+      } else {
+        _selected[user.id] = user;
+      }
+    });
+  }
+
+  void _submitMulti() {
+    if (_selected.isEmpty) return;
+    final picked = _selected.values.toList();
     Navigator.of(context).pop();
-    widget.onPickMulti!(options);
+    widget.onPickMulti!(picked);
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final query = _search.text.trim();
+    final ready = canSearchUsers(query);
+    final showPhonebook = widget.phonebook && phonebookSupported;
+    final height = MediaQuery.sizeOf(context).height * 0.8;
     return SafeArea(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: .stretch,
-          children: [
-            Row(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.of(context).viewInsets.bottom,
+        ),
+        child: SizedBox(
+          height: height,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+            child: Column(
+              crossAxisAlignment: .stretch,
               children: [
-                Expanded(
-                  child: Text(widget.title, style: theme.textTheme.titleLarge),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        widget.title,
+                        style: theme.textTheme.titleLarge,
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded),
+                      tooltip: 'Закрыть',
+                      onPressed: () => Navigator.of(context).pop(),
+                    ),
+                  ],
                 ),
-                IconButton(
-                  icon: const Icon(Icons.close_rounded),
-                  tooltip: 'Закрыть',
-                  onPressed: () => Navigator.of(context).pop(),
+                const SizedBox(height: 4),
+                TextField(
+                  controller: _search,
+                  autofocus: true,
+                  onChanged: _onChanged,
+                  onSubmitted: (_) => _searchNow(),
+                  textInputAction: TextInputAction.search,
+                  decoration: const InputDecoration(
+                    hintText: 'Логин (@username) или телефон',
+                    prefixIcon: Icon(Icons.search),
+                    isDense: true,
+                  ),
                 ),
+                if (showPhonebook) ...[
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: _phonebookBusy ? null : _importPhonebook,
+                    icon: _phonebookBusy
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.contacts_outlined),
+                    label: const Text('Найти из телефонной книги'),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                Expanded(child: _body(theme, query, ready)),
+                if (widget.multiSelect) ...[
+                  const SizedBox(height: 12),
+                  FilledButton(
+                    onPressed: _selected.isEmpty ? null : _submitMulti,
+                    child: Text('${widget.confirmLabel} (${_selected.length})'),
+                  ),
+                ],
               ],
             ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _search,
-              onChanged: (_) => setState(() {}),
-              decoration: const InputDecoration(
-                hintText: 'Имя, логин или телефон',
-                prefixIcon: Icon(Icons.search),
-                isDense: true,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Flexible(
-              child: FutureBuilder<List<UserOption>>(
-                future: _users,
-                builder: (context, snapshot) {
-                  if (snapshot.connectionState != ConnectionState.done) {
-                    return const Padding(
-                      padding: EdgeInsets.all(32),
-                      child: Center(child: CircularProgressIndicator()),
-                    );
-                  }
-                  if (snapshot.hasError) {
-                    return Padding(
-                      padding: const EdgeInsets.all(32),
-                      child: Center(
-                        child: Text(
-                          'Не удалось загрузить пользователей',
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    );
-                  }
-
-                  final query = _search.text.trim().toLowerCase();
-                  final visible = query.isEmpty
-                      ? snapshot.data!
-                      : snapshot.data!
-                            .where(
-                              (u) =>
-                                  u.name.toLowerCase().contains(query) ||
-                                  u.username.toLowerCase().contains(query) ||
-                                  u.phone.toLowerCase().contains(query),
-                            )
-                            .toList();
-
-                  if (visible.isEmpty) {
-                    return Padding(
-                      padding: const EdgeInsets.all(32),
-                      child: Center(
-                        child: Text(
-                          'Никого не найдено',
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    );
-                  }
-
-                  return ListView.separated(
-                    shrinkWrap: true,
-                    itemCount: visible.length,
-                    separatorBuilder: (_, _) => const Divider(height: 1),
-                    itemBuilder: (_, i) {
-                      final user = visible[i];
-                      final selected = _selected.contains(user.id);
-                      return ListTile(
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 4,
-                        ),
-                        onTap: widget.multiSelect
-                            ? () => setState(() {
-                                  selected
-                                      ? _selected.remove(user.id)
-                                      : _selected.add(user.id);
-                                })
-                            : () => widget.onPick!(user),
-                        leading: widget.multiSelect
-                            ? Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Avatar(
-                                    name: user.name,
-                                    radius: 20,
-                                    imageUrl: avatarUrlFor(
-                                      user.id,
-                                      user.avatarFile,
-                                    ),
-                                  ),
-                                  Checkbox(
-                                    value: selected,
-                                    onChanged: (_) => setState(() {
-                                      selected
-                                          ? _selected.remove(user.id)
-                                          : _selected.add(user.id);
-                                    }),
-                                  ),
-                                ],
-                              )
-                            : Avatar(
-                                name: user.name,
-                                radius: 20,
-                                imageUrl: avatarUrlFor(user.id, user.avatarFile),
-                              ),
-                        title: Text(
-                          user.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleSmall,
-                        ),
-                        // Подзаголовок: логин, иначе телефон.
-                        subtitle:
-                            (user.username.isNotEmpty || user.phone.isNotEmpty)
-                            ? Text(
-                                user.username.isNotEmpty
-                                    ? user.username
-                                    : user.phone,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                ),
-                              )
-                            : null,
-                      );
-                    },
-                  );
-                },
-              ),
-            ),
-            if (widget.multiSelect) ...[
-              const SizedBox(height: 12),
-              FilledButton(
-                onPressed: _busy || _selected.isEmpty ? null : _invite,
-                child: _busy
-                    ? const SizedBox(
-                        width: 24,
-                        height: 24,
-                        child: CircularProgressIndicator(strokeWidth: 2.5),
-                      )
-                    : Text('Пригласить (${_selected.length})'),
-              ),
-            ],
-          ],
+          ),
         ),
       ),
+    );
+  }
+
+  Widget _body(ThemeData theme, String query, bool ready) {
+    final hintStyle = theme.textTheme.bodyMedium?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    final children = <Widget>[];
+
+    if (_phonebookBusy) {
+      children.add(
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 16),
+          child: Center(child: CircularProgressIndicator()),
+        ),
+      );
+    }
+    if (_phonebookMessage != null) {
+      children.add(
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Text(_phonebookMessage!, style: hintStyle),
+        ),
+      );
+    }
+    if (_phonebookResults.isNotEmpty) {
+      children.add(
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Text(
+            'Из телефонной книги',
+            style: theme.textTheme.labelLarge?.copyWith(
+              color: theme.colorScheme.primary,
+            ),
+          ),
+        ),
+      );
+      children.addAll([for (final u in _phonebookResults) _tile(theme, u)]);
+      children.add(const Divider(height: 16));
+    }
+
+    if (query.isEmpty) {
+      if (_phonebookResults.isEmpty && !_phonebookBusy) {
+        children.add(
+          _hint(
+            theme,
+            Icons.lock_outline_rounded,
+            'Все пользователи скрыты. Найдите собеседника по точному '
+            'логину (@username) или номеру телефона.',
+          ),
+        );
+      }
+    } else if (!ready) {
+      children.add(
+        _hint(
+          theme,
+          Icons.info_outline_rounded,
+          'Введите логин целиком (минимум 4 символа) или полный номер '
+          'телефона — поиск идёт только по точному совпадению.',
+        ),
+      );
+    } else if (_loading) {
+      children.add(
+        const Padding(
+          padding: EdgeInsets.all(32),
+          child: Center(child: CircularProgressIndicator()),
+        ),
+      );
+    } else if (_error != null) {
+      children.add(_hint(theme, Icons.cloud_off_rounded, _error!));
+    } else if (_searched) {
+      if (_results.isEmpty) {
+        children.add(
+          _hint(
+            theme,
+            Icons.person_search_outlined,
+            'Никого не найдено. Проверьте логин или телефон.',
+          ),
+        );
+      } else {
+        children.addAll([for (final u in _results) _tile(theme, u)]);
+      }
+    }
+
+    if (children.isEmpty && !widget.phonebook) {
+      children.add(
+        _hint(
+          theme,
+          Icons.lock_outline_rounded,
+          'Найдите собеседника по точному логину или телефону.',
+        ),
+      );
+    }
+
+    if (children.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return ListView(
+      padding: EdgeInsets.zero,
+      children: children,
+    );
+  }
+
+  Widget _hint(ThemeData theme, IconData icon, String text) {
+    return Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        spacing: 12,
+        children: [
+          Icon(icon, size: 40, color: theme.colorScheme.onSurfaceVariant),
+          Text(
+            text,
+            textAlign: .center,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _tile(ThemeData theme, UserOption user) {
+    final selected = _selected.containsKey(user.id);
+    final subtitle = user.username.isNotEmpty
+        ? '@${user.username}'
+        : user.phone;
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      onTap: widget.multiSelect
+          ? () => _toggle(user)
+          : () => widget.onPick!(user),
+      leading: widget.multiSelect
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Avatar(
+                  name: user.name,
+                  radius: 20,
+                  imageUrl: avatarUrlFor(user.id, user.avatarFile),
+                ),
+                Checkbox(
+                  value: selected,
+                  onChanged: (_) => _toggle(user),
+                ),
+              ],
+            )
+          : Avatar(
+              name: user.name,
+              radius: 20,
+              imageUrl: avatarUrlFor(user.id, user.avatarFile),
+            ),
+      title: Text(
+        user.name,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: theme.textTheme.titleSmall,
+      ),
+      subtitle: subtitle.isEmpty
+          ? null
+          : Text(
+              subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
     );
   }
 }
