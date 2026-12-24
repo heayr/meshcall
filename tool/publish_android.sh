@@ -48,23 +48,27 @@ scp "$APK" "ms:/opt/meshcall/pb_public/${FILE}"
 
 TMP="$(mktemp)"
 trap 'rm -f "$TMP"' EXIT
-python3 - "$VERSION_CODE" "$VERSION_NAME" "$FILE" "$NOTES" >"$TMP" <<'PY'
+# Читаем текущий update.json, чтобы сохранить секцию `platforms` (desktop).
+ssh ms 'cat /opt/meshcall/pb_public/update.json 2>/dev/null' >"$TMP" || true
+python3 - "$VERSION_CODE" "$VERSION_NAME" "$FILE" "$NOTES" "$TMP" <<'PY'
 import json
 import sys
 
-code, name, file_name, notes = sys.argv[1:5]
-print(
-    json.dumps(
-        {
-            "versionCode": int(code),
-            "versionName": name,
-            "url": f"https://ms.nologs.website/pb/{file_name}",
-            "notes": notes,
-        },
-        ensure_ascii=False,
-        indent=2,
-    )
-)
+code, name, file_name, notes, path = sys.argv[1:6]
+try:
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        data = {}
+except Exception:
+    data = {}
+data["versionCode"] = int(code)
+data["versionName"] = name
+data["url"] = f"https://ms.nologs.website/pb/{file_name}"
+data["notes"] = notes
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(data, f, ensure_ascii=False, indent=2)
+    f.write("\n")
 PY
 scp "$TMP" ms:/opt/meshcall/pb_public/update.json
 echo "Готово: https://ms.nologs.website/pb/update.json"
