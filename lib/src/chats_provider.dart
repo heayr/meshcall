@@ -248,6 +248,9 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
   /// повторного тапа по крестику и дублей).
   final Set<String> _delivering = {};
 
+  /// Периодический повтор, пока в чате есть недоставленные сообщения.
+  Timer? _retryTimer;
+
   PocketBase get _pb => ref.read(pocketBaseProvider);
   AppDatabase get _db => ref.read(appDatabaseProvider);
 
@@ -310,6 +313,11 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
     );
     final merged = [...messages, ...locals]
       ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+
+    // Кэш с недоставленными сообщениями (крестики переживают перезапуск):
+    // на открытии чата запускаем периодический повтор, чтобы сообщения
+    // ушли сами, как только сеть готова.
+    if (merged.any((m) => m.failed && m.isLocal)) _ensureRetryTimer();
 
     await _subscribe();
     await _watchConnectivity();
@@ -400,6 +408,10 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
     } catch (_) {
       // Монитор недоступен — работает ручной повтор по тапу.
     }
+    ref.onDispose(() {
+      _retryTimer?.cancel();
+      _retryTimer = null;
+    });
   }
 
   /// Повторить все недоставленные сообщения чата (связь вернулась /
@@ -413,6 +425,26 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
     for (final m in failed) {
       await retry(m);
     }
+    // Событие связи может прийти раньше, чем сеть реально готова (handshake
+    // ещё рвётся) — тогда попытка падает. Пока недоставленные остались,
+    // повторяем периодически; когда всё ушло — глушим таймер.
+    final left = (state.value?.messages ?? const <Message>[])
+        .where((m) => m.failed && m.isLocal)
+        .length;
+    if (left == 0) {
+      _retryTimer?.cancel();
+      _retryTimer = null;
+    } else {
+      _ensureRetryTimer();
+    }
+  }
+
+  /// Запустить периодический повтор (10 с), пока есть недоставленные.
+  void _ensureRetryTimer() {
+    _retryTimer ??= Timer.periodic(
+      const Duration(seconds: 10),
+      (_) => unawaited(_retryFailed()),
+    );
   }
 
   /// Вернулись из фона: забираем последнюю страницу с сервера и сливаем с
@@ -558,6 +590,7 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
   void _markFailed(Message local) {
     _updateLocal(local.id, (m) => m.copyWith(failed: true));
     _db.saveMessages([local.copyWith(failed: true)]);
+    _ensureRetryTimer();
   }
 
   Future<void> _deliverText(Message local) async {
