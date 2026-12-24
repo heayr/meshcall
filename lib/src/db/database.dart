@@ -346,6 +346,11 @@ class AppDatabase extends _$AppDatabase {
     await (delete(cachedMessages)..where((t) => t.id.equals(id))).go();
   }
 
+  /// Убрать кэш всех сообщений чата (выход из чата / удаление чата).
+  Future<void> deleteMessagesForChat(String chatId) async {
+    await (delete(cachedMessages)..where((t) => t.chatId.equals(chatId))).go();
+  }
+
   // --- Контакты ----------------------------------------------------------
 
   Future<List<Contact>> contacts() async {

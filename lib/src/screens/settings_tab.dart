@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../auth_controller.dart';
 import '../pb.dart';
+import '../theme.dart';
 import '../update_flow.dart';
 import '../update_service.dart';
 import '../widgets/avatar.dart';
@@ -94,7 +95,12 @@ class SettingsTab extends ConsumerWidget {
                       ListTile(
                         leading: const Icon(Icons.palette_outlined),
                         title: const Text('Тема'),
-                        subtitle: const Text('Системная (светлая/тёмная)'),
+                        subtitle: Text(switch (ref.watch(themeModeProvider)) {
+                          ThemeMode.light => 'Светлая',
+                          ThemeMode.dark => 'Тёмная',
+                          ThemeMode.system => 'Системная',
+                        }),
+                        onTap: () => _pickTheme(context, ref),
                       ),
                       const Divider(height: 1, indent: 16, endIndent: 16),
                       ListTile(
@@ -106,7 +112,9 @@ class SettingsTab extends ConsumerWidget {
                           builder: (context, snapshot) {
                             final v = snapshot.data;
                             return Text(
-                              v == null ? 'Meshcall' : 'Meshcall ${v.versionName}',
+                              v == null
+                                  ? 'Meshcall'
+                                  : 'Meshcall ${v.versionName}',
                             );
                           },
                         ),
@@ -150,6 +158,37 @@ class SettingsTab extends ConsumerWidget {
         ],
       ),
     );
+  }
+
+  /// Применить тему и закрыть меню.
+  Future<void> _pickTheme(BuildContext context, WidgetRef ref) async {
+    final current = ref.read(themeModeProvider);
+    final picked = await showModalBottomSheet<ThemeMode>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final (mode, label) in const [
+              (ThemeMode.system, 'Системная'),
+              (ThemeMode.light, 'Светлая'),
+              (ThemeMode.dark, 'Тёмная'),
+            ])
+              ListTile(
+                leading: Icon(
+                  mode == current
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_off,
+                ),
+                title: Text(label),
+                onTap: () => Navigator.of(ctx).pop(mode),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked == null) return;
+    await ref.read(themeModeProvider.notifier).select(picked);
   }
 
   /// Bottom-sheet редактирования профиля. true — сохранено.
@@ -245,7 +284,9 @@ class _EditProfileSheetState extends ConsumerState<_EditProfileSheet> {
       }
     } catch (_) {
       if (mounted) {
-        setState(() => _error = 'Выбор изображений недоступен на этом устройстве');
+        setState(
+          () => _error = 'Выбор изображений недоступен на этом устройстве',
+        );
       }
     } finally {
       if (mounted) setState(() => _avatarBusy = false);
@@ -316,11 +357,15 @@ class _EditProfileSheetState extends ConsumerState<_EditProfileSheet> {
                                 width: 64,
                                 height: 64,
                                 child: Center(
-                                  child: CircularProgressIndicator(strokeWidth: 2.5),
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.5,
+                                  ),
                                 ),
                               )
                             : Avatar(
-                                name: name.isEmpty ? (auth.username ?? '') : name,
+                                name: name.isEmpty
+                                    ? (auth.username ?? '')
+                                    : name,
                                 radius: 32,
                                 imageUrl: avatarUrlFor(
                                   auth.id,
@@ -439,9 +484,11 @@ class _UpdateTileState extends State<_UpdateTile> {
         return ListTile(
           leading: const Icon(Icons.system_update_alt),
           title: const Text('Проверить обновления'),
-          subtitle: Text(version != null
-              ? 'Текущая версия ${version.versionName}'
-              : 'Проверка…'),
+          subtitle: Text(
+            version != null
+                ? 'Текущая версия ${version.versionName}'
+                : 'Проверка…',
+          ),
           onTap: () => _check(context),
         );
       },

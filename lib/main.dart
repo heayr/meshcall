@@ -61,7 +61,7 @@ class MeshcallApp extends ConsumerWidget {
       debugShowCheckedModeBanner: false,
       theme: buildLightTheme(),
       darkTheme: buildDarkTheme(),
-      themeMode: ThemeMode.system,
+      themeMode: ref.watch(themeModeProvider),
       routerConfig: router,
       // Глобальный слой над всеми маршрутами: карточка входящего вызова
       // с рингтоном (видна и внутри открытого чата/звонка).

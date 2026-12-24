@@ -1,17 +1,86 @@
-# meshcall2
+# Meshcall
 
-A new Flutter project.
+Мессенджер с видеозвонками на Flutter (Android, Windows, macOS, Linux) и
+бэкендом PocketBase + LiveKit. Регистрация по логину (кириллица и латиница),
+подтверждение аккаунта основателем, личные и групповые чаты, голосовые
+сообщения, видеозвонки, автообновление приложения (Android и desktop).
 
-## Getting Started
+## Возможности
 
-This project is a starting point for a Flutter application.
+- **Аккаунты**: вход по логину/паролю, регистрация (логин 4–32 символа:
+  буквы рус/англ, цифры, `_`), ручное одобрение заявок основателем.
+- **Чаты**: личные и групповые, текст и голосовые сообщения, офлайн-кэш
+  (Drift/SQLite), авто-повтор недоставленных сообщений (каждые 10 с, пока
+  есть сеть), realtime через PocketBase.
+- **Управление чатами**: переименовать и покинуть групповой чат, удалить чат,
+  удалить своё сообщение (долгое нажатие), приглашение участников
+  (основатель или `can_invite`).
+- **Звонки**: LiveKit (аудио/видео), история звонков, пуши FCM (Android).
+- **Настройки**: профиль (имя, телефон, аватар), тема (системная/светлая/
+  тёмная), проверка обновлений.
+- **Обновления**: Android — постоянная ссылка `meshcall2.apk` по `update.json`;
+  desktop — архивы GitHub Releases (`desktop-v<версия>`) + `.deb` для
+  Ubuntu/Debian; после входа показывается попап о новой версии.
 
-A few resources to get you started if this is your first Flutter project:
+## Структура
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+```
+lib/
+  main.dart                 точка входа, тема, роутер
+  src/
+    auth_controller.dart    вход/регистрация/сессия, константы и валидация
+    chats_provider.dart     список чатов, сообщения, ретраи, realtime
+    models.dart             Chat/Message/Contact/UserOption и валидаторы
+    calls_provider.dart     звонки LiveKit
+    db/                     офлайн-кэш (Drift)
+    screens/                экраны: чаты, чат, контакты, звонки, настройки,
+                            панель основателя
+    widgets/                аватар, выбор пользователей, сторис
+  theme.dart                темы Material 3 + провайдер темы
+tool/
+  publish_android.sh        сборка APK и публикация update.json (Android)
+  publish_desktop_ci.sh     публикация desktop-архивов из GitHub Release
+  build_deb.sh              сборка .deb (Ubuntu/Debian)
+pb_migrations/              миграции PocketBase (правила доступа, поля)
+test/                       unit/widget-тесты
+.github/workflows/          CI: check (analyze+test) и сборка desktop + release
+```
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+## Быстрый старт
+
+Требуется Flutter (stable), JDK 21 и Android SDK для Android-сборки.
+
+```bash
+flutter pub get
+flutter analyze
+flutter test
+flutter run                 # устройство/эмулятор по умолчанию
+```
+
+Версия приложения задаётся в `pubspec.yaml` (`version: X.Y.Z+N`). Для Android
+`versionCode` после `--split-per-abi` = `N + 2000`; скрипт
+`tool/publish_android.sh` сам читает фактический код из APK и пишет в
+`update.json`.
+
+## Тесты и CI
+
+- `flutter analyze` — без предупреждений.
+- `flutter test` — модели (`Chat`, `Contact`, валидаторы логина и названия
+  чата), тема, экраны входа/регистрации (`test/models_test.dart`,
+  `test/features_test.dart`, `test/widget_test.dart`).
+- Workflow `.github/workflows/build_desktop.yml` на push в `meshcall2`:
+  джоба `check` (analyze + test), затем сборки linux/Windows/macOS, `.deb`,
+  и release-джоба создаёт GitHub Release `desktop-v<версия>` с архивами и
+  `.deb`. Релиз не публикуется, если `check` или любая платформа упала.
+
+## Релиз
+
+1. Поднять версию в `pubspec.yaml`.
+2. `tool/publish_android.sh "заметки"` — APK на постоянную ссылку
+   `meshcall2.apk`, поля Android в `update.json`.
+3. Push в `meshcall2` — CI соберёт desktop и создаст Release.
+4. `tool/publish_desktop_ci.sh <версия> "заметки"` — разложить desktop-архивы
+   на VPS и обновить `platforms` в `update.json`.
+
+Подробная серверная часть (PocketBase, правила, LiveKit, миграции, `.deb`,
+восстановление) — в [DEPLOY.md](DEPLOY.md).

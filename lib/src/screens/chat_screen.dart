@@ -264,9 +264,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         multiSelect: true,
         excludeIds: chat.memberIds.toSet(),
         onPickMulti: (users) async {
-          final ok = await ref
-              .read(chatsProvider.notifier)
-              .addMembers(chat.id, [for (final u in users) u.id]);
+          final ok = await ref.read(chatsProvider.notifier).addMembers(
+            chat.id,
+            [for (final u in users) u.id],
+          );
           if (!mounted) return;
           messenger.showSnackBar(
             SnackBar(
@@ -335,6 +336,36 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               icon: const Icon(Icons.person_add_alt_rounded),
               tooltip: 'Пригласить в чат',
               onPressed: () => _inviteToChat(context, chat!),
+            ),
+          if (chat != null)
+            PopupMenuButton<String>(
+              tooltip: 'Действия с чатом',
+              onSelected: (action) => _onChatAction(context, chat!, action),
+              itemBuilder: (_) => [
+                if (chat!.isGroup)
+                  const PopupMenuItem(
+                    value: 'rename',
+                    child: ListTile(
+                      leading: Icon(Icons.edit_outlined),
+                      title: Text('Переименовать'),
+                    ),
+                  ),
+                if (chat.isGroup)
+                  const PopupMenuItem(
+                    value: 'leave',
+                    child: ListTile(
+                      leading: Icon(Icons.logout_rounded),
+                      title: Text('Покинуть чат'),
+                    ),
+                  ),
+                const PopupMenuItem(
+                  value: 'delete',
+                  child: ListTile(
+                    leading: Icon(Icons.delete_outline_rounded),
+                    title: Text('Удалить чат'),
+                  ),
+                ),
+              ],
             ),
           IconButton(
             icon: const Icon(Icons.call_rounded),
@@ -434,6 +465,166 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     );
   }
 
+  /// Действия с чатом: переименовать / покинуть / удалить.
+  Future<void> _onChatAction(
+    BuildContext context,
+    Chat chat,
+    String action,
+  ) async {
+    final notifier = ref.read(chatsProvider.notifier);
+    final messenger = ScaffoldMessenger.of(context);
+    switch (action) {
+      case 'rename':
+        final controller = TextEditingController(text: chat.title);
+        final name = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Переименовать чат'),
+            content: TextField(
+              controller: controller,
+              autofocus: true,
+              maxLength: 64,
+              decoration: const InputDecoration(hintText: 'Название чата'),
+              onSubmitted: (v) => Navigator.of(ctx).pop(v),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('Отмена'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(controller.text),
+                child: const Text('Сохранить'),
+              ),
+            ],
+          ),
+        );
+        controller.dispose();
+        if (name == null || !mounted) return;
+        if (name.trim().isEmpty) {
+          // Пустое имя — вернуть название по собеседнику (поле name = '').
+          final ok = await notifier.renameChat(chat.id, '');
+          if (!mounted) return;
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text(
+                ok ? 'Название сброшено' : 'Не удалось переименовать чат',
+              ),
+            ),
+          );
+          return;
+        }
+        final error = validateChatName(name);
+        if (error != null) {
+          messenger.showSnackBar(SnackBar(content: Text(error)));
+          return;
+        }
+        final ok = await notifier.renameChat(chat.id, name);
+        if (!mounted) return;
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              ok ? 'Чат переименован' : 'Не удалось переименовать чат',
+            ),
+          ),
+        );
+      case 'leave':
+        final leave = await _confirm(
+          context,
+          title: 'Покинуть чат?',
+          text: 'Вы больше не будете видеть сообщения этого чата.',
+          confirmLabel: 'Покинуть',
+        );
+        if (leave != true || !mounted) return;
+        final ok = await notifier.leaveChat(chat.id);
+        if (!mounted) return;
+        if (ok) {
+          _closeAfterAction();
+          messenger.showSnackBar(
+            const SnackBar(content: Text('Вы вышли из чата')),
+          );
+        } else {
+          messenger.showSnackBar(
+            const SnackBar(content: Text('Не удалось выйти из чата')),
+          );
+        }
+      case 'delete':
+        final del = await _confirm(
+          context,
+          title: 'Удалить чат?',
+          text: 'Чат и история сообщений удалятся для всех участников.',
+          confirmLabel: 'Удалить',
+        );
+        if (del != true || !mounted) return;
+        final ok = await notifier.deleteChat(chat.id);
+        if (!mounted) return;
+        if (ok) {
+          _closeAfterAction();
+          messenger.showSnackBar(const SnackBar(content: Text('Чат удалён')));
+        } else {
+          messenger.showSnackBar(
+            const SnackBar(content: Text('Не удалось удалить чат')),
+          );
+        }
+    }
+  }
+
+  Future<bool?> _confirm(
+    BuildContext context, {
+    required String title,
+    required String text,
+    required String confirmLabel,
+  }) {
+    return showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(text),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(confirmLabel),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// После выхода/удаления закрыть чат (на телефоне — назад, на десктопе —
+  /// вернуться к списку).
+  void _closeAfterAction() {
+    if (!mounted) return;
+    if (widget.showBack && context.canPop()) {
+      context.pop();
+    } else {
+      context.go('/chats');
+    }
+  }
+
+  /// Удаление своего сообщения (долгое нажатие → подтверждение).
+  Future<void> _deleteMessage(Message message) async {
+    final ok = await _confirm(
+      context,
+      title: 'Удалить сообщение?',
+      text: 'Сообщение исчезнет у всех участников чата.',
+      confirmLabel: 'Удалить',
+    );
+    if (ok != true || !mounted) return;
+    final done = await ref
+        .read(messagesProvider(widget.chatId).notifier)
+        .deleteMessage(message);
+    if (!mounted) return;
+    if (!done) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Не удалось удалить сообщение')),
+      );
+    }
+  }
+
   /// Пузырь сообщения: свои — справа (primary), чужие — слева.
   Widget _bubble(BuildContext context, Message message, bool mine) {
     if (message.isVoice) return _voiceBubble(message, mine);
@@ -442,59 +633,62 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     const radius = 18.0;
     return Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * 0.72,
-        ),
-        margin: const EdgeInsets.symmetric(vertical: 4),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-        decoration: BoxDecoration(
-          color: mine ? scheme.primary : scheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.only(
-            topLeft: const Radius.circular(radius),
-            topRight: const Radius.circular(radius),
-            bottomLeft: Radius.circular(mine ? radius : 6),
-            bottomRight: Radius.circular(mine ? 6 : radius),
+      child: GestureDetector(
+        onLongPress: mine ? () => _deleteMessage(message) : null,
+        child: Container(
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.of(context).size.width * 0.72,
           ),
-        ),
-        child: Column(
-          crossAxisAlignment: mine
-              ? CrossAxisAlignment.end
-              : CrossAxisAlignment.start,
-          children: [
-            Text(
-              message.text,
-              style: theme.textTheme.bodyLarge?.copyWith(
-                color: mine ? scheme.onPrimary : scheme.onSurface,
-              ),
+          margin: const EdgeInsets.symmetric(vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          decoration: BoxDecoration(
+            color: mine ? scheme.primary : scheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.only(
+              topLeft: const Radius.circular(radius),
+              topRight: const Radius.circular(radius),
+              bottomLeft: Radius.circular(mine ? radius : 6),
+              bottomRight: Radius.circular(mine ? 6 : radius),
             ),
-            const SizedBox(height: 2),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  formatMessageTime(message.createdAt),
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: mine
-                        ? scheme.onPrimary.withValues(alpha: 0.7)
-                        : scheme.onSurfaceVariant,
-                  ),
+          ),
+          child: Column(
+            crossAxisAlignment: mine
+                ? CrossAxisAlignment.end
+                : CrossAxisAlignment.start,
+            children: [
+              Text(
+                message.text,
+                style: theme.textTheme.bodyLarge?.copyWith(
+                  color: mine ? scheme.onPrimary : scheme.onSurface,
                 ),
-                if (mine) ...[
-                  const SizedBox(width: 4),
-                  // ✓ — доставлено, ✓✓ — прочитано; ✕ — не дошло (тап = повтор).
-                  if (message.failed)
-                    _failedMark(message)
-                  else
-                    Icon(
-                      message.read ? Icons.done_all : Icons.done,
-                      size: 15,
-                      color: scheme.onPrimary.withValues(alpha: 0.7),
+              ),
+              const SizedBox(height: 2),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    formatMessageTime(message.createdAt),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: mine
+                          ? scheme.onPrimary.withValues(alpha: 0.7)
+                          : scheme.onSurfaceVariant,
                     ),
+                  ),
+                  if (mine) ...[
+                    const SizedBox(width: 4),
+                    // ✓ — доставлено, ✓✓ — прочитано; ✕ — не дошло (тап = повтор).
+                    if (message.failed)
+                      _failedMark(message)
+                    else
+                      Icon(
+                        message.read ? Icons.done_all : Icons.done,
+                        size: 15,
+                        color: scheme.onPrimary.withValues(alpha: 0.7),
+                      ),
+                  ],
                 ],
-              ],
-            ),
-          ],
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -506,16 +700,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       message: 'Не отправлено. Нажмите, чтобы повторить',
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: () => ref
-            .read(messagesProvider(widget.chatId).notifier)
-            .retry(message),
+        onTap: () =>
+            ref.read(messagesProvider(widget.chatId).notifier).retry(message),
         child: const Padding(
           padding: EdgeInsets.symmetric(horizontal: 2),
-          child: Icon(
-            Icons.cancel_rounded,
-            size: 16,
-            color: Color(0xFFFFCDD2),
-          ),
+          child: Icon(Icons.cancel_rounded, size: 16, color: Color(0xFFFFCDD2)),
         ),
       ),
     );
@@ -530,93 +719,98 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         _playingId == message.id && _voicePlayer.state == PlayerState.playing;
     return Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * 0.72,
-        ),
-        margin: const EdgeInsets.symmetric(vertical: 4),
-        padding: const EdgeInsets.fromLTRB(6, 6, 14, 8),
-        decoration: BoxDecoration(
-          color: mine ? scheme.primary : scheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.only(
-            topLeft: const Radius.circular(radius),
-            topRight: const Radius.circular(radius),
-            bottomLeft: Radius.circular(mine ? radius : 6),
-            bottomRight: Radius.circular(mine ? 6 : radius),
+      child: GestureDetector(
+        onLongPress: mine ? () => _deleteMessage(message) : null,
+        child: Container(
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.of(context).size.width * 0.72,
           ),
-        ),
-        child: Column(
-          crossAxisAlignment: mine
-              ? CrossAxisAlignment.end
-              : CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                GestureDetector(
-                  onTap: () => _toggleVoice(message),
-                  child: SizedBox(
-                    width: 44,
-                    height: 44,
-                    child: Icon(
-                      playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                      size: 30,
-                      color: mine ? scheme.onPrimary : scheme.primary,
+          margin: const EdgeInsets.symmetric(vertical: 4),
+          padding: const EdgeInsets.fromLTRB(6, 6, 14, 8),
+          decoration: BoxDecoration(
+            color: mine ? scheme.primary : scheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.only(
+              topLeft: const Radius.circular(radius),
+              topRight: const Radius.circular(radius),
+              bottomLeft: Radius.circular(mine ? radius : 6),
+              bottomRight: Radius.circular(mine ? 6 : radius),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: mine
+                ? CrossAxisAlignment.end
+                : CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  GestureDetector(
+                    onTap: () => _toggleVoice(message),
+                    child: SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: Icon(
+                        playing
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded,
+                        size: 30,
+                        color: mine ? scheme.onPrimary : scheme.primary,
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  formatVoiceDuration(message.voiceSec),
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: mine ? scheme.onPrimary : scheme.onSurface,
+                  const SizedBox(width: 4),
+                  Text(
+                    formatVoiceDuration(message.voiceSec),
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: mine ? scheme.onPrimary : scheme.onSurface,
+                    ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 2),
-            SizedBox(
-              width: 150,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(2),
-                child: LinearProgressIndicator(
-                  value: _playingId == message.id ? _playFrac : 0,
-                  minHeight: 3,
-                  backgroundColor: (mine ? scheme.onPrimary : scheme.primary)
-                      .withValues(alpha: 0.25),
-                  valueColor: AlwaysStoppedAnimation(
-                    mine ? scheme.onPrimary : scheme.primary,
+                ],
+              ),
+              const SizedBox(height: 2),
+              SizedBox(
+                width: 150,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(2),
+                  child: LinearProgressIndicator(
+                    value: _playingId == message.id ? _playFrac : 0,
+                    minHeight: 3,
+                    backgroundColor: (mine ? scheme.onPrimary : scheme.primary)
+                        .withValues(alpha: 0.25),
+                    valueColor: AlwaysStoppedAnimation(
+                      mine ? scheme.onPrimary : scheme.primary,
+                    ),
                   ),
                 ),
               ),
-            ),
-            const SizedBox(height: 2),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  formatMessageTime(message.createdAt),
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: mine
-                        ? scheme.onPrimary.withValues(alpha: 0.7)
-                        : scheme.onSurfaceVariant,
-                  ),
-                ),
-                if (mine) ...[
-                  const SizedBox(width: 4),
-                  if (message.failed)
-                    _failedMark(message)
-                  else
-                    Icon(
-                      message.read ? Icons.done_all : Icons.done,
-                      size: 15,
-                      color: scheme.onPrimary.withValues(alpha: 0.7),
+              const SizedBox(height: 2),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    formatMessageTime(message.createdAt),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: mine
+                          ? scheme.onPrimary.withValues(alpha: 0.7)
+                          : scheme.onSurfaceVariant,
                     ),
+                  ),
+                  if (mine) ...[
+                    const SizedBox(width: 4),
+                    if (message.failed)
+                      _failedMark(message)
+                    else
+                      Icon(
+                        message.read ? Icons.done_all : Icons.done,
+                        size: 15,
+                        color: scheme.onPrimary.withValues(alpha: 0.7),
+                      ),
+                  ],
                 ],
-              ],
-            ),
-          ],
+              ),
+            ],
+          ),
         ),
       ),
     );

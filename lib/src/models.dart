@@ -30,6 +30,9 @@ class Chat {
   /// Имя файла аватара собеседника (пусто — показываем инициалы).
   final String avatarFile;
 
+  /// Групповой чат (больше двух участников) — его можно «покинуть».
+  bool get isGroup => memberIds.length > 2;
+
   factory Chat.fromRecord(RecordModel record, String myId) {
     final members = record.get<List<RecordModel>>('expand.members');
     RecordModel? other;
@@ -312,6 +315,14 @@ DateTime parseDate(String value) {
     return DateTime.now();
   }
   return DateTime.parse(value).toLocal();
+}
+
+/// Валидация названия чата: пусто — сброс к имени собеседника;
+/// иначе не длиннее 64 символов (лимит поля `chats.name`).
+String? validateChatName(String? value) {
+  final s = (value ?? '').trim();
+  if (s.length > 64) return 'Название чата — не длиннее 64 символов';
+  return null;
 }
 
 /// Длительность голосового в пузыре: М:СС.

@@ -18,7 +18,8 @@ final chatsProvider = AsyncNotifierProvider<ChatsNotifier, List<Chat>>(
   ChatsNotifier.new,
 );
 
-class ChatsNotifier extends AsyncNotifier<List<Chat>> with WidgetsBindingObserver {
+class ChatsNotifier extends AsyncNotifier<List<Chat>>
+    with WidgetsBindingObserver {
   PocketBase get _pb => ref.read(pocketBaseProvider);
   AppDatabase get _db => ref.read(appDatabaseProvider);
 
@@ -107,26 +108,33 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> with WidgetsBindingObserve
         next.removeWhere((c) => c.id == incoming.id);
       case 'create':
       case 'update':
-        final i = next.indexWhere((c) => c.id == incoming.id);
-        if (i < 0) {
-          next.add(incoming);
-        } else if (incoming.memberIds.isEmpty) {
-          // Событие без expand.members — сохраняем имя/участников,
-          // обновляем только превью и время.
-          next[i] = current[i].copyWith(
-            lastMessage: incoming.lastMessage,
-            lastSenderId: incoming.lastSenderId,
-            updatedAt: incoming.updatedAt,
-          );
+        if (incoming.memberIds.isNotEmpty &&
+            !incoming.memberIds.contains(myId)) {
+          // Меня исключили из участников (или я сам вышел) — чат убираем.
+          next.removeWhere((c) => c.id == incoming.id);
         } else {
-          next[i] = incoming;
+          final i = next.indexWhere((c) => c.id == incoming.id);
+          if (i < 0) {
+            next.add(incoming);
+          } else if (incoming.memberIds.isEmpty) {
+            // Событие без expand.members — сохраняем имя/участников,
+            // обновляем только превью и время.
+            next[i] = current[i].copyWith(
+              lastMessage: incoming.lastMessage,
+              lastSenderId: incoming.lastSenderId,
+              updatedAt: incoming.updatedAt,
+            );
+          } else {
+            next[i] = incoming;
+          }
         }
     }
     next.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     state = AsyncData(next);
 
     // Кэш: сохраняем изменение fire-and-forget.
-    if (e.action == 'delete') {
+    final stillMine = next.any((c) => c.id == incoming.id);
+    if (e.action == 'delete' || !stillMine) {
       _db.deleteChat(incoming.id);
     } else {
       final i = current.indexWhere((c) => c.id == incoming.id);
@@ -192,13 +200,100 @@ class ChatsNotifier extends AsyncNotifier<List<Chat>> with WidgetsBindingObserve
 
     try {
       // Правило update: members менять может основатель/can_invite-участник.
-      await _pb.collection('chats').update(chatId, body: {
-        'members': merged.toList(),
-      });
+      await _pb
+          .collection('chats')
+          .update(chatId, body: {'members': merged.toList()});
       return true;
     } catch (_) {
       return false;
     }
+  }
+
+  /// Переименовать чат (поле `name`). Пустое имя — сброс к имени
+  /// собеседника. Меняется только `name`, поэтому правило update пускает
+  /// любого участника. Возвращает true при успехе.
+  Future<bool> renameChat(String chatId, String name) async {
+    final title = name.trim();
+    if (validateChatName(title) != null) return false;
+    try {
+      await _pb.collection('chats').update(chatId, body: {'name': title});
+      await _reloadChat(chatId);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Перечитать один чат (с expand.members) и обновить список и кэш.
+  Future<void> _reloadChat(String chatId) async {
+    final myId = _pb.authStore.record?.id ?? '';
+    try {
+      final r = await _pb.collection('chats').getOne(chatId, expand: 'members');
+      final updated = Chat.fromRecord(r, myId);
+      await _upsertChat(updated);
+    } catch (_) {
+      // Не критично: realtime-событие всё равно обновит список.
+    }
+  }
+
+  Future<void> _upsertChat(Chat updated) async {
+    final current = state.value ?? const <Chat>[];
+    final next = [
+      for (final c in current)
+        if (c.id == updated.id) updated else c,
+    ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    state = AsyncData(next);
+    await _db.saveChats([updated]);
+  }
+
+  /// Покинуть групповой чат: убрать себя из участников. Правило update
+  /// на сервере разрешает участнику убрать только себя.
+  Future<bool> leaveChat(String chatId) async {
+    final myId = _pb.authStore.record?.id ?? '';
+    if (myId.isEmpty) return false;
+    final chats = state.value ?? const <Chat>[];
+    Chat? chat;
+    for (final c in chats) {
+      if (c.id == chatId) {
+        chat = c;
+        break;
+      }
+    }
+    if (chat == null || !chat.memberIds.contains(myId)) return false;
+    final left = [
+      for (final id in chat.memberIds)
+        if (id != myId) id,
+    ];
+    if (left.isEmpty) return false;
+    try {
+      await _pb.collection('chats').update(chatId, body: {'members': left});
+      await _forgetChat(chatId);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Удалить чат у всех участников (правило delete: любой участник).
+  Future<bool> deleteChat(String chatId) async {
+    try {
+      await _pb.collection('chats').delete(chatId);
+      await _forgetChat(chatId);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Убрать чат из списка и локального кэша (выход/удаление/исключение).
+  Future<void> _forgetChat(String chatId) async {
+    final current = state.value ?? const <Chat>[];
+    state = AsyncData([
+      for (final c in current)
+        if (c.id != chatId) c,
+    ]);
+    await _db.deleteChat(chatId);
+    await _db.deleteMessagesForChat(chatId);
   }
 }
 
@@ -359,18 +454,12 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
       ];
       if (older.isNotEmpty) await _db.saveMessages(older);
       state = AsyncData(
-        MessagesState(
-          messages: merged,
-          hasMore: page.page < page.totalPages,
-        ),
+        MessagesState(messages: merged, hasMore: page.page < page.totalPages),
       );
     } catch (_) {
       // Ошибка сети — оставляем уже загруженное, можно повторить позже.
       state = AsyncData(
-        MessagesState(
-          messages: current.messages,
-          hasMore: current.hasMore,
-        ),
+        MessagesState(messages: current.messages, hasMore: current.hasMore),
       );
     }
   }
@@ -507,15 +596,14 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
         } else {
           // Эхо своего сообщения: убираем локальную копию (если она ещё в
           // списке), чтобы не было дубля. Кэш локальной копии тоже чистим.
-          final locals =
-              next
-                  .where(
-                    (m) =>
-                        m.isLocal &&
-                        m.text == message.text &&
-                        m.voiceSec == message.voiceSec,
-                  )
-                  .toList();
+          final locals = next
+              .where(
+                (m) =>
+                    m.isLocal &&
+                    m.text == message.text &&
+                    m.voiceSec == message.voiceSec,
+              )
+              .toList();
           next.removeWhere((m) => locals.contains(m));
           for (final m in locals) {
             _db.deleteMessage(m.id);
@@ -567,7 +655,10 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
 
   void _updateLocal(String id, Message Function(Message) update) {
     final current = state.value?.messages ?? const <Message>[];
-    _setMessages([for (final m in current) if (m.id == id) update(m) else m]);
+    _setMessages([
+      for (final m in current)
+        if (m.id == id) update(m) else m,
+    ]);
   }
 
   /// Отправка: сразу добавляем сообщение в список (оптимистично).
@@ -652,7 +743,9 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
               'author': _pb.authStore.record?.id ?? '',
               'voice_sec': local.voiceSec,
             },
-            files: [http.MultipartFile.fromBytes('voice', bytes, filename: name)],
+            files: [
+              http.MultipartFile.fromBytes('voice', bytes, filename: name),
+            ],
           )
           .timeout(_sendTimeout);
       final message = Message.fromRecord(record);
@@ -688,6 +781,67 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
       }
     } finally {
       _delivering.remove(message.id);
+    }
+  }
+
+  /// Удалить своё сообщение: недоставленное локальное просто убираем,
+  /// серверное — DELETE (правило: только автор), при ошибке возвращаем.
+  Future<bool> deleteMessage(Message message) async {
+    final current = state.value;
+    if (current == null) return false;
+    _setMessages([
+      for (final m in current.messages)
+        if (m.id != message.id) m,
+    ]);
+    unawaited(_db.deleteMessage(message.id));
+    if (message.isLocal) return true;
+    try {
+      await _pb.collection('messages').delete(message.id);
+      unawaited(_refreshChatPreview());
+      return true;
+    } catch (_) {
+      // Не удалось на сервере — возвращаем сообщение на место.
+      final now = state.value;
+      if (now != null) {
+        final restored = [...now.messages, message]
+          ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+        _setMessages(restored);
+        unawaited(_db.saveMessages([message]));
+      }
+      return false;
+    }
+  }
+
+  /// После удаления сообщения: превью чата — по последнему оставшемуся,
+  /// иначе очищаем (best-effort).
+  Future<void> _refreshChatPreview() async {
+    try {
+      final page = await _pb
+          .collection('messages')
+          .getList(
+            page: 1,
+            perPage: 1,
+            filter: 'chat="$chatId"',
+            sort: '-created',
+          );
+      final latest = page.items.isEmpty ? null : page.items.first;
+      await _pb
+          .collection('chats')
+          .update(
+            chatId,
+            body: {
+              'last_message': latest == null
+                  ? ''
+                  : (latest.getStringValue('text').isNotEmpty
+                        ? latest.getStringValue('text')
+                        : 'Голосовое сообщение'),
+              'last_sender': latest?.getStringValue('author') ?? '',
+              if (latest != null)
+                'last_message_at': latest.getStringValue('created'),
+            },
+          );
+    } catch (_) {
+      // Превью некритично.
     }
   }
 

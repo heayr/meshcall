@@ -9,6 +9,7 @@ on:
     branches: [meshcall2]
     paths:
       - 'lib/**'
+      - 'test/**'
       - 'pubspec.yaml'
       - 'pubspec.lock'
       - '.github/workflows/build_desktop.yml'
@@ -17,6 +18,19 @@ permissions:
   contents: write
 
 jobs:
+  # Быстрые проверки на каждый push: статический анализ + unit/widget-тесты.
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+
   windows:
     runs-on: windows-latest
     steps:
@@ -93,7 +107,7 @@ jobs:
 
   # .deb добавляется в тот же release, что и архивы трёх ОС.
   release:
-    needs: [linux, windows, macos]
+    needs: [check, linux, windows, macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
