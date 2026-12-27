@@ -244,7 +244,7 @@ class _NewChatSheetState extends ConsumerState<NewChatSheet> {
                   onSubmitted: (_) => _searchNow(),
                   textInputAction: TextInputAction.search,
                   decoration: const InputDecoration(
-                    hintText: 'Логин (@username) или телефон',
+                    hintText: '@никнейм или телефон',
                     prefixIcon: Icon(Icons.search),
                     isDense: true,
                   ),

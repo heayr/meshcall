@@ -100,7 +100,11 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
               TextFormField(
                 controller: _username,
                 textInputAction: TextInputAction.next,
-                decoration: const InputDecoration(labelText: 'Логин'),
+                decoration: const InputDecoration(
+                  labelText: '@никнейм',
+                  helperText: 'Чтобы вас могли найти по никнейму (как в Telegram)',
+                  prefixText: '@',
+                ),
                 validator: validateUsername,
               ),
               const SizedBox(height: 16),

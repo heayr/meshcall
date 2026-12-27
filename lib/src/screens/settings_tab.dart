@@ -91,7 +91,7 @@ class SettingsTab extends ConsumerWidget {
                     children: [
                       ListTile(
                         leading: const Icon(Icons.person_outline),
-                        title: const Text('Логин'),
+                        title: const Text('@никнейм'),
                         subtitle: Text(auth.username ?? ''),
                       ),
                       const Divider(height: 1, indent: 16, endIndent: 16),
@@ -466,8 +466,8 @@ class _EditProfileSheetState extends ConsumerState<_EditProfileSheet> {
                   Icons.person_outline,
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
-                title: Text(auth.username ?? ''),
-                subtitle: const Text('Логин — изменить нельзя'),
+                title: Text('@${auth.username ?? ''}'),
+                subtitle: const Text('Никнейм — изменить нельзя'),
                 dense: true,
               ),
               if (_error != null) ...[

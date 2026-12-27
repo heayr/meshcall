@@ -90,7 +90,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 controller: _username,
                 textInputAction: TextInputAction.next,
                 autofillHints: const [AutofillHints.username],
-                decoration: const InputDecoration(labelText: 'Логин'),
+                decoration: const InputDecoration(labelText: '@никнейм'),
                 validator: validateUsername,
               ),
               const SizedBox(height: 16),
