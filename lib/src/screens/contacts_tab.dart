@@ -79,15 +79,14 @@ class _ContactsTabState extends ConsumerState<ContactsTab> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (sheetContext) => UserPickerSheet(
+      builder: (_) => UserPickerSheet(
         title: 'Добавить контакт',
         phonebook: true,
         multiSelect: true,
         confirmLabel: 'Добавить',
-        onPickMulti: (users) {
-          Navigator.of(sheetContext).pop();
-          _addContacts(users);
-        },
+        // Sheet закрывает сам UserPickerSheet (_submitMulti); повторный pop
+        // здесь снял бы с навигатора всю оболочку — получался чёрный экран.
+        onPickMulti: _addContacts,
       ),
     );
   }

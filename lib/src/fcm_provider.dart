@@ -36,6 +36,12 @@ final fcmProvider = Provider<FcmController>((ref) {
     if (ref.read(authControllerProvider).status != AuthStatus.active) return;
     ref.read(routerProvider).push('/chat/$chatId');
   };
+  // Тап по уведомлению о голосовом канале — открыть экран канала.
+  controller.onOpenVoice = (channelId, chatId) {
+    if (channelId.isEmpty) return;
+    if (ref.read(authControllerProvider).status != AuthStatus.active) return;
+    ref.read(routerProvider).push('/voice/$channelId');
+  };
   ref.onDispose(controller.dispose);
   return controller;
 });
@@ -81,6 +87,9 @@ class FcmController {
 
   /// Тап по уведомлению о сообщении: открыть чат [chatId].
   void Function(String chatId)? onOpenChat;
+
+  /// Тап по уведомлению о голосовом канале: открыть канал [channelId].
+  void Function(String channelId, String chatId)? onOpenVoice;
 
   void dispose() {
     _refreshSub?.cancel();
@@ -186,6 +195,9 @@ class FcmController {
     } else if (kind == 'call') {
       final parts = rest.split('|');
       onOpenCall?.call(parts[0], parts.length > 1 ? parts[1] : '');
+    } else if (kind == 'voice') {
+      final parts = rest.split('|');
+      onOpenVoice?.call(parts[0], parts.length > 1 ? parts[1] : '');
     }
   }
 
@@ -212,6 +224,18 @@ class FcmController {
         title: message.notification?.title ?? 'Новое сообщение',
         body: message.notification?.body ?? '',
         payload: 'chat|$chatId',
+        playSound: true,
+      );
+    } else if (type == 'voice_channel') {
+      final channelId = (message.data['channel'] ?? '').toString();
+      if (channelId.isEmpty) return;
+      await _showLocalNotification(
+        id: channelId.hashCode & 0x7fffffff,
+        channelId: _messagesChannelId,
+        channelName: _messagesChannelName,
+        title: message.notification?.title ?? 'Голосовой канал',
+        body: message.notification?.body ?? '',
+        payload: 'voice|$channelId|$chatId',
         playSound: true,
       );
     } else if (type == 'incoming_call') {
@@ -275,6 +299,11 @@ class FcmController {
       if (chatId.isEmpty) return;
       debugPrint('fcm: tap new_message chat=$chatId');
       onOpenChat?.call(chatId);
+    } else if (type == 'voice_channel') {
+      final channelId = (message.data['channel'] ?? '').toString();
+      if (channelId.isEmpty) return;
+      debugPrint('fcm: tap voice_channel channel=$channelId');
+      onOpenVoice?.call(channelId, chatId);
     }
   }
 

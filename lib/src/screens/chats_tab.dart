@@ -7,6 +7,7 @@ import '../local_aliases.dart';
 import '../models.dart';
 import '../pb.dart';
 import '../responsive.dart';
+import '../voice_provider.dart';
 import '../widgets/avatar.dart';
 import '../widgets/story_bar.dart';
 import 'chat_screen.dart';
@@ -158,14 +159,42 @@ class _ChatsTabState extends ConsumerState<ChatsTab> {
         ? (aliasesMap[chat.otherId] ?? chat.title)
         : chat.title;
 
+    final voiceCount = ref.watch(voiceActiveInChatProvider(chat.id));
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       selected: widget.chatId == chat.id,
       onTap: () => openChatRoute(context, chat.id),
-      leading: Avatar(
-        name: displayTitle,
-        radius: 26,
-        imageUrl: avatarUrlFor(chat.otherId, chat.avatarFile),
+      leading: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Avatar(
+            name: displayTitle,
+            radius: 26,
+            imageUrl: avatarUrlFor(chat.otherId, chat.avatarFile),
+          ),
+          // Зелёный индикатор: в группе сейчас идёт голосовой эфир.
+          if (voiceCount > 0)
+            Positioned(
+              right: -2,
+              bottom: -2,
+              child: Container(
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF2E7D32),
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: theme.colorScheme.surface,
+                    width: 2,
+                  ),
+                ),
+                child: const Icon(
+                  Icons.call_rounded,
+                  size: 11,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+        ],
       ),
       title: Text(
         displayTitle,

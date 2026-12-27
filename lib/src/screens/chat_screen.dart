@@ -12,11 +12,14 @@ import 'package:record/record.dart';
 
 import '../auth_controller.dart';
 import '../calls_provider.dart';
+import '../censorship.dart';
 import '../chats_provider.dart';
 import '../local_aliases.dart';
 import '../models.dart';
 import '../pb.dart';
+import '../voice_provider.dart';
 import '../widgets/avatar.dart';
+import '../widgets/voice_mini_panel.dart';
 import 'user_picker.dart';
 
 /// Экран чата: сообщения (свои справа), поле ввода, отправка.
@@ -418,59 +421,407 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         ),
       ),
       body: SafeArea(
-        child: messagesAsync.when(
-          data: (msgs) {
-            final messages = msgs.messages;
-            if (messages.isEmpty) {
-              return Center(
-                child: Text(
-                  'Сообщений пока нет',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+        child: Column(
+          children: [
+            if (chat != null && chat.isGroup)
+              _voiceChannelsSection(context, chat),
+            Expanded(
+              child: messagesAsync.when(
+                data: (msgs) {
+                  final messages = msgs.messages;
+                  if (messages.isEmpty) {
+                    return Center(
+                      child: Text(
+                        'Сообщений пока нет',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    );
+                  }
+                  final showLoader = msgs.hasMore || msgs.loadingMore;
+                  return ListView.builder(
+                    controller: _scroll,
+                    reverse: true,
+                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+                    itemCount: messages.length + (showLoader ? 1 : 0),
+                    itemBuilder: (_, i) {
+                      // Последний элемент reverse-списка — индикатор догрузки вверху.
+                      if (i >= messages.length) {
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: Center(
+                            child: msgs.loadingMore
+                                ? const SizedBox(
+                                    width: 20,
+                                    height: 20,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const SizedBox(height: 20),
+                          ),
+                        );
+                      }
+                      final message = messages[messages.length - 1 - i];
+                      return _bubble(context, message, message.authorId == myId);
+                    },
+                  );
+                },
+                loading: () => const Center(child: CircularProgressIndicator()),
+                error: (e, _) => Center(
+                  child: Text(
+                    'Не удалось загрузить сообщения',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
-              );
-            }
-            final showLoader = msgs.hasMore || msgs.loadingMore;
-            return ListView.builder(
-              controller: _scroll,
-              reverse: true,
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-              itemCount: messages.length + (showLoader ? 1 : 0),
-              itemBuilder: (_, i) {
-                // Последний элемент reverse-списка — индикатор догрузки вверху.
-                if (i >= messages.length) {
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Center(
-                      child: msgs.loadingMore
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const SizedBox(height: 20),
-                    ),
-                  );
-                }
-                final message = messages[messages.length - 1 - i];
-                return _bubble(context, message, message.authorId == myId);
-              },
-            );
-          },
-          loading: () => const Center(child: CircularProgressIndicator()),
-          error: (e, _) => Center(
-            child: Text(
-              'Не удалось загрузить сообщения',
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
-          ),
+            if (widget.showBack) const VoiceMiniPanel(),
+          ],
         ),
       ),
       bottomNavigationBar: _inputBar(theme),
     );
+  }
+
+  // --- Голосовые каналы группы (Discord-подобные) -------------------------
+
+  bool _canManageVoice(Chat chat) {
+    final auth = ref.watch(authControllerProvider);
+    final myId = ref.read(pocketBaseProvider).authStore.record?.id ?? '';
+    return auth.isFounder ||
+        auth.canInvite ||
+        (chat.ownerId.isNotEmpty && chat.ownerId == myId);
+  }
+
+  Widget _voiceChannelsSection(BuildContext context, Chat chat) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final channels = ref.watch(voiceChannelsForChatProvider(chat.id));
+    final canManage = _canManageVoice(chat);
+    if (channels.isEmpty && !canManage) return const SizedBox.shrink();
+    final roomState = ref.watch(voiceRoomProvider);
+
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
+      ),
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.volume_up_rounded, size: 16, color: scheme.primary),
+              const SizedBox(width: 6),
+              Text(
+                'Голосовые каналы',
+                style: theme.textTheme.labelLarge?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const Spacer(),
+              if (canManage)
+                TextButton.icon(
+                  onPressed: () => _createVoiceChannel(chat),
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const Text('Создать'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                ),
+            ],
+          ),
+          if (channels.isEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 2),
+              child: Text(
+                'Создайте канал — участники группы смогут зайти и поговорить',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            )
+          else
+            SizedBox(
+              height: 58,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: channels.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (_, i) => _voiceChannelCard(
+                  context,
+                  chat,
+                  channels[i],
+                  canManage,
+                  roomState,
+                  theme,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _voiceChannelCard(
+    BuildContext context,
+    Chat chat,
+    VoiceChannel channel,
+    bool canManage,
+    VoiceRoomState roomState,
+    ThemeData theme,
+  ) {
+    final scheme = theme.colorScheme;
+    final count = ref.watch(voiceParticipantsForChannelProvider(channel.id)).length;
+    final joined =
+        roomState.channelId == channel.id &&
+        (roomState.connected || roomState.connecting);
+    const green = Color(0xFF2E7D32);
+    return Material(
+      color: joined ? scheme.primaryContainer : scheme.surfaceContainerHighest,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () => context.push('/voice/${channel.id}'),
+        onLongPress: canManage
+            ? () => _voiceChannelActions(context, chat, channel)
+            : null,
+        child: Container(
+          width: 184,
+          padding: const EdgeInsets.fromLTRB(10, 6, 2, 6),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: joined ? scheme.primary : scheme.outlineVariant,
+            ),
+          ),
+          child: Row(
+            children: [
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Icon(
+                    Icons.volume_up_rounded,
+                    size: 22,
+                    color: count > 0 ? green : scheme.onSurfaceVariant,
+                  ),
+                  if (count > 0)
+                    Positioned(
+                      right: -3,
+                      top: -2,
+                      child: Container(
+                        width: 9,
+                        height: 9,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF30D158),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: joined
+                                ? scheme.primaryContainer
+                                : scheme.surfaceContainerHighest,
+                            width: 1.5,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      channel.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    Text(
+                      joined
+                          ? 'Вы в канале'
+                          : (count > 0 ? '$count в канале' : 'Свободно'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: joined
+                            ? scheme.primary
+                            : (count > 0 ? green : scheme.onSurfaceVariant),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (canManage)
+                SizedBox(
+                  width: 30,
+                  height: 38,
+                  child: IconButton(
+                    padding: EdgeInsets.zero,
+                    iconSize: 18,
+                    tooltip: 'Действия канала',
+                    icon: Icon(
+                      Icons.more_vert_rounded,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    onPressed: () =>
+                        _voiceChannelActions(context, chat, channel),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _voiceChannelActions(
+    BuildContext context,
+    Chat chat,
+    VoiceChannel channel,
+  ) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.edit_outlined),
+              title: const Text('Переименовать'),
+              onTap: () => Navigator.of(ctx).pop('rename'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline_rounded),
+              title: const Text('Удалить канал'),
+              onTap: () => Navigator.of(ctx).pop('delete'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!context.mounted || action == null) return;
+    if (action == 'rename') {
+      final name = await _channelNameDialog(
+        title: 'Переименовать канал',
+        initial: channel.name,
+      );
+      if (name == null || !context.mounted) return;
+      final messenger = ScaffoldMessenger.of(context);
+      final ok = await ref
+          .read(voiceChannelsProvider.notifier)
+          .rename(channel.id, name);
+      if (!context.mounted) return;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            ok ? 'Канал переименован' : 'Не удалось переименовать канал',
+          ),
+        ),
+      );
+    } else if (action == 'delete') {
+      final del = await _confirm(
+        context,
+        title: 'Удалить голосовой канал?',
+        text:
+            'Канал исчезнет для всех участников группы, активный эфир будет завершён.',
+        confirmLabel: 'Удалить',
+      );
+      if (del != true || !context.mounted) return;
+      final messenger = ScaffoldMessenger.of(context);
+      final ok = await ref
+          .read(voiceChannelsProvider.notifier)
+          .delete(channel.id);
+      if (!context.mounted) return;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(ok ? 'Канал удалён' : 'Не удалось удалить канал'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _createVoiceChannel(Chat chat) async {
+    final name = await _channelNameDialog(title: 'Новый голосовой канал');
+    if (name == null || !mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await ref.read(voiceChannelsProvider.notifier).create(chat.id, name);
+    } catch (_) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Не удалось создать канал')),
+      );
+    }
+  }
+
+  Future<String?> _channelNameDialog({
+    required String title,
+    String initial = '',
+  }) async {
+    final controller = TextEditingController(text: initial);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) {
+        String? error;
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            void submit() {
+              final name = controller.text.trim();
+              if (name.isEmpty) {
+                setDialogState(() => error = 'Введите название');
+                return;
+              }
+              if (name.length > 40) {
+                setDialogState(() => error = 'Не длиннее 40 символов');
+                return;
+              }
+              if (Censorship.isForbidden(name)) {
+                setDialogState(
+                  () => error = 'Это название содержит запрещённое слово',
+                );
+                return;
+              }
+              Navigator.of(ctx).pop(name);
+            }
+
+            return AlertDialog(
+              title: Text(title),
+              content: TextField(
+                controller: controller,
+                autofocus: true,
+                maxLength: 40,
+                decoration: InputDecoration(
+                  hintText: 'Название канала',
+                  errorText: error,
+                ),
+                onSubmitted: (_) => submit(),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: const Text('Отмена'),
+                ),
+                FilledButton(onPressed: submit, child: const Text('Сохранить')),
+              ],
+            );
+          },
+        );
+      },
+    );
+    controller.dispose();
+    return result;
   }
 
   /// Действия с чатом: переименовать / покинуть / удалить.

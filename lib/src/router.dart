@@ -14,6 +14,7 @@ import 'screens/placeholders.dart';
 import 'screens/register_screen.dart';
 import 'screens/settings_tab.dart';
 import 'screens/shell.dart';
+import 'screens/voice_screen.dart';
 import 'responsive.dart';
 
 /// Маршруты: auth-страницы и оболочка с 4 вкладками.
@@ -54,6 +55,12 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: '/call/:chatId',
         builder: (_, state) =>
             CallScreen(chatId: state.pathParameters['chatId']!),
+      ),
+      // Экран голосового канала группы — поверх оболочки.
+      GoRoute(
+        path: '/voice/:channelId',
+        builder: (_, state) =>
+            VoiceScreen(channelId: state.pathParameters['channelId']!),
       ),
       StatefulShellRoute.indexedStack(
         builder: (_, _, navigationShell) =>

@@ -75,7 +75,9 @@ ThemeData _buildTheme(ColorScheme scheme) {
       ),
     ),
     textButtonTheme: TextButtonThemeData(
-      style: TextButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+      // Важно: не Size.fromHeight (это бесконечная минимальная ширина),
+      // иначе TextButton в Row ломает раскладку/становится невидимым.
+      style: TextButton.styleFrom(minimumSize: const Size(0, 48)),
     ),
   );
 }

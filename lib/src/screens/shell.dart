@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../responsive.dart';
 import '../update_flow.dart';
+import '../widgets/voice_mini_panel.dart';
 
 /// Оболочка приложения: нижняя NavigationBar на телефоне,
 /// NavigationRail на широких экранах (десктоп).
@@ -50,32 +51,44 @@ class _MeshcallShellState extends ConsumerState<MeshcallShell> {
       builder: (context, constraints) {
         if (isWide(context)) {
           return Scaffold(
-            body: Row(
+            body: Column(
               children: [
-                NavigationRail(
-                  selectedIndex: index,
-                  onDestinationSelected: _go,
-                  labelType: NavigationRailLabelType.all,
-                  destinations: [
-                    for (var i = 0; i < _destinations.length; i++)
-                      NavigationRailDestination(
-                        icon: Icon(
-                          i == index
-                              ? _destinations[i].$1
-                              : _destinations[i].$2,
-                        ),
-                        label: Text(_destinations[i].$3),
+                Expanded(
+                  child: Row(
+                    children: [
+                      NavigationRail(
+                        selectedIndex: index,
+                        onDestinationSelected: _go,
+                        labelType: NavigationRailLabelType.all,
+                        destinations: [
+                          for (var i = 0; i < _destinations.length; i++)
+                            NavigationRailDestination(
+                              icon: Icon(
+                                i == index
+                                    ? _destinations[i].$1
+                                    : _destinations[i].$2,
+                              ),
+                              label: Text(_destinations[i].$3),
+                            ),
+                        ],
                       ),
-                  ],
+                      const VerticalDivider(width: 1),
+                      Expanded(child: navigationShell),
+                    ],
+                  ),
                 ),
-                const VerticalDivider(width: 1),
-                Expanded(child: navigationShell),
+                const VoiceMiniPanel(),
               ],
             ),
           );
         }
         return Scaffold(
-          body: navigationShell,
+          body: Column(
+            children: [
+              Expanded(child: navigationShell),
+              const VoiceMiniPanel(),
+            ],
+          ),
           bottomNavigationBar: NavigationBar(
             selectedIndex: index,
             onDestinationSelected: _go,
