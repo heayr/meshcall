@@ -9,6 +9,7 @@ import 'package:pocketbase/pocketbase.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'auth_controller.dart';
+import 'media_settings.dart';
 import 'models.dart';
 
 /// URL сервиса выдачи LiveKit-токенов (роут Traefik `/lk` на VPS).
@@ -68,6 +69,7 @@ class CallState {
     this.session,
     this.connecting = false,
     this.error,
+    this.warning,
   });
 
   /// Входящий вызов: я callee, статус ringing (оверлей в оболочке).
@@ -83,6 +85,10 @@ class CallState {
   final CallSession? session;
   final bool connecting;
   final String? error;
+
+  /// Некритичное предупреждение (например, микрофон не опубликован) —
+  /// показывается на экране звонка даже при установленном соединении.
+  final String? warning;
 
   /// Вызов, относящийся к чату (для экрана звонка).
   CallInfo? callFor(String chatId) {
@@ -109,6 +115,15 @@ class CallsNotifier extends Notifier<CallState> {
   CallSession? _session;
   bool _connecting = false;
   Timer? _ringTimer;
+
+  /// Полное освобождение предыдущей комнаты (треки + disconnect + dispose).
+  /// Новый звонок дожидается его завершения — иначе на Windows микрофон
+  /// может остаться занятым старым звонком и не публиковаться.
+  Future<void>? _teardown;
+
+  /// Некритичное предупреждение медиа (например, микрофон не опубликован);
+  /// переносится в CallState.warning при установке сессии.
+  String? _mediaWarning;
 
   @override
   CallState build() {
@@ -293,8 +308,23 @@ class CallsNotifier extends Notifier<CallState> {
 
   Future<void> _connect(CallInfo call) async {
     _connecting = true;
+    _mediaWarning = null;
     debugPrint('calls: _connect start chat=${call.chatId}');
     try {
+      // Дожидаемся полного освобождения предыдущей комнаты (иначе на Windows
+      // микрофон может остаться занятым и следующий звонок останется без звука).
+      final prev = _teardown;
+      if (prev != null) {
+        await prev.timeout(const Duration(seconds: 6));
+        _teardown = null;
+      }
+
+      final settings = ref.read(mediaSettingsProvider);
+      debugPrint(
+        'calls: устройства mic=${settings.micDeviceId} cam=${settings.cameraDeviceId} '
+        'speaker=${settings.speakerDeviceId}',
+      );
+
       // Разрешения и токен независимы → запрашиваем параллельно, чтобы
       // звонок соединялся быстрее. Runtime-разрешения осмысленны только на
       // мобильных/macOS: у plugin нет реализации для Linux/Windows, и
@@ -314,7 +344,19 @@ class CallsNotifier extends Notifier<CallState> {
         );
         return;
       }
-      final room = Room();
+      final room = Room(
+        roomOptions: RoomOptions(
+          defaultAudioCaptureOptions: AudioCaptureOptions(
+            deviceId: settings.micDeviceId,
+          ),
+          defaultCameraCaptureOptions: CameraCaptureOptions(
+            deviceId: settings.cameraDeviceId,
+          ),
+          defaultAudioOutputOptions: AudioOutputOptions(
+            deviceId: settings.speakerDeviceId,
+          ),
+        ),
+      );
       try {
         await room
             .connect(data.serverUrl, data.token)
@@ -325,8 +367,13 @@ class CallsNotifier extends Notifier<CallState> {
       }
       debugPrint('calls: room.connect OK');
       final local = room.localParticipant;
-      await _publishSafe(local, camera: false);
-      await _publishSafe(local, camera: true);
+      // Настройки «начать с выключенными» — трек не публикуется вовсе.
+      if (!settings.startWithMicOff) {
+        await _publishSafe(local, camera: false);
+      }
+      if (!settings.startWithCameraOff) {
+        await _publishSafe(local, camera: true);
+      }
       try {
         // Громкая связь по умолчанию (иначе — Earpiece).
         await AudioManager.instance.setSpeakerOutputPreferred(true);
@@ -336,7 +383,7 @@ class CallsNotifier extends Notifier<CallState> {
 
       _session = CallSession(room, call);
       _connecting = false;
-      state = CallState(session: _session);
+      state = CallState(session: _session, warning: _mediaWarning);
       debugPrint('calls: сессия установлена');
     } catch (e, s) {
       _connecting = false;
@@ -372,7 +419,9 @@ class CallsNotifier extends Notifier<CallState> {
 
   /// Публикует микрофон/камеру, не роняя весь звонок: если устройства нет
   /// (или платформа его не поддерживает), просто логируем и продолжаем —
-  /// соединение с комнатой остаётся.
+  /// соединение с комнатой остаётся. Для микрофона дополнительно проверяем,
+  /// что публикация реально состоялась (на Windows после первого звонка трек
+  /// мог «залипнуть» — тогда пересоздаём его одним выключением/включением).
   Future<void> _publishSafe(
     LocalParticipant? local, {
     required bool camera,
@@ -382,18 +431,66 @@ class CallsNotifier extends Notifier<CallState> {
     try {
       if (camera) {
         await local.setCameraEnabled(true).timeout(const Duration(seconds: 5));
+        if (!local.isCameraEnabled()) {
+          debugPrint('calls: камера не опубликована после setCameraEnabled');
+        }
       } else {
-        final publication =
+        var publication =
             await local.setMicrophoneEnabled(true).timeout(const Duration(seconds: 5));
         // Громкая связь включена по умолчанию → без аппаратного эхоподавления
         // звук из динамика просачивается в микрофон (эхо).
         await applyEchoCancellation(publication?.track);
+        if (!_micPublished(local, publication)) {
+          debugPrint('calls: микрофон не опубликован — пересоздаю трек');
+          try {
+            await local.setMicrophoneEnabled(false).timeout(const Duration(seconds: 3));
+            publication =
+                await local.setMicrophoneEnabled(true).timeout(const Duration(seconds: 5));
+            await applyEchoCancellation(publication?.track);
+          } catch (e) {
+            debugPrint('calls: повторная публикация микрофона не удалась: $e');
+          }
+        }
+        if (!_micPublished(local, publication)) {
+          debugPrint(
+            'calls: ВНИМАНИЕ — микрофон так и не опубликован '
+            '(собеседник не слышит), isMicrophoneEnabled=${local.isMicrophoneEnabled()}',
+          );
+          _setWarning('Микрофон не работает — проверьте настройки звука');
+        }
       }
       debugPrint('calls: $label опубликован(а)');
     } catch (e) {
       debugPrint('calls: публикация $label не удалась (нет устройства?): $e');
+      if (!camera) {
+        _setWarning('Микрофон не работает — проверьте настройки звука');
+      }
     }
   }
+
+  bool _micPublished(LocalParticipant local, LocalTrackPublication? publication) {
+    return local.isMicrophoneEnabled() &&
+        publication != null &&
+        !publication.muted;
+  }
+
+  /// Предупреждение поверх установленного соединения (звонок не рвём).
+  void _setWarning(String message) {
+    _mediaWarning = message;
+    final current = state;
+    state = CallState(
+      incoming: current.incoming,
+      outgoing: current.outgoing,
+      pending: current.pending,
+      session: current.session,
+      connecting: current.connecting,
+      error: current.error,
+      warning: message,
+    );
+  }
+
+  /// Публичный способ показать медиа-предупреждение (например, из экрана звонка).
+  void showMediaWarning(String message) => _setWarning(message);
 
   /// Запрос LiveKit-токена у сервиса на VPS (Bearer — сессия PocketBase).
   Future<({String token, String serverUrl})> _fetchToken(String chatId) async {
@@ -516,14 +613,39 @@ class CallsNotifier extends Notifier<CallState> {
     final session = _session;
     if (session == null) return;
     _session = null;
-    unawaited(() async {
-      try {
-        await session.room.disconnect();
-      } catch (_) {
-        // Уже отключены.
+    _teardown = _teardownRoom(session);
+  }
+
+  /// Останавливает локальные треки и полностью освобождает комнату.
+  /// Явный stop() треков — страховка: на Windows устройство микрофона
+  /// может не освободиться сразу после disconnect, и следующий звонок
+  /// останется без звука с микрофона.
+  Future<void> _teardownRoom(CallSession session) async {
+    try {
+      final local = session.room.localParticipant;
+      if (local != null) {
+        final tracks = <LocalTrack?>[
+          ...local.audioTrackPublications.map((p) => p.track),
+          ...local.videoTrackPublications.map((p) => p.track),
+        ].whereType<LocalTrack>().toList();
+        for (final track in tracks) {
+          try {
+            await track.stop().timeout(const Duration(seconds: 3));
+          } catch (_) {
+            // Трек уже остановлен или платформа его не поддерживает.
+          }
+        }
       }
+    } catch (_) {}
+    try {
+      await session.room.disconnect().timeout(const Duration(seconds: 5));
+    } catch (_) {
+      // Уже отключены.
+    }
+    try {
       session.room.dispose();
-    }());
+    } catch (_) {}
+    debugPrint('calls: комната освобождена');
   }
 }
 

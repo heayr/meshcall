@@ -39,10 +39,20 @@ class _CallScreenState extends ConsumerState<CallScreen> {
   /// Вызов уже существовал (для корректного статуса до создания записи / после завершения).
   bool _hadCall = false;
 
+  /// Комната текущего соединения: слушаем события (mute/unmute/publish),
+  /// чтобы интерфейс обновлялся сразу, а не по тикеру.
+  Room? _watchedRoom;
+
+  void _onRoomNotify() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
     _ticker?.cancel();
     _dismiss?.cancel();
+    _watchedRoom?.removeListener(_onRoomNotify);
+    _watchedRoom = null;
     // Выход с экрана = завершение вызова (жест «назад» или поп).
     final st = ref.read(callsProvider);
     final active =
@@ -102,8 +112,21 @@ class _CallScreenState extends ConsumerState<CallScreen> {
       _ticker = null;
     }
 
+    // Слушаем события комнаты (mute/unmute/publish/unsubscribe) — интерфейс
+    // обновляется сразу, без ожидания тикера.
+    if (connected && _watchedRoom != session.room) {
+      _watchedRoom?.removeListener(_onRoomNotify);
+      _watchedRoom = session.room;
+      session.room.addListener(_onRoomNotify);
+    } else if (!connected && _watchedRoom != null) {
+      _watchedRoom!.removeListener(_onRoomNotify);
+      _watchedRoom = null;
+    }
+
     final remoteTrack = connected ? _remoteVideoTrack(session) : null;
     final localTrack = connected ? _localVideoTrack(session) : null;
+    // Собеседник в соединении, но камера выключена — заглушка вместо кадра.
+    final remoteCamOff = connected && remoteTrack == null;
 
     final statusText = _statusText(theme, state, call, connected);
     final title = _chatTitle(state, call);
@@ -142,7 +165,7 @@ class _CallScreenState extends ConsumerState<CallScreen> {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      statusText,
+                      remoteCamOff ? 'Камера выключена' : statusText,
                       style: theme.textTheme.bodyLarge?.copyWith(
                         color: Colors.white70,
                       ),
@@ -151,8 +174,8 @@ class _CallScreenState extends ConsumerState<CallScreen> {
                 ),
               ),
             ),
-          // Своё видео: перетаскиваемый PiP.
-          if (localTrack != null) _pip(localTrack),
+          // Своё видео: перетаскиваемый PiP (или заглушка при выключенной камере).
+          if (connected) _pip(localTrack),
           // Верх: имя и длительность (поверх видео).
           if (remoteTrack != null)
             Positioned(
@@ -249,26 +272,37 @@ class _CallScreenState extends ConsumerState<CallScreen> {
     return 'Вызов…';
   }
 
+  /// Камера собеседника. Пропускаем publication с `muted == true`: при
+  /// выключенной камере нативный рендерер не скрывается и показывает
+  /// замерший последний кадр — вместо него рисуем заглушку (аватар).
   VideoTrack? _remoteVideoTrack(CallSession session) {
     for (final participant in session.room.remoteParticipants.values) {
-      final track = participant
-          .getTrackPublicationBySource(TrackSource.camera)
-          ?.track;
+      final publication = participant.getTrackPublicationBySource(
+        TrackSource.camera,
+      );
+      if (publication == null || publication.muted) continue;
       // `is` по миксину VideoTrack не промоутит — явное приведение.
+      final track = publication.track;
       if (track is VideoTrack) return track as VideoTrack;
     }
     return null;
   }
 
+  /// Своё видео. При выключенной камере возвращаем null — PiP покажет
+  /// заглушку вместо замершего кадра.
   VideoTrack? _localVideoTrack(CallSession session) {
     final local = session.room.localParticipant;
     if (local == null) return null;
-    final track = local.getTrackPublicationBySource(TrackSource.camera)?.track;
+    final publication = local.getTrackPublicationBySource(TrackSource.camera);
+    if (publication == null || publication.muted) return null;
+    final track = publication.track;
     return track is VideoTrack ? track as VideoTrack : null;
   }
 
   /// Перетаскиваемое своё видео (PiP), по умолчанию — справа сверху.
-  Widget _pip(VideoTrack track) {
+  /// При выключенной камере ([track] == null) — заглушка с иконкой,
+  /// а не замерший последний кадр.
+  Widget _pip(VideoTrack? track) {
     final screen = MediaQuery.of(context).size;
     final defaultPos = Offset(screen.width - _pipSize.width - 16, 96);
     final pos = _pipOffset ?? defaultPos;
@@ -302,12 +336,24 @@ class _CallScreenState extends ConsumerState<CallScreen> {
             border: Border.all(color: Colors.white24),
           ),
           clipBehavior: Clip.antiAlias,
-          child: VideoTrackRenderer(
-            track,
-            fit: VideoViewFit.cover,
-            // Своя камера — зеркально (селфи-режим).
-            mirrorMode: VideoViewMirrorMode.mirror,
-          ),
+          child: track == null
+              ? Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(Icons.videocam_off_rounded, color: Colors.white54, size: 28),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Камера выкл.',
+                      style: TextStyle(color: Colors.white54, fontSize: 11),
+                    ),
+                  ],
+                )
+              : VideoTrackRenderer(
+                  track,
+                  fit: VideoViewFit.cover,
+                  // Своя камера — зеркально (селфи-режим).
+                  mirrorMode: VideoViewMirrorMode.mirror,
+                ),
         ),
       ),
     );
@@ -371,7 +417,8 @@ class _CallScreenState extends ConsumerState<CallScreen> {
     );
   }
 
-  /// Нижняя строка: микрофон / камера / динамик + «Завершить» по центру.
+  /// Нижняя строка: предупреждение (если есть) + микрофон / камера / динамик
+  /// + «Завершить» по центру.
   Widget _controls(CallState state, bool connected, ThemeData theme) {
     final local = connected ? state.session!.room.localParticipant : null;
     final micOn = local?.isMicrophoneEnabled() ?? false;
@@ -380,6 +427,24 @@ class _CallScreenState extends ConsumerState<CallScreen> {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (state.warning != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              spacing: 6,
+              children: [
+                const Icon(Icons.warning_amber_rounded, color: Color(0xFFFFB74D), size: 16),
+                Flexible(
+                  child: Text(
+                    state.warning!,
+                    style: const TextStyle(color: Color(0xFFFFB74D), fontSize: 13),
+                    textAlign: .center,
+                  ),
+                ),
+              ],
+            ),
+          ),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
@@ -489,12 +554,24 @@ class _CallScreenState extends ConsumerState<CallScreen> {
         if (enabled) {
           // Трек пересоздан с дефолтами — эхоподавление нужно вернуть.
           await applyEchoCancellation(publication?.track);
+          if (!local.isMicrophoneEnabled()) {
+            ref.read(callsProvider.notifier).showMediaWarning(
+              'Микрофон не работает — проверьте настройки звука',
+            );
+          }
         }
       } else {
         await local.setCameraEnabled(enabled);
       }
     } catch (_) {
       // Публикация не удалась — состояние не меняется.
+      if (enabled) {
+        ref.read(callsProvider.notifier).showMediaWarning(
+          source == TrackSource.microphone
+              ? 'Микрофон не работает — проверьте настройки звука'
+              : 'Камера не работает — проверьте настройки камеры',
+        );
+      }
     }
     if (mounted) setState(() {});
   }

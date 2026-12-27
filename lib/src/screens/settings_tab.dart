@@ -3,9 +3,11 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:livekit_client/livekit_client.dart' show Hardware, MediaDevice;
 import 'package:material_ui/material_ui.dart';
 
 import '../auth_controller.dart';
+import '../media_settings.dart';
 import '../models.dart';
 import '../pb.dart';
 import '../theme.dart';
@@ -105,6 +107,13 @@ class SettingsTab extends ConsumerWidget {
                       ),
                       const Divider(height: 1, indent: 16, endIndent: 16),
                       ListTile(
+                        leading: const Icon(Icons.videocam_outlined),
+                        title: const Text('Камера и звук'),
+                        subtitle: Text(_mediaSubtitle(ref)),
+                        onTap: () => _openMediaSettings(context, ref),
+                      ),
+                      const Divider(height: 1, indent: 16, endIndent: 16),
+                      ListTile(
                         leading: const Icon(Icons.info_outline),
                         title: const Text('О приложении'),
                         // Реальная версия (Android — из PackageInfo, иначе «dev»).
@@ -158,6 +167,25 @@ class SettingsTab extends ConsumerWidget {
           ),
         ],
       ),
+    );
+  }
+
+  /// Подпись тайла «Камера и звук» — сводка текущих настроек.
+  String _mediaSubtitle(WidgetRef ref) {
+    final ms = ref.watch(mediaSettingsProvider);
+    final parts = <String>[
+      if (ms.startWithCameraOff) 'камера: выкл. при старте',
+      if (ms.startWithMicOff) 'микрофон: выкл. при старте',
+    ];
+    return parts.isEmpty ? 'Устройства и состояние при старте звонка' : parts.join(', ');
+  }
+
+  /// Открыть настройки камеры/звука.
+  Future<void> _openMediaSettings(BuildContext context, WidgetRef ref) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => const _MediaSettingsSheet(),
     );
   }
 
@@ -464,6 +492,169 @@ class _EditProfileSheetState extends ConsumerState<_EditProfileSheet> {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Настройки камеры и звука для звонков: выбор устройств + состояние при старте.
+class _MediaSettingsSheet extends ConsumerStatefulWidget {
+  const _MediaSettingsSheet();
+
+  @override
+  ConsumerState<_MediaSettingsSheet> createState() => _MediaSettingsSheetState();
+}
+
+class _MediaSettingsSheetState extends ConsumerState<_MediaSettingsSheet> {
+  List<MediaDevice>? _mics;
+  List<MediaDevice>? _cams;
+  List<MediaDevice>? _speakers;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadDevices();
+  }
+
+  Future<void> _loadDevices() async {
+    try {
+      final results = await (Hardware.instance.audioInputs(),
+          Hardware.instance.videoInputs(),
+          Hardware.instance.audioOutputs()).wait;
+      if (!mounted) return;
+      setState(() {
+        _mics = results.$1;
+        _cams = results.$2;
+        _speakers = results.$3;
+      });
+    } catch (_) {
+      // Устройства не перечислились — показываем только переключатели.
+    }
+  }
+
+  /// Подпись устройства: label либо «< kind> N» (на Android без разрешения
+  /// label пустой, но deviceId рабочий).
+  static String _label(MediaDevice d, String kind, int index) =>
+      d.label.isNotEmpty ? d.label : '$kind ${index + 1}';
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final ms = ref.watch(mediaSettingsProvider);
+
+    Widget dropdown({
+      required String label,
+      required List<MediaDevice>? devices,
+      required String? selectedId,
+      required ValueChanged<String?> onChanged,
+      required String kind,
+    }) {
+      var index = 0;
+      return Column(
+        crossAxisAlignment: .start,
+        children: [
+          Text(label, style: theme.textTheme.titleSmall),
+          const SizedBox(height: 6),
+          DropdownButtonFormField<String?>(
+            initialValue: selectedId,
+            isExpanded: true,
+            decoration: InputDecoration(
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+            ),
+            items: [
+              DropdownMenuItem<String?>(
+                value: null,
+                child: Text('По умолчанию ($kind)'),
+              ),
+              for (final d in devices ?? const <MediaDevice>[])
+                DropdownMenuItem<String?>(
+                  value: d.deviceId,
+                  child: Text(_label(d, kind, index++), overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: onChanged,
+          ),
+        ],
+      );
+    }
+
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: .stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text('Камера и звук', style: theme.textTheme.titleLarge),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close_rounded),
+                  tooltip: 'Закрыть',
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Применяется к следующему звонку.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 16),
+            if (_mics == null)
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else ...[
+              dropdown(
+                label: 'Микрофон',
+                devices: _mics,
+                selectedId: ms.micDeviceId,
+                kind: 'микрофон',
+                onChanged: (v) => ref.read(mediaSettingsProvider.notifier).setMicDevice(v),
+              ),
+              const SizedBox(height: 14),
+              dropdown(
+                label: 'Камера',
+                devices: _cams,
+                selectedId: ms.cameraDeviceId,
+                kind: 'камера',
+                onChanged: (v) => ref.read(mediaSettingsProvider.notifier).setCameraDevice(v),
+              ),
+              const SizedBox(height: 14),
+              dropdown(
+                label: 'Динамик / вывод звука',
+                devices: _speakers,
+                selectedId: ms.speakerDeviceId,
+                kind: 'динамик',
+                onChanged: (v) => ref.read(mediaSettingsProvider.notifier).setSpeakerDevice(v),
+              ),
+            ],
+            const Divider(height: 32),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Начинать звонок с выключенной камерой'),
+              value: ms.startWithCameraOff,
+              onChanged: (v) =>
+                  ref.read(mediaSettingsProvider.notifier).setStartWithCameraOff(v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Начинать звонок с выключенным микрофоном'),
+              value: ms.startWithMicOff,
+              onChanged: (v) =>
+                  ref.read(mediaSettingsProvider.notifier).setStartWithMicOff(v),
+            ),
+          ],
         ),
       ),
     );
