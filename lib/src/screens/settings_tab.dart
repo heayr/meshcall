@@ -14,6 +14,7 @@ import '../theme.dart';
 import '../update_flow.dart';
 import '../update_service.dart';
 import '../widgets/avatar.dart';
+import '../widgets/founder_badge.dart';
 
 /// Вкладка «Настройки»: профиль, информация, выход.
 class SettingsTab extends ConsumerWidget {
@@ -59,11 +60,21 @@ class SettingsTab extends ConsumerWidget {
                           crossAxisAlignment: .start,
                           spacing: 4,
                           children: [
-                            Text(
-                              name.isEmpty ? (auth.username ?? '') : name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.titleMedium,
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    name.isEmpty ? (auth.username ?? '') : name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.titleMedium,
+                                  ),
+                                ),
+                                if (auth.isFounder) ...[
+                                  const SizedBox(width: 8),
+                                  FounderBadge(),
+                                ],
+                              ],
                             ),
                             Text(
                               phone.isNotEmpty
