@@ -13,6 +13,7 @@ import 'package:record/record.dart';
 import '../auth_controller.dart';
 import '../calls_provider.dart';
 import '../chats_provider.dart';
+import '../local_aliases.dart';
 import '../models.dart';
 import '../pb.dart';
 import '../widgets/avatar.dart';
@@ -318,6 +319,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         chat != null &&
         chat.memberIds.length < 250;
 
+    // Используем локальный псевдоним для 1-на-1 чатов
+    final aliasesMap = ref.watch(localAliasesProvider);
+    final displayTitle = chat != null && !chat.isGroup && chat.otherId.isNotEmpty
+        ? (aliasesMap[chat.otherId] ?? chat.title)
+        : chat?.title ?? '…';
+
     return Scaffold(
       // На Android 15 окно не ресайзится под клавиатуру; панель ввода
       // поднимаем вручную (см. _inputBar), поэтому авто-резайз отключаем.
@@ -393,7 +400,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           children: [
             if (chat != null) ...[
               Avatar(
-                name: chat.title,
+                name: displayTitle,
                 radius: 18,
                 imageUrl: avatarUrlFor(chat.otherId, chat.avatarFile),
               ),
@@ -401,7 +408,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             ],
             Expanded(
               child: Text(
-                chat?.title ?? '…',
+                displayTitle,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.titleMedium,

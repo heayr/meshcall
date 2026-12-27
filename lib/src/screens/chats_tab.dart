@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../auth_controller.dart';
 import '../chats_provider.dart';
+import '../local_aliases.dart';
 import '../models.dart';
 import '../pb.dart';
 import '../responsive.dart';
@@ -151,17 +152,23 @@ class _ChatsTabState extends ConsumerState<ChatsTab> {
               ? 'Вы: ${chat.lastMessage}'
               : chat.lastMessage);
 
+    // Используем локальный псевдоним для 1-на-1 чатов
+    final aliasesMap = ref.watch(localAliasesProvider);
+    final displayTitle = !chat.isGroup && chat.otherId.isNotEmpty
+        ? (aliasesMap[chat.otherId] ?? chat.title)
+        : chat.title;
+
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       selected: widget.chatId == chat.id,
       onTap: () => openChatRoute(context, chat.id),
       leading: Avatar(
-        name: chat.title,
+        name: displayTitle,
         radius: 26,
         imageUrl: avatarUrlFor(chat.otherId, chat.avatarFile),
       ),
       title: Text(
-        chat.title,
+        displayTitle,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: theme.textTheme.titleMedium?.copyWith(
