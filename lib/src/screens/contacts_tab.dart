@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../chats_provider.dart';
 import '../contacts_provider.dart';
+import '../censorship.dart';
 import '../local_aliases.dart';
 import '../models.dart';
 import '../pb.dart';
@@ -154,8 +155,8 @@ class _ContactsTabState extends ConsumerState<ContactsTab> {
   }
 
   Widget _tile(BuildContext context, ThemeData theme, Contact contact) {
-    final aliases = ref.watch(localAliasesProvider);
-    final displayName = aliases.getDisplayName(contact.userId, contact.name);
+    final aliasesMap = ref.watch(localAliasesProvider);
+    final displayName = aliasesMap[contact.userId] ?? contact.name;
 
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -228,43 +229,58 @@ class _ContactsTabState extends ConsumerState<ContactsTab> {
 
   /// Переименовать контакт (локально, только для себя).
   Future<void> _renameContact(BuildContext context, Contact contact) async {
-    final aliases = ref.read(localAliasesProvider);
-    final currentAlias = aliases.getAlias(contact.userId) ?? '';
+    final aliasesNotifier = ref.read(localAliasesProvider.notifier);
+    final currentAlias = aliasesNotifier.getAlias(contact.userId) ?? '';
 
     final controller = TextEditingController(text: currentAlias);
+    String? errorText;
+    
     final newName = await showDialog<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Переименовать контакт'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Оригинальное имя: ${contact.name}',
-              style: Theme.of(dialogContext).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: controller,
-              autofocus: true,
-              decoration: const InputDecoration(
-                labelText: 'Ваше имя для этого контакта',
-                helperText: 'Видно только вам. Оставтье пустым, чтобы сбросить.',
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setState) => AlertDialog(
+          title: const Text('Переименовать контакт'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Оригинальное имя: ${contact.name}',
+                style: Theme.of(dialogContext).textTheme.bodySmall,
               ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: controller,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: 'Ваше имя для этого контакта',
+                  helperText: 'Видно только вам. Оставтье пустым, чтобы сбросить.',
+                  errorText: errorText,
+                ),
+                onChanged: (value) {
+                  if (value.trim().isNotEmpty) {
+                    final censorError = Censorship.validateName(value);
+                    setState(() => errorText = censorError);
+                  } else {
+                    setState(() => errorText = null);
+                  }
+                },
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: errorText == null
+                  ? () => Navigator.of(dialogContext).pop(controller.text.trim())
+                  : null,
+              child: const Text('Сохранить'),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(controller.text.trim()),
-            child: const Text('Сохранить'),
-          ),
-        ],
       ),
     );
 
@@ -272,9 +288,9 @@ class _ContactsTabState extends ConsumerState<ContactsTab> {
 
     try {
       if (newName.isEmpty) {
-        await aliases.removeAlias(contact.userId);
+        await aliasesNotifier.removeAlias(contact.userId);
       } else {
-        await aliases.setAlias(contact.userId, newName);
+        await aliasesNotifier.setAlias(contact.userId, newName);
       }
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(

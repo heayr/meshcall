@@ -8,14 +8,17 @@ import 'auth_controller.dart';
 /// Позволяет переименовать контакт только для текущего пользователя,
 /// не меняя имя для других. Хранится в SharedPreferences под ключом
 /// `contact_aliases_<currentUserId>` — один ключ на аккаунт, внутри map userId→alias.
-class LocalAliases {
+class LocalAliasesNotifier extends Notifier<Map<String, String>> {
   static const _prefix = 'contact_aliases_';
 
-  final String _currentUserId;
-  Map<String, String> _aliases = {};
+  late final String _currentUserId;
 
-  LocalAliases(this._currentUserId) {
+  @override
+  Map<String, String> build() {
+    final auth = ref.watch(authControllerProvider);
+    _currentUserId = auth.id;
     _load();
+    return {};
   }
 
   Future<void> _load() async {
@@ -33,7 +36,7 @@ class LocalAliases {
           map[parts[0]] = parts[1];
         }
       }
-      _aliases = map;
+      state = map;
     } catch (_) {
       // Повреждённые данные — игнорируем.
     }
@@ -42,38 +45,32 @@ class LocalAliases {
   Future<void> _save() async {
     final prefs = await SharedPreferences.getInstance();
     final key = '$_prefix$_currentUserId';
-    final encoded = _aliases.entries.map((e) => '${e.key}:${e.value}').join('|');
+    final encoded = state.entries.map((e) => '${e.key}:${e.value}').join('|');
     await prefs.setString(key, encoded);
   }
 
   /// Получить псевдоним для контакта (или null, если не задан).
   String? getAlias(String contactUserId) {
-    return _aliases[contactUserId];
+    return state[contactUserId];
   }
 
   /// Установить псевдоним для контакта.
   Future<void> setAlias(String contactUserId, String alias) async {
-    _aliases = {..._aliases, contactUserId: alias};
+    state = {...state, contactUserId: alias};
     await _save();
   }
 
   /// Удалить псевдоним для контакта.
   Future<void> removeAlias(String contactUserId) async {
-    final next = Map<String, String>.from(_aliases);
+    final next = Map<String, String>.from(state);
     next.remove(contactUserId);
-    _aliases = next;
+    state = next;
     await _save();
-  }
-
-  /// Получить отображаемое имя: псевдоним если есть, иначе оригинальное.
-  String getDisplayName(String contactUserId, String originalName) {
-    return getAlias(contactUserId) ?? originalName;
   }
 }
 
 /// Провайдер локальных псевдонимов для текущего пользователя.
-/// Key = current user ID (один провайдер на весь аккаунт).
-final localAliasesProvider = Provider<LocalAliases>((ref) {
-  final auth = ref.watch(authControllerProvider);
-  return LocalAliases(auth.id);
-});
+final localAliasesProvider =
+    NotifierProvider<LocalAliasesNotifier, Map<String, String>>(
+  LocalAliasesNotifier.new,
+);
