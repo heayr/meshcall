@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../chats_provider.dart';
 import '../contacts_provider.dart';
+import '../local_aliases.dart';
 import '../models.dart';
 import '../pb.dart';
 import '../responsive.dart';
@@ -153,16 +154,19 @@ class _ContactsTabState extends ConsumerState<ContactsTab> {
   }
 
   Widget _tile(BuildContext context, ThemeData theme, Contact contact) {
+    final aliases = ref.watch(localAliasesProvider);
+    final displayName = aliases.getDisplayName(contact.userId, contact.name);
+
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       onTap: () => _openChat(contact),
       leading: Avatar(
-        name: contact.name,
+        name: displayName,
         radius: 26,
         imageUrl: avatarUrlFor(contact.userId, contact.avatarFile),
       ),
       title: Text(
-        contact.name,
+        displayName,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: theme.textTheme.titleMedium?.copyWith(
@@ -180,10 +184,20 @@ class _ContactsTabState extends ConsumerState<ContactsTab> {
               ),
             )
           : null,
-      trailing: IconButton(
-        icon: const Icon(Icons.delete_outline_rounded),
-        tooltip: 'Удалить контакт',
-        onPressed: () => _confirmRemove(contact),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            icon: const Icon(Icons.edit_outlined),
+            tooltip: 'Переименовать (только для себя)',
+            onPressed: () => _renameContact(context, contact),
+          ),
+          IconButton(
+            icon: const Icon(Icons.delete_outline_rounded),
+            tooltip: 'Удалить контакт',
+            onPressed: () => _confirmRemove(contact),
+          ),
+        ],
       ),
     );
   }
@@ -208,6 +222,74 @@ class _ContactsTabState extends ConsumerState<ContactsTab> {
       if (!mounted) return;
       messenger.showSnackBar(
         const SnackBar(content: Text('Не удалось открыть чат')),
+      );
+    }
+  }
+
+  /// Переименовать контакт (локально, только для себя).
+  Future<void> _renameContact(BuildContext context, Contact contact) async {
+    final aliases = ref.read(localAliasesProvider);
+    final currentAlias = aliases.getAlias(contact.userId) ?? '';
+
+    final controller = TextEditingController(text: currentAlias);
+    final newName = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Переименовать контакт'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Оригинальное имя: ${contact.name}',
+              style: Theme.of(dialogContext).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: controller,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Ваше имя для этого контакта',
+                helperText: 'Видно только вам. Оставтье пустым, чтобы сбросить.',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(controller.text.trim()),
+            child: const Text('Сохранить'),
+          ),
+        ],
+      ),
+    );
+
+    if (newName == null) return; // Отмена.
+
+    try {
+      if (newName.isEmpty) {
+        await aliases.removeAlias(contact.userId);
+      } else {
+        await aliases.setAlias(contact.userId, newName);
+      }
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            newName.isEmpty
+                ? 'Псевдоним сброшен'
+                : 'Контакт переименован (только для вас)',
+          ),
+        ),
+      );
+    } catch (_) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Не удалось сохранить псевдоним')),
       );
     }
   }

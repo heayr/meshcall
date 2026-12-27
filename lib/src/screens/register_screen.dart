@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../auth_controller.dart';
+import '../censorship.dart';
 import '../models.dart';
 
 class RegisterScreen extends ConsumerStatefulWidget {
@@ -93,6 +94,8 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                 decoration: const InputDecoration(labelText: 'Имя'),
                 validator: (v) {
                   if ((v ?? '').trim().isEmpty) return 'Введите имя';
+                  final censorError = Censorship.validateName(v);
+                  if (censorError != null) return censorError;
                   return null;
                 },
               ),
@@ -105,7 +108,13 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                   helperText: 'Чтобы вас могли найти по никнейму (как в Telegram)',
                   prefixText: '@',
                 ),
-                validator: validateUsername,
+                validator: (v) {
+                  final baseError = validateUsername(v);
+                  if (baseError != null) return baseError;
+                  final censorError = Censorship.validateName(v);
+                  if (censorError != null) return censorError;
+                  return null;
+                },
               ),
               const SizedBox(height: 16),
               TextFormField(
