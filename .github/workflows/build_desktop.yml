@@ -139,4 +139,4 @@ jobs:
           gh release create "$TAG" $ASSETS \
             --target meshcall2 \
             --title "Meshcall ${{ steps.ver.outputs.v }} — Windows/macOS/Linux" \
-            --notes "Автосборка десктопа. Windows: meshcall2-windows.zip, macOS: meshcall2-macos.zip, Linux: meshcall2-linux.tar.gz, Ubuntu/Debian: meshcall2_*_amd64.deb. Для in-app update версии должны совпадать с version.txt внутри архивов."
+            --notes "Автосборка десктопа. Windows: meshcall2-windows.zip, macOS: meshcall2-macos.zip, Linux: meshcall2-linux.tar.gz, Ubuntu/Debian: meshcall2_*_amd64.deb. Для in-app update версии должны совпадать с version.txt внутри архивов."# CI trigger
