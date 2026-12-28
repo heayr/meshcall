@@ -176,15 +176,25 @@ class UpdateService {
 
   /// Сравнение semver-подобных строк «1.2.3»: числовая посимвольная.
   /// При равных частях короче = старше. Нечитаемые части = 0.
+  /// Суффиксы вида «+27» (build number) отбрасываются — иначе старые версии
+  /// с суффиксом сравнивались бы неверно и обновление не предлагалось.
   static int _compareVersions(String a, String b) {
-    final pa = a.split('.').map((p) => int.tryParse(p.trim()) ?? 0).toList();
-    final pb = b.split('.').map((p) => int.tryParse(p.trim()) ?? 0).toList();
+    final pa = _versionParts(a);
+    final pb = _versionParts(b);
     for (var i = 0; i < 3; i++) {
       final va = i < pa.length ? pa[i] : 0;
       final vb = i < pb.length ? pb[i] : 0;
       if (va != vb) return va - vb;
     }
     return 0;
+  }
+
+  static List<int> _versionParts(String v) {
+    final cleaned = v.trim().split('+').first;
+    return cleaned
+        .split('.')
+        .map((p) => int.tryParse(p.trim()) ?? 0)
+        .toList();
   }
 
   /// Скачивание файла обновления в кэш; onProgress — 0..1, байт, всего
@@ -300,7 +310,9 @@ class UpdateService {
 
   /// Windows: zip архив с содержимым папки Release. Запущенный exe нельзя
   /// перезаписать — вспомогательный PowerShell-скрипт дожидаётся выхода
-  /// процесса, копирует файлы и запускает новое приложение.
+  /// процесса, копирует файлы (robocopy: ретраи на занятых файлах) и запускает
+  /// новое приложение. Каждый шаг пишется в %TEMP%\meshcall2-update.log;
+  /// даже при ошибке копирования приложение всё равно перезапускается.
   static Future<void> _installWindows(File archive) async {
     final exe = Platform.resolvedExecutable;
     final installDir = File(exe).parent.path;
@@ -311,26 +323,53 @@ class UpdateService {
     extractArchiveToDisk(zip, staging.path);
 
     String psQuote(String s) => s.replaceAll("'", "''");
+    final logPath = '${Directory.systemTemp.path}\\meshcall2-update.log';
+    // Скрипт пишется в UTF-8 с BOM — иначе Windows PowerShell 5 читает его
+    // как ANSI и кириллица в путях ломается.
     final script = File(
       '${Directory.systemTemp.path}/meshcall2-update-$pid.ps1',
     );
     await script.writeAsString(
-      '\$ErrorActionPreference = "Stop"\n'
-      'Wait-Process -Id $pid -ErrorAction SilentlyContinue\n'
-      'Start-Sleep -Milliseconds 500\n'
-      "Copy-Item -Path '${psQuote(staging.path)}\\*' "
-      "-Destination '${psQuote(installDir)}' -Recurse -Force\n"
-      "Remove-Item -Path '${psQuote(staging.path)}' -Recurse -Force\n"
-      "Remove-Item -Path '${psQuote(script.path)}' -Force\n"
-      "Start-Process -FilePath '${psQuote(exe)}'\n",
+      '\uFEFF\$ErrorActionPreference = "Continue"\n'
+      'function Log(\$msg) {\n'
+      '  Add-Content -Path $logPath -Value (Get-Date -Format o) (" " + \$msg)\n'
+      '}\n'
+      'Log "update start pid=$pid"\n'
+      'try { Wait-Process -Id $pid -ErrorAction SilentlyContinue } catch { Log "wait: \$_" }\n'
+      'Start-Sleep -Milliseconds 800\n'
+      // Robocopy: /E — каталоги, /IS /IT — перезапись даже при совпадении,
+      // /R:5 /W:2 — ретраи на занятых файлах, /NP /NFL /NDL — тишина в логе.
+      // Коды 0–7 = успех (robocopy возвращает >0 при успехе!).
+      "\$rc = Start-Process -FilePath 'robocopy' -ArgumentList "
+      "'\"${psQuote(staging.path)}\", \"${psQuote(installDir)}\", /E /IS /IT /R:5 /W:2 /NP /NFL /NDL /NJH /NJS'"
+      ' -Wait -PassThru -NoNewWindow\n'
+      'Log "robocopy exit=\$(\$rc.ExitCode)"\n'
+      'if (\$rc.ExitCode -ge 8) { Log "COPY FAILED rc=\$(\$rc.ExitCode)" }\n'
+      // Убираем временные файлы (staging + сам скрипт), ошибки не критичны.
+      "try { Remove-Item -Path '${psQuote(staging.path)}' -Recurse -Force -ErrorAction SilentlyContinue } catch { Log \"rm staging: \$_\" }\n"
+      "try { Remove-Item -Path '${psQuote(script.path)}' -Force -ErrorAction SilentlyContinue } catch {}\n"
+      // Перезапуск в любом случае — даже если копирование упало, пользователь
+      // увидит старую версию, а не «приложение закрылось и всё».
+      "try { Start-Process -FilePath '${psQuote(exe)}' } catch { Log \"restart: \$_\" }\n"
+      'Log "update end"\n',
     );
 
+    final ps = _powershellExe();
     await Process.start(
-      'powershell',
+      ps,
       ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script.path],
       mode: ProcessStartMode.detached,
     );
     exit(0);
+  }
+
+  /// Полный путь к powershell.exe (не полагаемся на PATH).
+  static String _powershellExe() {
+    if (Platform.environment.containsKey('SystemRoot')) {
+      final p = '${Platform.environment['SystemRoot']}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+      if (File(p).existsSync()) return p;
+    }
+    return 'powershell';
   }
 
   /// macOS: zip с .app (создан ditto --keepParent). Стараый .app
