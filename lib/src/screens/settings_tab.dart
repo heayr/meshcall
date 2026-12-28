@@ -687,6 +687,15 @@ class _MediaSettingsSheetState extends ConsumerState<_MediaSettingsSheet> {
                 kind: 'динамик',
                 onChanged: (v) => ref.read(mediaSettingsProvider.notifier).setSpeakerDevice(v),
               ),
+              const SizedBox(height: 6),
+              Text(
+                'Выберите наушники/гарнитуру здесь явно: приложение передаёт '
+                'устройство в WebRTC напрямую, и оно имеет приоритет над '
+                'устройством по умолчанию Windows.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
             ],
             const Divider(height: 32),
             SwitchListTile(

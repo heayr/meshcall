@@ -8,6 +8,7 @@ import 'package:livekit_client/livekit_client.dart';
 import 'package:pocketbase/pocketbase.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'audio_devices.dart';
 import 'auth_controller.dart';
 import 'media_settings.dart';
 import 'models.dart';
@@ -344,6 +345,12 @@ class CallsNotifier extends Notifier<CallState> {
         );
         return;
       }
+      // Явно выбираем устройства в WebRTC ADM: RoomOptions.speakerDeviceId
+      // на десктопе игнорируется (см. audio_devices.dart).
+      await applyAudioDevices(
+        micDeviceId: settings.micDeviceId,
+        speakerDeviceId: settings.speakerDeviceId,
+      );
       final room = Room(
         roomOptions: RoomOptions(
           defaultAudioCaptureOptions: AudioCaptureOptions(
@@ -366,6 +373,12 @@ class CallsNotifier extends Notifier<CallState> {
         rethrow;
       }
       debugPrint('calls: room.connect OK');
+      // Повторно применяем после инициализации аудио-движка (до публикации
+      // микрофона), чтобы выбранные наушники/микрофон точно задействовались.
+      await applyAudioDevices(
+        micDeviceId: settings.micDeviceId,
+        speakerDeviceId: settings.speakerDeviceId,
+      );
       final local = room.localParticipant;
       // Настройки «начать с выключенными» — трек не публикуется вовсе.
       if (!settings.startWithMicOff) {

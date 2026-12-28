@@ -10,6 +10,7 @@ import 'package:livekit_client/livekit_client.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:pocketbase/pocketbase.dart';
 
+import 'audio_devices.dart';
 import 'auth_controller.dart';
 import 'calls_provider.dart';
 import 'media_settings.dart';
@@ -418,6 +419,12 @@ class VoiceRoomNotifier extends Notifier<VoiceRoomState> {
       final tokenData = await _fetchToken(channel.id);
       final settings = ref.read(mediaSettingsProvider);
       final micAllowed = await _requestMicPermission();
+      // Явно выбираем устройства в WebRTC ADM: RoomOptions.speakerDeviceId
+      // на десктопе игнорируется (см. audio_devices.dart).
+      await applyAudioDevices(
+        micDeviceId: settings.micDeviceId,
+        speakerDeviceId: settings.speakerDeviceId,
+      );
       final room = Room(
         roomOptions: RoomOptions(
           adaptiveStream: true,
@@ -446,6 +453,12 @@ class VoiceRoomNotifier extends Notifier<VoiceRoomState> {
         unawaited(_disposeRoom(room));
         return;
       }
+      // Повторно применяем после инициализации аудио-движка (до публикации
+      // микрофона), чтобы выбранные наушники/микрофон точно задействовались.
+      await applyAudioDevices(
+        micDeviceId: settings.micDeviceId,
+        speakerDeviceId: settings.speakerDeviceId,
+      );
       final local = room.localParticipant;
       String? warning;
       if (micAllowed) {
