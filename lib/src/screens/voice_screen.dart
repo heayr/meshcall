@@ -148,11 +148,30 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
   /// id выбранного источника или null при отмене/ошибке.
   Future<String?> _pickDesktopSource() async {
     try {
-      final sources = await rtc.desktopCapturer.getSources(
-        types: [rtc.SourceType.Screen, rtc.SourceType.Window],
+      // На Linux/Wayland libwebrtc (flutter_webrtc 1.8.0) падает в
+      // RTCDesktopMediaListImpl при запросе источников-окон: для типа Window
+      // не выставляется флаг PipeWire, и CreateWindowCapturer возвращает null,
+      // который вызывающий код не проверяет. Запрашиваем только экраны —
+      // этот путь работает через xdg-desktop-portal/PipeWire.
+      final isLinuxWayland =
+          Platform.isLinux &&
+          (Platform.environment['XDG_SESSION_TYPE'] == 'wayland' ||
+              (Platform.environment['WAYLAND_DISPLAY']?.isNotEmpty ?? false));
+      final sourceTypes = isLinuxWayland
+          ? [rtc.SourceType.Screen]
+          : [rtc.SourceType.Screen, rtc.SourceType.Window];
+      final sources = await rtc.desktopCapturer.getSources(types: sourceTypes);
+      debugPrint(
+        'voice: desktop sources ${sources.length} (wayland=$isLinuxWayland)',
       );
-      debugPrint('voice: desktop sources ${sources.length}');
-      if (sources.isEmpty) return null;
+      if (sources.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Не найдено источников для показа')),
+          );
+        }
+        return null;
+      }
       if (!mounted) return null;
       // Группируем: экраны первыми, затем окна.
       final screens = sources.where((s) => s.type == rtc.SourceType.Screen);
@@ -178,6 +197,13 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
     } catch (e, st) {
       debugPrint('voice: _pickDesktopSource error $e');
       debugPrintStack(stackTrace: st, label: 'screen pick');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Не удалось получить список экранов и окон'),
+          ),
+        );
+      }
       return null;
     }
   }
