@@ -106,9 +106,10 @@ jobs:
           name: meshcall2-deb
           path: build/meshcall2_*_amd64.deb
 
-  # .deb добавляется в тот же release, что и архивы трёх ОС.
+  # .deb добавляется в тот же release. macOS не блокирует — если раннер
+  # недоступен, релиз всё равно публикуется с linux/windows/deb.
   release:
-    needs: [check, linux, windows, macos]
+    needs: [check, linux, windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -116,6 +117,7 @@ jobs:
         with:
           name: meshcall2-windows
       - uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
           name: meshcall2-macos
       - uses: actions/download-artifact@v4
@@ -134,7 +136,8 @@ jobs:
         run: |
           TAG="desktop-v${{ steps.ver.outputs.v }}"
           DEB=$(ls meshcall2_*_amd64.deb 2>/dev/null | head -1)
-          ASSETS="meshcall2-windows.zip meshcall2-macos.zip meshcall2-linux.tar.gz"
+          ASSETS="meshcall2-windows.zip meshcall2-linux.tar.gz"
+          [ -f meshcall2-macos.zip ] && ASSETS="$ASSETS meshcall2-macos.zip"
           [ -n "$DEB" ] && ASSETS="$ASSETS $DEB"
           gh release delete "$TAG" --cleanup-tag -y 2>/dev/null || true
           gh release create "$TAG" $ASSETS \
