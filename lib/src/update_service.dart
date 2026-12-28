@@ -308,11 +308,14 @@ class UpdateService {
     exit(0);
   }
 
-  /// Windows: zip архив с содержимым папки Release. Запущенный exe нельзя
-  /// перезаписать — вспомогательный PowerShell-скрипт дожидаётся выхода
-  /// процесса, копирует файлы (robocopy: ретраи на занятых файлах) и запускает
-  /// новое приложение. Каждый шаг пишется в %TEMP%\meshcall2-update.log;
-  /// даже при ошибке копирования приложение всё равно перезапускается.
+  /// Windows: zip-архив с содержимым папки Release. Запущенный exe нельзя
+  /// перезаписать — вспомогательный PowerShell-скрипт дожидается выхода
+  /// процесса, копирует файлы (robocopy с ретраями) и запускает новое
+  /// приложение. Скрипт — чистый ASCII: пути передаются в base64 и
+  /// декодируются внутри PowerShell, поэтому кириллица в имени пользователя
+  /// или пути установки и кодировка PowerShell 5.1 его не ломают.
+  /// Каждый шаг пишется в %TEMP%\meshcall2-update.log; приложение
+  /// перезапускается в любом случае, даже если копирование упало.
   static Future<void> _installWindows(File archive) async {
     final exe = Platform.resolvedExecutable;
     final installDir = File(exe).parent.path;
@@ -322,37 +325,51 @@ class UpdateService {
     final zip = ZipDecoder().decodeBytes(bytes);
     extractArchiveToDisk(zip, staging.path);
 
-    String psQuote(String s) => s.replaceAll("'", "''");
-    final logPath = '${Directory.systemTemp.path}\\meshcall2-update.log';
-    // Скрипт пишется в UTF-8 с BOM — иначе Windows PowerShell 5 читает его
-    // как ANSI и кириллица в путях ломается.
+    String b64(String s) => base64Encode(utf8.encode(s));
     final script = File(
       '${Directory.systemTemp.path}/meshcall2-update-$pid.ps1',
     );
-    await script.writeAsString(
-      '\uFEFF\$ErrorActionPreference = "Continue"\n'
-      'function Log(\$msg) {\n'
-      '  Add-Content -Path $logPath -Value (Get-Date -Format o) (" " + \$msg)\n'
-      '}\n'
-      'Log "update start pid=$pid"\n'
-      'try { Wait-Process -Id $pid -ErrorAction SilentlyContinue } catch { Log "wait: \$_" }\n'
-      'Start-Sleep -Milliseconds 800\n'
-      // Robocopy: /E — каталоги, /IS /IT — перезапись даже при совпадении,
-      // /R:5 /W:2 — ретраи на занятых файлах, /NP /NFL /NDL — тишина в логе.
+    final buf = StringBuffer()
+      ..writeln(r'$ErrorActionPreference = "Continue"')
+      ..writeln(
+        r'function B64([string]$v) { return [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($v)) }',
+      )
+      ..writeln(
+        r'function Log([string]$m) { try { Add-Content -LiteralPath (Join-Path $env:TEMP "meshcall2-update.log") -Value ((Get-Date -Format o) + " " + $m) } catch {} }',
+      )
+      ..writeln("${r'$staging = B64 '}'${b64(staging.path)}'")
+      ..writeln("${r'$install = B64 '}'${b64(installDir)}'")
+      ..writeln("${r'$exe = B64 '}'${b64(exe)}'")
+      ..writeln("${r'$scriptPath = B64 '}'${b64(script.path)}'")
+      ..writeln('Log "update start pid=$pid"')
+      ..writeln(
+        'try { Wait-Process -Id $pid -ErrorAction SilentlyContinue } catch { Log ("wait: " + \$_) }',
+      )
+      ..writeln(r'Start-Sleep -Milliseconds 800')
+      ..writeln(
+        r'$robo = Join-Path $env:SystemRoot "System32\robocopy.exe"',
+      )
+      // /E — каталоги, /IS /IT — перезапись даже при совпадении, /R:10 /W:2 —
+      // ретраи на занятых файлах, /NP /NFL /NDL /NJH /NJS — без вывода.
       // Коды 0–7 = успех (robocopy возвращает >0 при успехе!).
-      "\$rc = Start-Process -FilePath 'robocopy' -ArgumentList "
-      "'\"${psQuote(staging.path)}\", \"${psQuote(installDir)}\", /E /IS /IT /R:5 /W:2 /NP /NFL /NDL /NJH /NJS'"
-      ' -Wait -PassThru -NoNewWindow\n'
-      'Log "robocopy exit=\$(\$rc.ExitCode)"\n'
-      'if (\$rc.ExitCode -ge 8) { Log "COPY FAILED rc=\$(\$rc.ExitCode)" }\n'
-      // Убираем временные файлы (staging + сам скрипт), ошибки не критичны.
-      "try { Remove-Item -Path '${psQuote(staging.path)}' -Recurse -Force -ErrorAction SilentlyContinue } catch { Log \"rm staging: \$_\" }\n"
-      "try { Remove-Item -Path '${psQuote(script.path)}' -Force -ErrorAction SilentlyContinue } catch {}\n"
-      // Перезапуск в любом случае — даже если копирование упало, пользователь
-      // увидит старую версию, а не «приложение закрылось и всё».
-      "try { Start-Process -FilePath '${psQuote(exe)}' } catch { Log \"restart: \$_\" }\n"
-      'Log "update end"\n',
-    );
+      ..writeln(
+        r'& $robo $staging $install /E /IS /IT /R:10 /W:2 /NP /NFL /NDL /NJH /NJS 2>$null | Out-Null',
+      )
+      ..writeln(r'$code = $LASTEXITCODE')
+      ..writeln(r'Log ("robocopy exit=" + $code)')
+      ..writeln(r'if ($code -ge 8) { Log ("COPY FAILED rc=" + $code) }')
+      ..writeln(
+        r'try { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue } catch { Log ("rm staging: " + $_) }',
+      )
+      ..writeln(
+        r'try { Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue } catch {}',
+      )
+      ..writeln(
+        r'try { Start-Process -FilePath $exe -WorkingDirectory (Split-Path -LiteralPath $exe) } catch { Log ("restart: " + $_) }',
+      )
+      ..writeln(r'Log "update end"');
+    // BOM не обязателен (скрипт чисто ASCII), но оставляем для надёжности.
+    await script.writeAsString('\uFEFF$buf', flush: true);
 
     final ps = _powershellExe();
     await Process.start(
