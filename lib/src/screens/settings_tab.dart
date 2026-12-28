@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
@@ -10,6 +12,7 @@ import '../auth_controller.dart';
 import '../media_settings.dart';
 import '../models.dart';
 import '../pb.dart';
+import '../sound_settings.dart';
 import '../theme.dart';
 import '../update_flow.dart';
 import '../update_service.dart';
@@ -125,6 +128,13 @@ class SettingsTab extends ConsumerWidget {
                       ),
                       const Divider(height: 1, indent: 16, endIndent: 16),
                       ListTile(
+                        leading: const Icon(Icons.volume_up_outlined),
+                        title: const Text('Звуки'),
+                        subtitle: Text(_soundSubtitle(ref)),
+                        onTap: () => _openSoundSettings(context, ref),
+                      ),
+                      const Divider(height: 1, indent: 16, endIndent: 16),
+                      ListTile(
                         leading: const Icon(Icons.info_outline),
                         title: const Text('О приложении'),
                         // Реальная версия (Android — из PackageInfo, иначе «dev»).
@@ -197,6 +207,34 @@ class SettingsTab extends ConsumerWidget {
       context: context,
       isScrollControlled: true,
       builder: (_) => const _MediaSettingsSheet(),
+    );
+  }
+
+  /// Подпись тайла «Звуки» — сводка выбранных звуков и тихих часов.
+  String _soundSubtitle(WidgetRef ref) {
+    final ss = ref.watch(soundSettingsProvider);
+    String label(String id) {
+      for (final o in kSoundOptions) {
+        if (o.id == id) return o.label;
+      }
+      return id;
+    }
+
+    final parts = <String>[
+      'звонок: ${label(ss.ringtone)}',
+      if (ss.quietEnabled)
+        'тихо ${SoundSettings.formatMinutes(ss.quietFromMinutes)}–'
+            '${SoundSettings.formatMinutes(ss.quietToMinutes)}',
+    ];
+    return parts.join(', ');
+  }
+
+  /// Открыть настройки звуков и расписания тихих часов.
+  Future<void> _openSoundSettings(BuildContext context, WidgetRef ref) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => const _SoundSettingsSheet(),
     );
   }
 
@@ -665,6 +703,183 @@ class _MediaSettingsSheetState extends ConsumerState<_MediaSettingsSheet> {
               onChanged: (v) =>
                   ref.read(mediaSettingsProvider.notifier).setStartWithMicOff(v),
             ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Настройки звуков: рингтон входящего вызова, звук уведомления о сообщении
+/// и расписание тихих часов (уведомления без звука в интервал).
+class _SoundSettingsSheet extends ConsumerStatefulWidget {
+  const _SoundSettingsSheet();
+
+  @override
+  ConsumerState<_SoundSettingsSheet> createState() => _SoundSettingsSheetState();
+}
+
+class _SoundSettingsSheetState extends ConsumerState<_SoundSettingsSheet> {
+  final AudioPlayer _preview = AudioPlayer();
+
+  @override
+  void dispose() {
+    unawaited(_preview.dispose());
+    super.dispose();
+  }
+
+  /// Прослушать выбранный звук (файлы лежат в assets/sounds).
+  Future<void> _previewSound(String id) async {
+    try {
+      await _preview.stop();
+      await _preview.play(AssetSource('sounds/$id.wav'));
+    } catch (_) {
+      // Прослушивание недоступно — не критично.
+    }
+  }
+
+  /// Выбрать время начала/конца тихих часов.
+  Future<void> _pickTime({required bool isFrom}) async {
+    final ss = ref.read(soundSettingsProvider);
+    final current = isFrom ? ss.quietFromMinutes : ss.quietToMinutes;
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay(hour: current ~/ 60, minute: current % 60),
+    );
+    if (picked == null) return;
+    final minutes = picked.hour * 60 + picked.minute;
+    final notifier = ref.read(soundSettingsProvider.notifier);
+    if (isFrom) {
+      await notifier.setQuietRange(minutes, ss.quietToMinutes);
+    } else {
+      await notifier.setQuietRange(ss.quietFromMinutes, minutes);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final ss = ref.watch(soundSettingsProvider);
+
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: .stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text('Звуки', style: theme.textTheme.titleLarge),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close_rounded),
+                  tooltip: 'Закрыть',
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Настройки применяются сразу.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 16),
+            // Рингтон входящего вызова.
+            Column(
+              crossAxisAlignment: .start,
+              children: [
+                Text('Входящий звонок', style: theme.textTheme.titleSmall),
+                const SizedBox(height: 6),
+                DropdownButtonFormField<String>(
+                  initialValue: ss.ringtone,
+                  isExpanded: true,
+                  decoration: InputDecoration(
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                  ),
+                  items: [
+                    for (final o in kSoundOptions)
+                      DropdownMenuItem<String>(
+                        value: o.id,
+                        child: Text(o.label),
+                      ),
+                  ],
+                  onChanged: (v) {
+                    if (v == null || v == ss.ringtone) return;
+                    ref.read(soundSettingsProvider.notifier).setRingtone(v);
+                    _previewSound(v);
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            // Звук уведомления о сообщении (null — системный по умолчанию).
+            Column(
+              crossAxisAlignment: .start,
+              children: [
+                Text('Уведомление о сообщении', style: theme.textTheme.titleSmall),
+                const SizedBox(height: 6),
+                DropdownButtonFormField<String?>(
+                  initialValue: ss.notifySound,
+                  isExpanded: true,
+                  decoration: InputDecoration(
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                  ),
+                  items: [
+                    const DropdownMenuItem<String?>(
+                      value: null,
+                      child: Text('Системный по умолчанию'),
+                    ),
+                    for (final o in kSoundOptions)
+                      DropdownMenuItem<String?>(
+                        value: o.id,
+                        child: Text(o.label),
+                      ),
+                  ],
+                  onChanged: (v) {
+                    ref.read(soundSettingsProvider.notifier).setNotifySound(v);
+                    if (v != null) _previewSound(v);
+                  },
+                ),
+              ],
+            ),
+            const Divider(height: 32),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Тихие часы по расписанию'),
+              subtitle: const Text(
+                'Уведомления приходят без звука в выбранный интервал',
+              ),
+              value: ss.quietEnabled,
+              onChanged: (v) =>
+                  ref.read(soundSettingsProvider.notifier).setQuietEnabled(v),
+            ),
+            if (ss.quietEnabled) ...[
+              const SizedBox(height: 8),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.schedule),
+                title: Text('С ${SoundSettings.formatMinutes(ss.quietFromMinutes)}'),
+                trailing: const Icon(Icons.edit_outlined),
+                onTap: () => _pickTime(isFrom: true),
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.schedule),
+                title: Text('До ${SoundSettings.formatMinutes(ss.quietToMinutes)}'),
+                trailing: const Icon(Icons.edit_outlined),
+                onTap: () => _pickTime(isFrom: false),
+              ),
+            ],
           ],
         ),
       ),

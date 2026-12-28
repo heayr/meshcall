@@ -9,6 +9,7 @@ import '../chats_provider.dart';
 import '../models.dart';
 import '../pb.dart';
 import '../router.dart';
+import '../sound_settings.dart';
 import 'avatar.dart';
 
 /// Глобальный слой поверх всего приложения (включая экраны чата и звонка):
@@ -30,6 +31,9 @@ class _IncomingCallLayerState extends ConsumerState<IncomingCallLayer> {
 
   /// Id вызова, для которого сейчас играет рингтон (null — не звонит).
   String? _ringingCallId;
+
+  /// Id звука, который сейчас играет (для смены выбора без перезапуска звонка).
+  String? _ringingSoundId;
   bool _ringStarted = false;
 
   static const _endRed = Color(0xFFE53935);
@@ -41,24 +45,31 @@ class _IncomingCallLayerState extends ConsumerState<IncomingCallLayer> {
     super.dispose();
   }
 
-  /// Включает/выключает рингтон при смене входящего вызова.
-  void _syncRingtone(String? callId) {
-    if (callId == _ringingCallId) return;
-    _ringingCallId = callId;
+  /// Включает/выключает рингтон при смене входящего вызова или звука.
+  void _syncRingtone(String? callId, String soundId) {
     if (callId == null) {
-      unawaited(_stopRingtone());
-    } else {
-      unawaited(_startRingtone());
+      if (_ringStarted || _ringingCallId != null) {
+        _ringingCallId = null;
+        _ringingSoundId = null;
+        unawaited(_stopRingtone());
+      }
+      return;
     }
+    if (callId == _ringingCallId && soundId == _ringingSoundId) return;
+    // Тот же вызов, но пользователь сменил звук — перезапускаем с новым.
+    final restart = _ringStarted;
+    _ringingCallId = callId;
+    _ringingSoundId = soundId;
+    unawaited(_startRingtone(soundId, restart: restart));
   }
 
-  Future<void> _startRingtone() async {
-    if (_ringStarted) return;
+  Future<void> _startRingtone(String soundId, {bool restart = false}) async {
+    if (_ringStarted && !restart) return;
     _ringStarted = true;
     try {
       await _ringPlayer.setReleaseMode(ReleaseMode.loop);
       await _ringPlayer.stop();
-      await _ringPlayer.play(AssetSource('sounds/ringtone.wav'));
+      await _ringPlayer.play(AssetSource(ringtoneAsset(soundId)));
     } catch (e) {
       debugPrint('ringtone: не удалось запустить: $e');
     }
@@ -77,7 +88,8 @@ class _IncomingCallLayerState extends ConsumerState<IncomingCallLayer> {
   @override
   Widget build(BuildContext context) {
     final incoming = ref.watch(callsProvider.select((s) => s.incoming));
-    _syncRingtone(incoming?.id);
+    final soundId = ref.watch(soundSettingsProvider).ringtone;
+    _syncRingtone(incoming?.id, soundId);
     if (incoming == null) return widget.child;
     return Stack(
       children: [

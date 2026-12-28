@@ -9,6 +9,7 @@ import 'package:pocketbase/pocketbase.dart';
 import 'auth_controller.dart';
 import 'calls_provider.dart';
 import 'router.dart';
+import 'sound_settings.dart';
 
 /// FCM: токен устройства для пуш-уведомлений о звонках и сообщениях.
 ///
@@ -17,6 +18,8 @@ import 'router.dart';
 /// или `messages`.
 final fcmProvider = Provider<FcmController>((ref) {
   final controller = FcmController(ref.read(pocketBaseProvider));
+  // Настройки звуков читаются в момент показа уведомления (не кэшируются).
+  controller.soundSettings = () => ref.read(soundSettingsProvider);
   // Тап по уведомлению о входящем звонке: показать входящий вызов, если он
   // ещё актуален (ringing/accepted), иначе открыть чат.
   controller.onOpenCall = (chatId, callId) async {
@@ -90,6 +93,9 @@ class FcmController {
 
   /// Тап по уведомлению о голосовом канале: открыть канал [channelId].
   void Function(String channelId, String chatId)? onOpenVoice;
+
+  /// Текущие настройки звуков (тихие часы, выбранные звуки).
+  SoundSettings Function()? soundSettings;
 
   void dispose() {
     _refreshSub?.cancel();
@@ -216,6 +222,12 @@ class FcmController {
     final type = message.data['type'];
     final chatId = (message.data['chat'] ?? '').toString();
     if (chatId.isEmpty) return;
+    // Тихие часы: уведомления без звука; иначе — выбранный звук уведомления.
+    final settings = soundSettings?.call() ?? const SoundSettings();
+    final quiet = settings.isQuietAt(DateTime.now());
+    final AndroidNotificationSound? sound = quiet || settings.notifySound == null
+        ? null
+        : RawResourceAndroidNotificationSound(settings.notifySound!);
     if (type == 'new_message') {
       await _showLocalNotification(
         id: chatId.hashCode & 0x7fffffff,
@@ -224,7 +236,8 @@ class FcmController {
         title: message.notification?.title ?? 'Новое сообщение',
         body: message.notification?.body ?? '',
         payload: 'chat|$chatId',
-        playSound: true,
+        playSound: !quiet,
+        sound: sound,
       );
     } else if (type == 'voice_channel') {
       final channelId = (message.data['channel'] ?? '').toString();
@@ -236,7 +249,8 @@ class FcmController {
         title: message.notification?.title ?? 'Голосовой канал',
         body: message.notification?.body ?? '',
         payload: 'voice|$channelId|$chatId',
-        playSound: true,
+        playSound: !quiet,
+        sound: sound,
       );
     } else if (type == 'incoming_call') {
       final callId = (message.data['call'] ?? '').toString();
@@ -260,6 +274,7 @@ class FcmController {
     required String body,
     required String payload,
     required bool playSound,
+    AndroidNotificationSound? sound,
   }) async {
     if (defaultTargetPlatform != TargetPlatform.android) return;
     await _initNotifications();
@@ -277,6 +292,7 @@ class FcmController {
             priority: Priority.high,
             playSound: playSound,
             enableVibration: playSound,
+            sound: sound,
             visibility: NotificationVisibility.public,
           ),
         ),
