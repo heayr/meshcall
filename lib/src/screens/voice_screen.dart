@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:go_router/go_router.dart';
 import 'package:livekit_client/livekit_client.dart';
 import 'package:material_ui/material_ui.dart';
@@ -120,15 +121,12 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
       } else if (Platform.isLinux ||
           Platform.isWindows ||
           Platform.isMacOS) {
-        // ignore: experimental_member_use
-        final sourceId = await ScreenSelectDialog.show(
-          context,
-          titleText: 'Чем поделиться?',
-          screenTabText: 'Весь экран',
-          windowTabText: 'Окно',
-          cancelText: 'Отмена',
-          shareText: 'Поделиться',
-        );
+        // Свой выбор источника на material_ui: ScreenSelectDialog из
+        // livekit_client использует flutter/material showDialog, который не
+        // работает с material_ui-навигатором/локализациями (диалог молча
+        // не появляется). Запрашиваем источники напрямую и показываем
+        // SimpleDialog из material_ui.
+        final sourceId = await _pickDesktopSource();
         if (sourceId == null) return;
         ok = await notifier.startScreenShare(sourceId: sourceId);
         if (!ok) message = 'Не удалось начать демонстрацию экрана';
@@ -143,6 +141,44 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
     } finally {
       _screenBusy = false;
       if (mounted) setState(() {});
+    }
+  }
+
+  /// Диалог выбора источника захвата на десктопе (material_ui). Возвращает
+  /// id выбранного источника или null при отмене/ошибке.
+  Future<String?> _pickDesktopSource() async {
+    try {
+      final sources = await rtc.desktopCapturer.getSources(
+        types: [rtc.SourceType.Screen, rtc.SourceType.Window],
+      );
+      debugPrint('voice: desktop sources ${sources.length}');
+      if (sources.isEmpty) return null;
+      if (!mounted) return null;
+      // Группируем: экраны первыми, затем окна.
+      final screens = sources.where((s) => s.type == rtc.SourceType.Screen);
+      final windows = sources.where((s) => s.type == rtc.SourceType.Window);
+      final ordered = [...screens, ...windows];
+      return await showDialog<String>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          title: const Text('Чем поделиться?'),
+          children: [
+            for (final s in ordered)
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(ctx, s.id),
+                child: Text(s.name.isEmpty ? 'Без названия' : s.name),
+              ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, null),
+              child: const Text('Отмена'),
+            ),
+          ],
+        ),
+      );
+    } catch (e, st) {
+      debugPrint('voice: _pickDesktopSource error $e');
+      debugPrintStack(stackTrace: st, label: 'screen pick');
+      return null;
     }
   }
 
