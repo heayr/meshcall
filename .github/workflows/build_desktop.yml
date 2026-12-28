@@ -4,6 +4,7 @@ name: build-desktop
 # default-ветке master его держать нельзя). Диспетчизация вручную с
 # не-default ветки не работает (GitHub регистрирует workflow только
 # с default-ветки), поэтому строим автоматически при изменениях кода.
+# Retry: macOS arm64 runners под нагрузкой — пересборка для 1.0.23.
 on:
   push:
     branches: [meshcall2]
