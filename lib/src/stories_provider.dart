@@ -1,6 +1,8 @@
 import 'dart:async';
-import 'dart:io';
+import 'dart:io' show File;
+import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
@@ -136,7 +138,15 @@ class StoriesNotifier extends AsyncNotifier<List<StoryGroup>> {
     if (picked == null) return false;
 
     final auth = ref.read(authControllerProvider);
-    final bytes = await File(picked.path).readAsBytes();
+    // Web: picked.path — blob URL, читаем через http; native — файл.
+    final Uint8List bytes;
+    if (kIsWeb) {
+      final resp = await http.get(Uri.parse(picked.path));
+      if (resp.statusCode != 200) return false;
+      bytes = resp.bodyBytes;
+    } else {
+      bytes = await File(picked.path).readAsBytes();
+    }
     await _pb.collection('stories').create(
       body: {'author': auth.id},
       files: [

@@ -9,6 +9,7 @@ import 'src/fcm_provider.dart';
 import 'src/pb.dart';
 import 'src/router.dart';
 import 'src/theme.dart';
+import 'src/web_push_provider.dart';
 import 'src/widgets/incoming_call_layer.dart';
 
 /// Фоновые сообщения (приложение свёрнуто/убито): система сама показывает
@@ -43,16 +44,18 @@ class MeshcallApp extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final router = ref.watch(routerProvider);
     // При смене auth-статуса пересчитываем redirect; при входе —
-    // регистрируем FCM-токен для пушей о звонках.
+    // регистрируем пуш-подписки (FCM на Android, Web Push на web/iOS PWA).
     ref.listen(authControllerProvider, (prev, next) {
       if (prev?.status != next.status) {
         router.refresh();
         if (next.status == AuthStatus.active) {
           ref.read(fcmProvider).register();
+          ref.read(webPushProvider).register();
         } else {
-          // Выход/смена статуса: токен нужно будет заново привязать к
+          // Выход/смена статуса: подписки нужно будет заново привязать к
           // аккаунту при следующем входе.
           ref.read(fcmProvider).reset();
+          ref.read(webPushProvider).reset();
         }
       }
     });

@@ -1,11 +1,12 @@
 {
-    "name": "meshcall2",
-    "short_name": "meshcall2",
+    "name": "Meshcall",
+    "short_name": "Meshcall",
     "start_url": ".",
+    "scope": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#0E1B1A",
+    "theme_color": "#2E7D7A",
+    "description": "Звонки, чаты и голосовые каналы.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

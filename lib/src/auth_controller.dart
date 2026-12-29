@@ -1,6 +1,8 @@
 import 'dart:async';
-import 'dart:io';
+import 'dart:io' show File;
+import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:pocketbase/pocketbase.dart';
@@ -289,7 +291,15 @@ class AuthController extends Notifier<AuthState> {
     final myId = _pb.authStore.record?.id ?? '';
     if (myId.isEmpty) return false;
     try {
-      final bytes = await image.readAsBytes();
+      // Web: picked.path — blob URL, читаем через http; native — файл.
+      final Uint8List bytes;
+      if (kIsWeb) {
+        final resp = await http.get(Uri.parse(image.path));
+        if (resp.statusCode != 200) return false;
+        bytes = resp.bodyBytes;
+      } else {
+        bytes = await image.readAsBytes();
+      }
       final record = await _pb.collection('users').update(
         myId,
         body: {},

@@ -17,7 +17,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.0.28+32
+version: 1.0.29+33
 
 environment:
   sdk: ^3.14.4
@@ -57,6 +57,9 @@ dependencies:
 
   # Распаковка zip-обновлений на Windows (desktop in-app update).
   archive: ^4.0.0
+
+  # Web/PWA: JS-interop для регистрации service worker и Web Push на iPhone.
+  web: ^1.1.2
 
   # Выбор изображений (аватар, сторис). На desktop Linux не поддерживается —
   # вызовы обёрнуты в try/catch и показывают вежливое сообщение.

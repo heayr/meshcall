@@ -1,9 +1,9 @@
 import 'dart:async';
-import 'dart:io';
+import 'dart:io' show Directory, File, Platform;
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform;
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -142,13 +142,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     try {
       // Постоянная директория: файл голосового переживает перезапуск —
       // недоставленное сообщение можно повторить и после рестарта.
-      final docs = await getApplicationDocumentsDirectory();
-      final voiceDir = Directory('${docs.path}${Platform.pathSeparator}voice');
-      if (!await voiceDir.exists()) {
-        await voiceDir.create(recursive: true);
+      // На web path_provider не работает — record_web сам отдаёт blob URL,
+      // поэтому путь не нужен (path пустой).
+      final String path;
+      if (kIsWeb) {
+        path = '';
+      } else {
+        final docs = await getApplicationDocumentsDirectory();
+        final voiceDir = Directory('${docs.path}${Platform.pathSeparator}voice');
+        if (!await voiceDir.exists()) {
+          await voiceDir.create(recursive: true);
+        }
+        final name = 'voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
+        path = '${voiceDir.path}${Platform.pathSeparator}$name';
       }
-      final name = 'voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
-      final path = '${voiceDir.path}${Platform.pathSeparator}$name';
       await _recorder.start(
         const RecordConfig(
           encoder: AudioEncoder.aacLc,
@@ -183,8 +190,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     try {
       final path = await _recorder.stop();
       if (path == null || sec < 1) {
-        // Слишком короткая — выбрасываем.
-        if (path != null) {
+        // Слишком короткая — выбрасываем. На web это blob URL, удалять нечего.
+        if (path != null && !kIsWeb) {
           try {
             await File(path).delete();
           } catch (_) {}

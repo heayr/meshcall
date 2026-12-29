@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 
 import 'update_service.dart';
@@ -39,8 +40,15 @@ Future<bool> checkAndUpdate(BuildContext context) async {
 
 /// Обновления поддерживаются на Android и desktop (Linux/Windows/macOS).
 /// На iOS обновления только через App Store / TestFlight — там нет смысла.
-bool get updateSupported =>
-    Platform.isAndroid || Platform.isLinux || Platform.isWindows || Platform.isMacOS;
+/// На web (`kIsWeb`) `Platform.*` бросает UnsupportedOperation, поэтому
+/// сначала проверяем kIsWeb: PWA обновляется сам через service worker.
+bool get updateSupported {
+  if (kIsWeb) return false;
+  return Platform.isAndroid ||
+      Platform.isLinux ||
+      Platform.isWindows ||
+      Platform.isMacOS;
+}
 
 /// Автопроверка при открытии экрана (Android и desktop). Тихая: если обновление
 /// доступно — показывает диалог, иначе ничего не делает; ошибки глотает,

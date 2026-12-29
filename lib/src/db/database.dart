@@ -1,5 +1,6 @@
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models.dart';
@@ -69,7 +70,21 @@ class CachedContacts extends Table {
 
 @DriftDatabase(tables: [CachedChats, CachedMessages, CachedContacts])
 class AppDatabase extends _$AppDatabase {
-  AppDatabase() : super(driftDatabase(name: 'meshcall'));
+  AppDatabase() : super(_open());
+
+  /// На web drift требует wasm-модули sqlite3 и worker (файлы лежат в `web/`).
+  static DatabaseConnection _open() {
+    if (kIsWeb) {
+      return driftDatabase(
+        name: 'meshcall',
+        web: DriftWebOptions(
+          sqlite3Wasm: Uri.parse('sqlite3.wasm'),
+          driftWorker: Uri.parse('drift_worker.js'),
+        ),
+      );
+    }
+    return driftDatabase(name: 'meshcall');
+  }
 
   @override
   int get schemaVersion => 8;

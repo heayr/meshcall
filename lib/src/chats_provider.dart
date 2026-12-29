@@ -1,7 +1,9 @@
 import 'dart:async';
-import 'dart:io';
+import 'dart:io' show File, Platform;
+import 'dart:typed_data';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
@@ -790,9 +792,18 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
   Future<void> _deliverVoice(Message local) async {
     final path = local.localPath;
     try {
-      final bytes = await File(path).readAsBytes();
-      final cut = path.lastIndexOf(Platform.pathSeparator);
-      final name = cut >= 0 ? path.substring(cut + 1) : path;
+      // Web: localPath — blob URL (record_web отдаёт его из stop()), читаем
+      // через http. Native: обычный файл на диске.
+      final Uint8List bytes;
+      final String name;
+      if (kIsWeb) {
+        bytes = await _readBlobUrl(path);
+        name = 'voice_${local.voiceSec}s.m4a';
+      } else {
+        bytes = await File(path).readAsBytes();
+        final cut = path.lastIndexOf(Platform.pathSeparator);
+        name = cut >= 0 ? path.substring(cut + 1) : path;
+      }
       final record = await _pb
           .collection('messages')
           .create(
@@ -811,17 +822,29 @@ class MessagesNotifier extends AsyncNotifier<MessagesState>
       _db.saveMessages([message]);
       _replaceLocal(local.id, message);
 
-      // Временный файл больше не нужен.
-      try {
-        await File(path).delete();
-      } catch (_) {
-        // Некритично.
+      // Временный файл больше не нужен (на web — blob URL, удалять нечего).
+      if (!kIsWeb) {
+        try {
+          await File(path).delete();
+        } catch (_) {
+          // Некритично.
+        }
       }
       await _touchChatPreview('Голосовое сообщение');
     } catch (_) {
       // Файл оставляем (localPath в кэше) — понадобится для повтора.
       _markFailed(local);
     }
+  }
+
+  /// Прочитать blob URL (web) в байты. На web record_web отдаёт из stop()
+  /// blob: URL — File(path) его не читает, нужен http.get.
+  static Future<Uint8List> _readBlobUrl(String url) async {
+    final resp = await http.get(Uri.parse(url));
+    if (resp.statusCode != 200) {
+      throw StateError('blob: HTTP ${resp.statusCode}');
+    }
+    return resp.bodyBytes;
   }
 
   /// Повторить отправку недоставленного сообщения (тап по крестику).
