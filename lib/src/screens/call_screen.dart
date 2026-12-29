@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -7,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../calls_provider.dart';
 import '../chats_provider.dart';
+import '../media_settings.dart';
 import '../models.dart';
 import '../pb.dart';
 import '../widgets/avatar.dart';
@@ -15,7 +17,9 @@ import '../widgets/avatar.dart';
 /// своё видео — перетаскиваемый PiP, переключатели в нижней строке,
 /// красная кнопка «Завершить» по центру под ними.
 ///
-/// Выход с экрана (назад/поп) завершает вызов — см. dispose().
+/// Выход с экрана (назад/поп) НЕ завершает вызов: он продолжается в фоне
+/// (foreground service на Android), а в shell появляется мини-баннер для
+/// возврата к звонку или завершения — см. CallMiniBanner.
 class CallScreen extends ConsumerStatefulWidget {
   const CallScreen({super.key, required this.chatId});
 
@@ -53,15 +57,8 @@ class _CallScreenState extends ConsumerState<CallScreen> {
     _dismiss?.cancel();
     _watchedRoom?.removeListener(_onRoomNotify);
     _watchedRoom = null;
-    // Выход с экрана = завершение вызова (жест «назад» или поп).
-    final st = ref.read(callsProvider);
-    final active =
-        st.session != null ||
-        st.outgoing != null ||
-        (st.pending != null && st.error == null);
-    if (active) {
-      ref.read(callsProvider.notifier).endCall();
-    }
+    // Выход с экрана НЕ завершает вызов: звонок продолжается в фоне,
+    // в shell показывается CallMiniBanner (возврат/завершение).
     super.dispose();
   }
 
@@ -463,6 +460,16 @@ class _CallScreenState extends ConsumerState<CallScreen> {
               tooltip: camOn ? 'Выключить камеру' : 'Включить камеру',
               onTap: () => _toggleSource(TrackSource.camera),
             ),
+            if (connected && camOn && _isMobile) ...[
+              const SizedBox(width: 28),
+              _toggleButton(
+                icon: Icons.cameraswitch_rounded,
+                active: connected,
+                danger: false,
+                tooltip: 'Сменить камеру',
+                onTap: _switchCamera,
+              ),
+            ],
             const SizedBox(width: 28),
             _toggleButton(
               icon: _speakerOn
@@ -505,6 +512,27 @@ class _CallScreenState extends ConsumerState<CallScreen> {
   }
 
   bool _speakerOn = true;
+
+  /// Мобильные платформы: переключение фронт/тыловая камера имеет смысл.
+  bool get _isMobile => Platform.isAndroid || Platform.isIOS;
+
+  /// Переключить камеру фронт↔тыл (только мобильные). Читает текущую позицию
+  /// из опубликованного трека и просит livekit пересоздать трек с новой позицией.
+  Future<void> _switchCamera() async {
+    final local = ref.read(callsProvider).session?.room.localParticipant;
+    if (local == null) return;
+    final publication = local.getTrackPublicationBySource(TrackSource.camera);
+    final track = publication?.track;
+    if (track is! LocalVideoTrack) return;
+    try {
+      final options = track.currentOptions;
+      if (options is! CameraCaptureOptions) return;
+      await track.setCameraPosition(options.cameraPosition.switched());
+      if (mounted) setState(() {});
+    } catch (_) {
+      // Переключение не удалось — камера остаётся на прежней позиции.
+    }
+  }
 
   /// Круглая кнопка-переключатель (тап-зона 56 dp).
   Widget _toggleButton({
@@ -561,7 +589,11 @@ class _CallScreenState extends ConsumerState<CallScreen> {
           }
         }
       } else {
-        await local.setCameraEnabled(enabled);
+        // Явные параметры качества/устройства — не полагаемся на дефолты.
+        await local.setCameraEnabled(
+          enabled,
+          cameraCaptureOptions: cameraOptionsFor(ref.read(mediaSettingsProvider)),
+        );
       }
     } catch (_) {
       // Публикация не удалась — состояние не меняется.

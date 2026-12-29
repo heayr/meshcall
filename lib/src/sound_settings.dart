@@ -15,9 +15,9 @@ class SoundOption {
 
 /// Встроенные звуки. null в настройках = системный звук по умолчанию.
 const List<SoundOption> kSoundOptions = [
-  SoundOption('ringtone', 'Классика'),
+  SoundOption('ringtone', 'Тёплая мелодия'),
   SoundOption('bell', 'Колокольчик'),
-  SoundOption('chime', 'Мелодия'),
+  SoundOption('chime', 'Перелив'),
   SoundOption('soft', 'Тихий'),
 ];
 

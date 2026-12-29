@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_background/flutter_background.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:livekit_client/livekit_client.dart';
 import 'package:pocketbase/pocketbase.dart';
@@ -15,6 +16,33 @@ import 'models.dart';
 
 /// URL сервиса выдачи LiveKit-токенов (роут Traefik `/lk` на VPS).
 const String kLkTokenUrl = 'https://ms.nologs.website/lk/token';
+
+/// Параметры видео по выбранному качеству ('360p'/'460p'/'720p'/'1080p').
+/// 460p — нестандартное, собирается вручную (между h360 и h540 пресетами).
+VideoParameters videoParamsForQuality(String quality) {
+  switch (quality) {
+    case '360p':
+      return VideoParametersPresets.h360_169;
+    case '460p':
+      return VideoParameters(
+        dimensions: const VideoDimensions(816, 460),
+        encoding: const VideoEncoding(maxBitrate: 600 * 1000, maxFramerate: 24),
+      );
+    case '1080p':
+      return VideoParametersPresets.h1080_169;
+    case '720p':
+    default:
+      return VideoParametersPresets.h720_169;
+  }
+}
+
+/// Настройки захвата камеры с выбранным качеством и устройством.
+CameraCaptureOptions cameraOptionsFor(MediaSettings settings) {
+  return CameraCaptureOptions(
+    deviceId: settings.cameraDeviceId,
+    params: videoParamsForQuality(settings.videoQuality),
+  );
+}
 
 /// Вызов из коллекции `calls` (сигнализация через PocketBase realtime).
 class CallInfo {
@@ -356,9 +384,7 @@ class CallsNotifier extends Notifier<CallState> {
           defaultAudioCaptureOptions: AudioCaptureOptions(
             deviceId: settings.micDeviceId,
           ),
-          defaultCameraCaptureOptions: CameraCaptureOptions(
-            deviceId: settings.cameraDeviceId,
-          ),
+          defaultCameraCaptureOptions: cameraOptionsFor(settings),
           defaultAudioOutputOptions: AudioOutputOptions(
             deviceId: settings.speakerDeviceId,
           ),
@@ -398,6 +424,8 @@ class CallsNotifier extends Notifier<CallState> {
       _connecting = false;
       state = CallState(session: _session, warning: _mediaWarning);
       debugPrint('calls: сессия установлена');
+      // Android: foreground-сервис — звонок не обрывается при сворачивании.
+      unawaited(_ensureAndroidBackground());
     } catch (e, s) {
       _connecting = false;
       debugPrint('calls: ОШИБКА подключения: $e');
@@ -443,7 +471,11 @@ class CallsNotifier extends Notifier<CallState> {
     final label = camera ? 'камеры' : 'микрофона';
     try {
       if (camera) {
-        await local.setCameraEnabled(true).timeout(const Duration(seconds: 5));
+        // Явные параметры качества/устройства — не полагаемся на дефолты RoomOptions.
+        final settings = ref.read(mediaSettingsProvider);
+        await local
+            .setCameraEnabled(true, cameraCaptureOptions: cameraOptionsFor(settings))
+            .timeout(const Duration(seconds: 5));
         if (!local.isCameraEnabled()) {
           debugPrint('calls: камера не опубликована после setCameraEnabled');
         }
@@ -504,6 +536,26 @@ class CallsNotifier extends Notifier<CallState> {
 
   /// Публичный способ показать медиа-предупреждение (например, из экрана звонка).
   void showMediaWarning(String message) => _setWarning(message);
+
+  /// Применить новое качество видео к активному звонку: если камера
+  /// опубликована — пересоздать трек с новыми параметрами (restartTrack),
+  /// иначе ничего не нужно (следующая публикация возьмёт настройки).
+  Future<void> applyVideoQuality() async {
+    final session = _session;
+    if (session == null) return;
+    final local = session.room.localParticipant;
+    if (local == null) return;
+    final publication = local.getTrackPublicationBySource(TrackSource.camera);
+    final track = publication?.track;
+    if (track is! LocalVideoTrack) return;
+    final settings = ref.read(mediaSettingsProvider);
+    try {
+      await track.restartTrack(cameraOptionsFor(settings));
+      debugPrint('calls: качество видео применено к активному звонку');
+    } catch (e) {
+      debugPrint('calls: restartTrack для качества не удался: $e');
+    }
+  }
 
   /// Запрос LiveKit-токена у сервиса на VPS (Bearer — сессия PocketBase).
   Future<({String token, String serverUrl})> _fetchToken(String chatId) async {
@@ -627,6 +679,43 @@ class CallsNotifier extends Notifier<CallState> {
     if (session == null) return;
     _session = null;
     _teardown = _teardownRoom(session);
+    unawaited(_stopAndroidBackground());
+  }
+
+  /// Android: foreground-сервис, чтобы звонок не обрывался при свёрнутом
+  /// приложении (тот же плагин flutter_background, что и в голосовых каналах).
+  Future<void> _ensureAndroidBackground() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final ok = await FlutterBackground.initialize(
+        androidConfig: const FlutterBackgroundAndroidConfig(
+          notificationTitle: 'Meshcall',
+          notificationText: 'Идёт звонок',
+          notificationImportance: AndroidNotificationImportance.normal,
+          notificationIcon: AndroidResource(
+            name: 'ic_launcher',
+            defType: 'mipmap',
+          ),
+          enableWifiLock: true,
+          showBadge: false,
+          shouldRequestBatteryOptimizationsOff: false,
+        ),
+      );
+      if (ok) {
+        await FlutterBackground.enableBackgroundExecution();
+      }
+    } catch (e) {
+      debugPrint('calls: android background error $e');
+    }
+  }
+
+  Future<void> _stopAndroidBackground() async {
+    if (!Platform.isAndroid) return;
+    try {
+      if (FlutterBackground.isBackgroundExecutionEnabled) {
+        await FlutterBackground.disableBackgroundExecution();
+      }
+    } catch (_) {}
   }
 
   /// Останавливает локальные треки и полностью освобождает комнату.

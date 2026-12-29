@@ -9,6 +9,7 @@ import 'package:livekit_client/livekit_client.dart' show Hardware, MediaDevice;
 import 'package:material_ui/material_ui.dart';
 
 import '../auth_controller.dart';
+import '../calls_provider.dart';
 import '../media_settings.dart';
 import '../models.dart';
 import '../pb.dart';
@@ -652,7 +653,7 @@ class _MediaSettingsSheetState extends ConsumerState<_MediaSettingsSheet> {
             ),
             const SizedBox(height: 8),
             Text(
-              'Применяется к следующему звонку.',
+              'Устройства применяются к следующему звонку. Качество видео — сразу.',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
@@ -687,7 +688,39 @@ class _MediaSettingsSheetState extends ConsumerState<_MediaSettingsSheet> {
                 kind: 'динамик',
                 onChanged: (v) => ref.read(mediaSettingsProvider.notifier).setSpeakerDevice(v),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 14),
+              // Качество видео: применяется сразу к активному звонку.
+              Column(
+                crossAxisAlignment: .start,
+                children: [
+                  Text('Качество видео', style: theme.textTheme.titleSmall),
+                  const SizedBox(height: 6),
+                  DropdownButtonFormField<String>(
+                    initialValue: ms.videoQuality,
+                    isExpanded: true,
+                    decoration: InputDecoration(
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                    ),
+                    items: [
+                      for (final q in kVideoQualities)
+                        DropdownMenuItem<String>(
+                          value: q,
+                          child: Text(q),
+                        ),
+                    ],
+                    onChanged: (v) {
+                      if (v == null || v == ms.videoQuality) return;
+                      ref.read(mediaSettingsProvider.notifier).setVideoQuality(v);
+                      // Активный звонок перепубликуем сразу.
+                      unawaited(ref.read(callsProvider.notifier).applyVideoQuality());
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
               Text(
                 'Выберите наушники/гарнитуру здесь явно: приложение передаёт '
                 'устройство в WebRTC напрямую, и оно имеет приоритет над '

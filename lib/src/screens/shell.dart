@@ -4,12 +4,15 @@ import 'package:material_ui/material_ui.dart';
 
 import '../responsive.dart';
 import '../update_flow.dart';
+import '../widgets/call_mini_banner.dart';
 import '../widgets/voice_mini_panel.dart';
 
 /// Оболочка приложения: нижняя NavigationBar на телефоне,
 /// NavigationRail на широких экранах (десктоп).
 /// Оверлей входящего вызова — глобальный (см. IncomingCallLayer в main.dart),
 /// поэтому виден и поверх экранов чата/звонка.
+/// Мини-баннер активного звонка (CallMiniBanner) позволяет вернуться к звонку
+/// или завершить его, не выходя из вкладок — звонок живёт в фоне.
 class MeshcallShell extends ConsumerStatefulWidget {
   const MeshcallShell({super.key, required this.navigationShell});
 
@@ -78,6 +81,7 @@ class _MeshcallShellState extends ConsumerState<MeshcallShell> {
                   ),
                 ),
                 const VoiceMiniPanel(),
+                const CallMiniBanner(),
               ],
             ),
           );
@@ -87,6 +91,7 @@ class _MeshcallShellState extends ConsumerState<MeshcallShell> {
             children: [
               Expanded(child: navigationShell),
               const VoiceMiniPanel(),
+              const CallMiniBanner(),
             ],
           ),
           bottomNavigationBar: NavigationBar(

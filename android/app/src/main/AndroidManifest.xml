@@ -18,6 +18,9 @@
     <!-- Демонстрация экрана (Android 10+/14+): foreground-сервис захвата экрана. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+    <!-- Звонок в фоне (Android 14+): типы microphone/camera для foreground-сервиса. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA"/>
     <!-- Камера/микрофон не обязательны: установка на устройства без них. -->
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <uses-feature android:name="android.hardware.microphone" android:required="false"/>
@@ -47,11 +50,12 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <!-- Демонстрация экрана: foreground-сервис flutter_background. -->
+        <!-- Демонстрация экрана и звонки: foreground-сервис flutter_background.
+             Типы microphone|camera нужны для звонка в фоне (Android 14+). -->
         <service
             android:name="de.julianassmann.flutter_background.IsolateHolderService"
             android:exported="false"
-            android:foregroundServiceType="mediaProjection" />
+            android:foregroundServiceType="mediaProjection|microphone|camera" />
         <!-- FileProvider: выдача скачанных APK системному установщику. -->
         <provider
             android:name="androidx.core.content.FileProvider"

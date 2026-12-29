@@ -3,6 +3,10 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// Качество видео звонка (высота кадра). Значения — строки для хранения;
+/// см. [videoParamsForQuality] в calls_provider.dart (маппинг в livekit-параметры).
+const List<String> kVideoQualities = ['360p', '460p', '720p', '1080p'];
+
 /// Настройки медиа для звонков (камера/звук), хранятся в SharedPreferences.
 ///
 /// [micDeviceId]/[cameraDeviceId]/[speakerDeviceId] — deviceIds из
@@ -15,6 +19,7 @@ class MediaSettings {
     this.speakerDeviceId,
     this.startWithCameraOff = false,
     this.startWithMicOff = false,
+    this.videoQuality = '720p',
   });
 
   final String? micDeviceId;
@@ -27,6 +32,10 @@ class MediaSettings {
   /// Начинать звонок с выключенным микрофоном.
   final bool startWithMicOff;
 
+  /// Качество исходящего видео: '360p' | '460p' | '720p' | '1080p'.
+  /// Ниже качество — меньше трафика на слабой сети.
+  final String videoQuality;
+
   MediaSettings copyWith({
     String? micDeviceId,
     String? cameraDeviceId,
@@ -36,6 +45,7 @@ class MediaSettings {
     bool clearSpeaker = false,
     bool? startWithCameraOff,
     bool? startWithMicOff,
+    String? videoQuality,
   }) {
     return MediaSettings(
       micDeviceId: clearMic ? null : (micDeviceId ?? this.micDeviceId),
@@ -43,6 +53,7 @@ class MediaSettings {
       speakerDeviceId: clearSpeaker ? null : (speakerDeviceId ?? this.speakerDeviceId),
       startWithCameraOff: startWithCameraOff ?? this.startWithCameraOff,
       startWithMicOff: startWithMicOff ?? this.startWithMicOff,
+      videoQuality: videoQuality ?? this.videoQuality,
     );
   }
 
@@ -53,7 +64,8 @@ class MediaSettings {
       other.cameraDeviceId == cameraDeviceId &&
       other.speakerDeviceId == speakerDeviceId &&
       other.startWithCameraOff == startWithCameraOff &&
-      other.startWithMicOff == startWithMicOff;
+      other.startWithMicOff == startWithMicOff &&
+      other.videoQuality == videoQuality;
 
   @override
   int get hashCode => Object.hash(
@@ -62,6 +74,7 @@ class MediaSettings {
     speakerDeviceId,
     startWithCameraOff,
     startWithMicOff,
+    videoQuality,
   );
 }
 
@@ -75,6 +88,7 @@ class MediaSettingsNotifier extends Notifier<MediaSettings> {
   static const _kSpeaker = 'media_speaker_device';
   static const _kStartCamOff = 'media_start_camera_off';
   static const _kStartMicOff = 'media_start_mic_off';
+  static const _kVideoQuality = 'media_video_quality';
 
   @override
   MediaSettings build() {
@@ -91,6 +105,7 @@ class MediaSettingsNotifier extends Notifier<MediaSettings> {
         speakerDeviceId: _nullIfEmpty(prefs.getString(_kSpeaker)),
         startWithCameraOff: prefs.getBool(_kStartCamOff) ?? false,
         startWithMicOff: prefs.getBool(_kStartMicOff) ?? false,
+        videoQuality: _qualityOrDefault(prefs.getString(_kVideoQuality)),
       );
     } catch (_) {
       // Без prefs — дефолты.
@@ -98,6 +113,9 @@ class MediaSettingsNotifier extends Notifier<MediaSettings> {
   }
 
   static String? _nullIfEmpty(String? v) => (v == null || v.isEmpty) ? null : v;
+
+  static String _qualityOrDefault(String? v) =>
+      kVideoQualities.contains(v) ? v! : '720p';
 
   Future<void> setMicDevice(String? deviceId) async {
     state = state.copyWith(micDeviceId: deviceId, clearMic: deviceId == null);
@@ -128,6 +146,14 @@ class MediaSettingsNotifier extends Notifier<MediaSettings> {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(_kStartMicOff, value);
     } catch (_) {}
+  }
+
+  /// Качество видео. Если звонок активен — применяется сразу (перепубликация
+  /// камеры с новыми параметрами), иначе — при следующем звонке.
+  Future<void> setVideoQuality(String quality) async {
+    if (!kVideoQualities.contains(quality)) return;
+    state = state.copyWith(videoQuality: quality);
+    await _saveString(_kVideoQuality, quality);
   }
 
   Future<void> _saveString(String key, String? value) async {
