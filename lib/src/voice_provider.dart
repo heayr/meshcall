@@ -670,7 +670,7 @@ class VoiceRoomNotifier extends Notifier<VoiceRoomState> {
     final local = _room?.localParticipant;
     if (local == null) return false;
     try {
-      if (Platform.isAndroid) {
+      if (!kIsWeb && Platform.isAndroid) {
         // Согласие на захват экрана (системный диалог MediaProjection).
         // На Android 14+ сразу предлагаем захват всего экрана (без выбора
         // одного приложения), чтобы не было лишнего шага и провалов.
@@ -711,7 +711,7 @@ class VoiceRoomNotifier extends Notifier<VoiceRoomState> {
 
   /// Android: foreground-сервис, чтобы захват экрана не прерывался в фоне.
   Future<void> _ensureAndroidBackground() async {
-    if (!Platform.isAndroid) return;
+    if (kIsWeb || !Platform.isAndroid) return;
     try {
       final ok = await FlutterBackground.initialize(
         androidConfig: const FlutterBackgroundAndroidConfig(
@@ -736,7 +736,7 @@ class VoiceRoomNotifier extends Notifier<VoiceRoomState> {
   }
 
   Future<void> _stopAndroidBackground() async {
-    if (!Platform.isAndroid) return;
+    if (kIsWeb || !Platform.isAndroid) return;
     try {
       if (FlutterBackground.isBackgroundExecutionEnabled) {
         await FlutterBackground.disableBackgroundExecution();

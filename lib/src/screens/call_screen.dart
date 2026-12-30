@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:livekit_client/livekit_client.dart';
@@ -514,7 +515,8 @@ class _CallScreenState extends ConsumerState<CallScreen> {
   bool _speakerOn = true;
 
   /// Мобильные платформы: переключение фронт/тыловая камера имеет смысл.
-  bool get _isMobile => Platform.isAndroid || Platform.isIOS;
+  /// На web (iPhone PWA) тоже мобильный UI — камера переключается.
+  bool get _isMobile => kIsWeb || Platform.isAndroid || Platform.isIOS;
 
   /// Переключить камеру фронт↔тыл (только мобильные). Читает текущую позицию
   /// из опубликованного трека и просит livekit пересоздать трек с новой позицией.

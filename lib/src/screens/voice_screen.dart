@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:go_router/go_router.dart';
@@ -115,12 +116,11 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
     try {
       bool ok = false;
       String? message;
-      if (Platform.isAndroid) {
+      if (!kIsWeb && Platform.isAndroid) {
         ok = await notifier.startScreenShare();
         if (!ok) message = 'Не удалось начать демонстрацию экрана';
-      } else if (Platform.isLinux ||
-          Platform.isWindows ||
-          Platform.isMacOS) {
+      } else if (!kIsWeb &&
+          (Platform.isLinux || Platform.isWindows || Platform.isMacOS)) {
         // Свой выбор источника на material_ui: ScreenSelectDialog из
         // livekit_client использует flutter/material showDialog, который не
         // работает с material_ui-навигатором/локализациями (диалог молча
@@ -154,6 +154,7 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
       // который вызывающий код не проверяет. Запрашиваем только экраны —
       // этот путь работает через xdg-desktop-portal/PipeWire.
       final isLinuxWayland =
+          !kIsWeb &&
           Platform.isLinux &&
           (Platform.environment['XDG_SESSION_TYPE'] == 'wayland' ||
               (Platform.environment['WAYLAND_DISPLAY']?.isNotEmpty ?? false));
@@ -789,11 +790,11 @@ class _VoiceScreenState extends ConsumerState<VoiceScreen> {
     final micOn = local?.isMicrophoneEnabled() ?? false;
     final camOn = local?.isCameraEnabled() ?? false;
     final sharing = local?.isScreenShareEnabled() ?? false;
-    final canShare =
-        Platform.isAndroid ||
-        Platform.isLinux ||
-        Platform.isWindows ||
-        Platform.isMacOS;
+    final canShare = !kIsWeb &&
+        (Platform.isAndroid ||
+            Platform.isLinux ||
+            Platform.isWindows ||
+            Platform.isMacOS);
     return Container(
       decoration: const BoxDecoration(
         color: Color(0x66000000),

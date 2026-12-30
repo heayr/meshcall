@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive_io.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
@@ -118,6 +119,10 @@ class UpdateService {
   }
 
   static Future<InstalledVersion> installed() async {
+    // Web (PWA): version.txt/PackageInfo недоступны — отдаём «dev».
+    if (kIsWeb) {
+      return const InstalledVersion(versionCode: 0, versionName: 'dev');
+    }
     if (Platform.isAndroid) {
       try {
         final map =
@@ -139,6 +144,8 @@ class UpdateService {
 
   /// null — уже последняя версия, иначе — доступное обновление.
   static Future<AppUpdate?> check() async {
+    // Web (PWA): обновления идут через service worker, не через update.json.
+    if (kIsWeb) return null;
     final current = await installed();
     final uri = Uri.parse('$kPocketBaseUrl/update.json').replace(
       queryParameters: {'t': '${DateTime.now().millisecondsSinceEpoch}'},

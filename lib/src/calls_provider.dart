@@ -685,7 +685,7 @@ class CallsNotifier extends Notifier<CallState> {
   /// Android: foreground-сервис, чтобы звонок не обрывался при свёрнутом
   /// приложении (тот же плагин flutter_background, что и в голосовых каналах).
   Future<void> _ensureAndroidBackground() async {
-    if (!Platform.isAndroid) return;
+    if (kIsWeb || !Platform.isAndroid) return;
     try {
       final ok = await FlutterBackground.initialize(
         androidConfig: const FlutterBackgroundAndroidConfig(
@@ -710,7 +710,7 @@ class CallsNotifier extends Notifier<CallState> {
   }
 
   Future<void> _stopAndroidBackground() async {
-    if (!Platform.isAndroid) return;
+    if (kIsWeb || !Platform.isAndroid) return;
     try {
       if (FlutterBackground.isBackgroundExecutionEnabled) {
         await FlutterBackground.disableBackgroundExecution();
