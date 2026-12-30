@@ -16,6 +16,10 @@ enum AuthStatus { unknown, unauthenticated, pending, active }
 /// выдаёт пользователям право приглашать (can_invite).
 const founderUserId = 'rm0nhq77s1c6qtr';
 
+/// Этот пользователь — основатель? Галочку показываем всем, кто видит
+/// его профиль (контакты, чаты), поэтому сравниваем id с константой.
+bool isFounderId(String userId) => userId == founderUserId;
+
 /// Валидация логина: кириллица и латиница (любой регистр), цифры и `_`
 /// (4–32 символа). Совпадает с pattern-полем `username` на сервере
 /// `^[A-Za-zА-Яа-яЁё0-9_]{4,32}$`.

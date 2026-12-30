@@ -116,6 +116,17 @@ class StoriesNotifier extends AsyncNotifier<List<StoryGroup>> {
   /// Все id сторис в группах (для «просмотрено»).
   Set<String> seenIds() => _seen;
 
+  /// Удалить свою сторис. Возвращает true при успехе. Список обновится
+  /// автоматически по realtime-событию delete.
+  Future<bool> deleteStory(String storyId) async {
+    try {
+      await _pb.collection('stories').delete(storyId);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Отметить сторис просмотренной (персистентно).
   Future<void> markSeen(String storyId) async {
     if (_seen.add(storyId)) {

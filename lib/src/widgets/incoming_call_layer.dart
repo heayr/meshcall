@@ -170,7 +170,27 @@ class _IncomingCallLayerState extends ConsumerState<IncomingCallLayer> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: () {
+                            ref
+                                .read(routerProvider)
+                                .push('/call/${call.chatId}');
+                            notifier.accept(call, withCamera: true);
+                          },
+                          icon: const Icon(Icons.videocam_rounded),
+                          label: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: const Text('С камерой', maxLines: 1),
+                          ),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFF1565C0),
+                            foregroundColor: Colors.white,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: FilledButton.icon(
                           onPressed: () {

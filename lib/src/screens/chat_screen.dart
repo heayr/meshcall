@@ -19,6 +19,7 @@ import '../models.dart';
 import '../pb.dart';
 import '../voice_provider.dart';
 import '../widgets/avatar.dart';
+import '../widgets/founder_badge.dart';
 import '../widgets/voice_mini_panel.dart';
 import 'user_picker.dart';
 
@@ -424,6 +425,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 style: theme.textTheme.titleMedium,
               ),
             ),
+            // Галочка основателя видна всем в чатах с ним (1-на-1).
+            if (chat != null &&
+                !chat.isGroup &&
+                isFounderId(chat.otherId)) ...[
+              const SizedBox(width: 8),
+              FounderBadge(),
+            ],
           ],
         ),
       ),

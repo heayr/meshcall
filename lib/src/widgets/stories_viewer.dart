@@ -89,6 +89,50 @@ class _StoryViewerState extends ConsumerState<StoryViewer> {
     );
   }
 
+  /// Удалить историю (своя): подтвердить, удалить, сдвинуть список.
+  Future<void> _delete(List<Story> flat, int i) async {
+    final story = flat[i];
+    final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Удалить сторис?'),
+            content: const Text('История исчезнет у всех.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Отмена'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('Удалить'),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+    if (!ok || !mounted) return;
+
+    final removed = await ref.read(storiesProvider.notifier).deleteStory(
+      story.id,
+    );
+    if (!removed || !mounted) return;
+
+    // Остальные истории пересчитываются по realtime-событию delete;
+    // закрываем viewer, если это была последняя история.
+    final left = _flat();
+    if (left.isEmpty) {
+      Navigator.of(context).pop();
+      return;
+    }
+    final next = i.clamp(0, left.length - 1);
+    setState(() => _index = next);
+    _controller.animateToPage(
+      next,
+      duration: const Duration(milliseconds: 250),
+      curve: Curves.easeInOut,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final flat = _flat();
@@ -108,6 +152,9 @@ class _StoryViewerState extends ConsumerState<StoryViewer> {
     final authors = <String, StoryAuthor>{
       for (final g in groups) g.author.id: g.author,
     };
+
+    // Своя ли история (кнопка удаления показывается только автору).
+    final myId = ref.watch(authControllerProvider).id;
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -152,6 +199,8 @@ class _StoryViewerState extends ConsumerState<StoryViewer> {
               pb: pb,
               index: i,
               total: flat.length,
+              isOwn: story.authorId == myId,
+              onDelete: () => _delete(flat, i),
             );
           },
         ),
@@ -168,6 +217,8 @@ class _StoryPage extends StatelessWidget {
     required this.pb,
     required this.index,
     required this.total,
+    required this.isOwn,
+    required this.onDelete,
   });
 
   final Story story;
@@ -175,6 +226,8 @@ class _StoryPage extends StatelessWidget {
   final PocketBase pb;
   final int index;
   final int total;
+  final bool isOwn;
+  final VoidCallback onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -223,6 +276,14 @@ class _StoryPage extends StatelessWidget {
                       ),
                     ),
                   ),
+                  // Своя история — кнопка удаления.
+                  if (isOwn)
+                    IconButton(
+                      onPressed: onDelete,
+                      icon: const Icon(Icons.delete_outline_rounded),
+                      color: Colors.white70,
+                      tooltip: 'Удалить',
+                    ),
                   Text(
                     _timeAgo(story.created),
                     style: theme.textTheme.bodySmall?.copyWith(

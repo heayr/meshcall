@@ -335,6 +335,9 @@ class CallsNotifier extends Notifier<CallState> {
     }
   }
 
+  /// Переопределение камеры при ответе на входящий вызов (null — по настройке).
+  bool? _acceptCameraOverride;
+
   Future<void> _connect(CallInfo call) async {
     _connecting = true;
     _mediaWarning = null;
@@ -407,10 +410,14 @@ class CallsNotifier extends Notifier<CallState> {
       );
       final local = room.localParticipant;
       // Настройки «начать с выключенными» — трек не публикуется вовсе.
+      // [_acceptCameraOverride] (кнопка «Ответить с камерой») перекрывает
+      // настройку startWithCameraOff при ответе на входящий вызов.
       if (!settings.startWithMicOff) {
         await _publishSafe(local, camera: false);
       }
-      if (!settings.startWithCameraOff) {
+      final cameraOn = _acceptCameraOverride ?? !settings.startWithCameraOff;
+      _acceptCameraOverride = null;
+      if (cameraOn) {
         await _publishSafe(local, camera: true);
       }
       try {
@@ -620,8 +627,13 @@ class CallsNotifier extends Notifier<CallState> {
 
   /// Ответить на входящий вызов: accepted → событие подключит обе стороны.
   /// Статус обновляется сразу (оверлей исчезает, экран показывает «Подключение…»).
-  Future<void> accept(CallInfo call) async {
+  ///
+  /// [withCamera] — ответить с включённой камерой (кнопка «Ответить с
+  /// камерой»): перекрывает настройку `startWithCameraOff`. null — по
+  /// настройке пользователя.
+  Future<void> accept(CallInfo call, {bool? withCamera}) async {
     _ringTimer?.cancel();
+    if (withCamera != null) _acceptCameraOverride = withCamera;
     state = CallState(pending: call, connecting: true);
     try {
       await _pb

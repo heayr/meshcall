@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../auth_controller.dart';
 import '../chats_provider.dart';
 import '../contacts_provider.dart';
 import '../censorship.dart';
@@ -9,6 +10,7 @@ import '../models.dart';
 import '../pb.dart';
 import '../responsive.dart';
 import '../widgets/avatar.dart';
+import '../widgets/founder_badge.dart';
 import 'user_picker.dart';
 
 /// Вкладка «Контакты»: заголовок, поиск, список контактов, FAB «Добавить».
@@ -165,13 +167,24 @@ class _ContactsTabState extends ConsumerState<ContactsTab> {
         radius: 26,
         imageUrl: avatarUrlFor(contact.userId, contact.avatarFile),
       ),
-      title: Text(
-        displayName,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: theme.textTheme.titleMedium?.copyWith(
-          fontWeight: FontWeight.w600,
-        ),
+      title: Row(
+        children: [
+          Flexible(
+            child: Text(
+              displayName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          // Галочка основателя видна всем — не только владельцу аккаунта.
+          if (isFounderId(contact.userId)) ...[
+            const SizedBox(width: 8),
+            FounderBadge(),
+          ],
+        ],
       ),
       // Подзаголовок: логин, иначе телефон.
       subtitle: (contact.username.isNotEmpty || contact.phone.isNotEmpty)

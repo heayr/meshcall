@@ -357,14 +357,16 @@ class _CallScreenState extends ConsumerState<CallScreen> {
     );
   }
 
-  /// Входящий звонок: круглая красная «Отклонить» и зелёная «Ответить».
+  /// Входящий звонок: «Отклонить», «Ответить» и «Ответить с камерой».
+  /// Последний перекрывает настройку startWithCameraOff — камера включается
+  /// сразу при ответе.
   Widget _incomingControls(CallInfo call) {
     final notifier = ref.read(callsProvider.notifier);
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
-        spacing: 56,
+        spacing: 28,
         children: [
           _incomingButton(
             icon: Icons.call_end_rounded,
@@ -374,6 +376,12 @@ class _CallScreenState extends ConsumerState<CallScreen> {
               notifier.decline(call);
               if (mounted) context.pop();
             },
+          ),
+          _incomingButton(
+            icon: Icons.videocam_rounded,
+            color: const Color(0xFF1565C0),
+            label: 'С камерой',
+            onTap: () => notifier.accept(call, withCamera: true),
           ),
           _incomingButton(
             icon: Icons.call_rounded,
